@@ -147,6 +147,12 @@ mgu.run({
             coldRpm: () => settings.get('warmupColdLimit') || 3500,
         });
         const peaks = { live: Object.create(null), demo: Object.create(null) };
+        // Highest rated power (kW) implied by measured torque at high Sport
+        // Display percentages — calibrates the percent-based estimate to this
+        // engine, plus the best real pull measured by the road dyno.
+        let powerMaxLearned = 0;
+        const dynoBestKw = () => dynoRuns.reduce((best, run) =>
+            !run.demo && finite(run.peakP) && run.peakP / 1000 > best ? run.peakP / 1000 : best, 0);
         const subscriptions = [];
         const diagnosticDedup = Object.create(null);
         let renderTimer = null, renderQueued = false, renderInFlight = null;
@@ -676,6 +682,14 @@ mgu.run({
             updateDynoActionLabel();
             log.info('virtual dyno pull ' + Math.round(Calc.powerValue(event.run.peakP / 1000, 'hp')) +
                 ' hp, ' + Math.round(event.run.peakT) + ' Nm');
+            // A measured pull is a verified engine output: when it beats the
+            // configured Max engine power, raise the setting so the Sport
+            // Display percentage scales to this car's real output.
+            const measuredKw = event.run.peakP / 1000;
+            if (measuredKw > (settings.get('maxPower') || 215)) {
+                settings.set('maxPower', Math.round(measuredKw));
+                log.info('calibrated Max engine power to ' + Math.round(measuredKw) + ' kW from the dyno run');
+            }
             diagLog('dyno_run_saved', {
                 powerW: event.run.peakP, powerRpm: event.run.peakPrpm,
                 torqueNm: event.run.peakT, torqueRpm: event.run.peakTrpm,
@@ -2087,7 +2101,11 @@ mgu.run({
             const maxPowerKw = settings.get('maxPower') || 215;
             const powerUnit = settings.get('powerUnit') || 'hp';
             const powerFor = (percent, torque, rpm) => {
-                const powerKw = Calc.powerKw(percent, torque, rpm, settings.get('powerSource') || 'sport', maxPowerKw);
+                // The Sport Display is a percentage of the engine's rated max; the
+                // configured max stays the floor, while measured reality (learned
+                // from live torque or a saved dyno pull) can raise it.
+                const effectiveMaxKw = Math.max(maxPowerKw, powerMaxLearned, dynoBestKw());
+                const powerKw = Calc.powerKw(percent, torque, rpm, settings.get('powerSource') || 'auto', effectiveMaxKw);
                 return powerKw ? {
                     kw: powerKw.kw, value: Calc.powerValue(powerKw.kw, powerUnit),
                     unit: Calc.powerUnit(powerUnit), source: powerKw.source,
@@ -2128,6 +2146,13 @@ mgu.run({
             const idleStill = stillish && (!finite(pedal) || pedal <= (pedalRest === null ? 6 : pedalRest + 6));
             const powerPct = (engineOff || idleStill) ? 0 : heldNum('powerPct');
             const torque = idleStill ? 0 : (tq ? tq.value : null);
+            // Learn this engine's true rated power: near full Sport Display
+            // percentages, measured torque × rpm implies what 100% really is, so
+            // the percent path scales to this engine instead of a stock default.
+            if (finite(powerPct) && powerPct >= 85 && finite(torque) && finite(rpm) && rpm > 0) {
+                const implied = torque * rpm / 9549 * 100 / powerPct;
+                if (implied > powerMaxLearned && implied <= 1500) powerMaxLearned = implied;
+            }
             const result = {
                 demo: false, rpm, torque, torqueSource: tq ? tq.source : null,
                 power: powerFor(powerPct, torque, rpm), powerUnit,
@@ -2451,8 +2476,13 @@ mgu.run({
             // started. They reset on ENGINE OFF, never decay mid-drive — the old 15 s hold
             // overwrote the peak with whatever value happened to be current, so markers
             // jumped or vanished mid-acceleration.
+            // the speed peak is a held maximum, not a session one: it stays on the last
+            // high reading and clears SPEED_PEAK_MS after it was set unless a new high
+            // arrives (then the hold restarts), so the marker stops flickering
+            const SPEED_PEAK_MS = 5000;
             function peak(key, value) {
-                const old = source[key];
+                let old = source[key];
+                if (key === 'speed' && old && now - old.at > SPEED_PEAK_MS) { delete source[key]; old = null; }
                 if (!finite(value)) return old ? old.value : null;
                 if (!old || value > old.value) source[key] = { value, at: now };
                 return source[key].value;
@@ -2653,7 +2683,9 @@ mgu.run({
             });
             barLabels(speedX, speedY, speedW, 0, 300, speedTicks, (v) => String(v));
             const speedPeak = s.peaks && s.peaks.speed;
-            if (finite(speedPeak) && (!finite(s.speed) || speedPeak > s.speed))
+            // show the held peak once the reading sits clearly under it: while accelerating
+            // peak == speed and tiny dips below it would flash the text on and off
+            if (finite(speedPeak) && (!finite(s.speed) || speedPeak > s.speed + 1.5))
                 cv.text('PEAK ' + formatNumber(speedPeak, 0) + ' KM/H', speedX + cv.textWidth('VEHICLE SPEED', 22, { font: 'bold', spacing: 2 }) + 18,
                     speedY + 26, 16, modeColor ? gaugeColor : t.accent, { font: 'bold', spacing: 1, literal: true });
             const boostLabel = 'Turbo Boost';

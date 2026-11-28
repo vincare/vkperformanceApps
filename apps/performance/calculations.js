@@ -42,6 +42,12 @@ function dmeBoostBar(absoluteKpa, barometricKpa) {
 }
 
 function powerKw(powerPercent, torqueNm, engineRpm, source, maxPowerKw) {
+    // 'auto' prefers real physics: measured crank torque x rpm is true engine
+    // power, while the Sport Display percentage is only an estimate scaled by
+    // a configured maximum. 'sport' keeps the percent-first OEM behaviour.
+    if (source !== 'sport' && finite(torqueNm) && finite(engineRpm)) {
+        return { kw: Math.max(0, torqueNm * engineRpm / 9549), source: 'TORQUE × RPM', approximate: true };
+    }
     if (source !== 'calc' && finite(powerPercent) && powerPercent >= 0 && powerPercent <= 100 &&
         finite(maxPowerKw) && maxPowerKw > 0) {
         return { kw: powerPercent / 100 * maxPowerKw, source: 'BMW SPORT DISPLAY', approximate: true };

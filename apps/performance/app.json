@@ -2,8 +2,9 @@
   "id": "performance",
   "title": "PERFORMANCE",
   "backBtnX": 21,
+  "sideTitle": false,
   "description": "Live engine monitor, ENGINE CONFIG with exhaust and ROM-gated BM3 burble controls, DYNO RUN estimates, and DRAG RUN timers",
-  "version": "0.6.84",
+  "version": "0.6.9",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "assets": [
     {
@@ -419,10 +420,14 @@
     {
       "key": "powerSource",
       "label": "Engine power estimate from",
-      "desc": "Sport Display power is a percentage scaled by Max engine power. Torque × RPM is also an estimate.",
+      "desc": "Auto uses measured crankshaft torque × RPM — true engine power. Sport Display is a percentage scaled by Max engine power.",
       "type": "choice",
-      "default": "sport",
+      "default": "auto",
       "options": [
+        [
+          "auto",
+          "Auto (real)"
+        ],
         [
           "sport",
           "Sport Display"

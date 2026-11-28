@@ -245,22 +245,40 @@ function cachedSectionArt(kind, bg) {
     return sectionArtCache[kind + '|' + bg] || null;
 }
 
-function drawConfigCard(cv, G, t, x, y, w, h, title, subtitle, kind, action) {
+// Compact menu tile: same visuals as the old full-height cards, sized to fit its
+// title/subtitle. All tiles in a menu share one size (menuTileSize measures the
+// longest strings) so a row lines up evenly.
+function menuTile(cv, G, t, x, y, w, h, title, subtitle, kind, action, key) {
     cv.roundRect(x, y, w, h, 9, G.withAlpha('#ffffff', 0.035));
     cv.strokeRoundRect(x, y, w, h, 9, 1.5, G.withAlpha('#ffffff', 0.18));
-    cv.fillRect(x + 1, y + 24, 4, 64, t.accent);
-    const cx = x + w / 2;
-    cv.text(title, cx, y + h / 2 - 10, 34, '#ffffff', { align: 'center', font: 'bold', spacing: 1.5, literal: true });
-    cv.fillRect(cx - 44, y + h / 2 + 8, 88, 4, t.accent);
-    cv.text(subtitle, cx, y + h / 2 + 38, 15, t.dim, { align: 'center', font: 'label' });
-    if (cv.own && action) cv.target(x, y, w, h, action, 'performance_' + kind + '_section', 20);
+    cv.fillRect(x + 1, y + (h - 52) / 2, 4, 52, t.accent);
+    const cx = x + w / 2, cy = y + h / 2;
+    cv.text(title, cx, cy - 4, 22, '#ffffff', { align: 'center', font: 'bold', spacing: 1.4, literal: true });
+    cv.fillRect(cx - 33, cy + 10, 66, 3, t.accent);
+    cv.text(subtitle, cx, cy + 36, 12, t.dim, { align: 'center', font: 'label' });
+    if (cv.own && action) cv.target(x, y, w, h, action, key || ('performance_' + kind + '_section'), 20);
+}
+
+function menuTileSize(cv, items) {
+    let w = 0;
+    items.forEach((it) => {
+        w = Math.max(w,
+            cv.textWidth(it.title, 22, { font: 'bold', spacing: 1.4, literal: true }),
+            cv.textWidth(it.sub, 12, { font: 'label' }));
+    });
+    return { w: Math.ceil(w + 72), h: 128 };
 }
 
 function drawSectionMenu(cv, G, t, car, actions) {
-    const y = (G.TOP || 44) + 30, h = 414, w = 500, gap = 26;
-    drawConfigCard(cv, G, t, 24, y, w, h, 'EXHAUST SYSTEM', 'VALVE CONTROL · DRIVE MODES', 'exhaust', actions && actions.exhaust);
-    drawConfigCard(cv, G, t, 24 + w + gap, y, w, h, 'EXHAUST BURBLES', 'BM3 BURBLE ADJUSTMENT', 'burbles', actions && actions.burbles);
-    drawConfigCard(cv, G, t, 24 + (w + gap) * 2, y, w, h, 'DYNAMIC CONFIG', 'STABILITY CONTROL MODES', 'dynamic', actions && actions.dynamic);
+    const items = [
+        { title: 'EXHAUST SYSTEM', sub: 'VALVE CONTROL · DRIVE MODES', kind: 'exhaust', act: actions && actions.exhaust },
+        { title: 'EXHAUST BURBLES', sub: 'BM3 BURBLE ADJUSTMENT', kind: 'burbles', act: actions && actions.burbles },
+        { title: 'DYNAMIC CONFIG', sub: 'STABILITY CONTROL MODES', kind: 'dynamic', act: actions && actions.dynamic },
+    ];
+    const ts = menuTileSize(cv, items), gap = 20;
+    const x0 = Math.round((W - (items.length * ts.w + (items.length - 1) * gap)) / 2);
+    const y = (G.TOP || 44) + 30 + Math.round((414 - ts.h) / 2);
+    items.forEach((it, i) => menuTile(cv, G, t, x0 + i * (ts.w + gap), y, ts.w, ts.h, it.title, it.sub, it.kind, it.act));
 }
 
 function drawChip(cv, G, x, y, w, label, opts) {
@@ -769,4 +787,4 @@ function draw(cv, G, t, v, act, car, now, view, sectionActions) {
     return cv;
 }
 
-module.exports = { W, H, CAR_TILE_BG, SLANT, draw, drawCar, drawSectionMenu, drawBurbles, drawExhaustSheet, drawDynamic, drawSmoke, drawTireSmoke, drawFlames, drawValveFlaps, contain, sectionArt, cachedSectionArt, setArtCacheDir, para, drawHexMesh, drawBarSegs, modeIcon, drawChip, titleTagWidth };
+module.exports = { W, H, CAR_TILE_BG, SLANT, draw, drawCar, drawSectionMenu, drawBurbles, drawExhaustSheet, drawDynamic, drawSmoke, drawTireSmoke, drawFlames, drawValveFlaps, contain, sectionArt, cachedSectionArt, setArtCacheDir, para, drawHexMesh, drawBarSegs, modeIcon, drawChip, titleTagWidth, menuTile, menuTileSize };

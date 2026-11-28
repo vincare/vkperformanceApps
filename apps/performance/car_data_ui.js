@@ -49,27 +49,22 @@ function fitText(cv, s, size, w) {
     return s + '...';
 }
 
-function menuCard(cv, G, t, x, y, w, h, def, action) {
-    cv.roundRect(x, y, w, h, 9, G.withAlpha('#ffffff', 0.035));
-    cv.strokeRoundRect(x, y, w, h, 9, 1.5, G.withAlpha('#ffffff', 0.18));
-    cv.fillRect(x + 1, y + 20, 4, 52, t.accent);
-    cv.text(def.title, x + w / 2, y + h / 2 - 6, 26, '#ffffff',
-        { align: 'center', font: 'bold', spacing: 1.4, literal: true });
-    cv.text(def.sub, x + w / 2, y + h / 2 + 26, 12, t.dim,
-        { align: 'center', font: 'label' });
-    if (cv.own && action) cv.target(x, y, w, h, action, 'performance_cardata_' + def.key, 20);
-}
-
 function drawMenu(cv, G, t, actions) {
-    // Eight sections: 4 cards on each of two rows.
-    const w = 370, h = 196, gap = 20, y1 = (G.TOP || 44) + 30, y2 = y1 + h + gap;
-    const row = SECTIONS.slice(0, 4), row2 = SECTIONS.slice(4);
-    row.forEach((def, i) => {
-        menuCard(cv, G, t, 24 + i * (w + gap), y1, w, h, def, actions && actions[def.key]);
-    });
-    const x0 = row2.length >= 4 ? 24 : (W - (row2.length * w + (row2.length - 1) * gap)) / 2;
-    row2.forEach((def, i) => {
-        menuCard(cv, G, t, x0 + i * (w + gap), y2, w, h, def, actions && actions[def.key]);
+    // Eight sections: 4 compact tiles on each of two rows, all one uniform size.
+    const items = SECTIONS.map((def) => ({
+        title: def.title, sub: def.sub, kind: def.key,
+        act: actions && actions[def.key], key: 'performance_cardata_' + def.key,
+    }));
+    const ts = Sheet.menuTileSize(cv, items), gap = 20;
+    const gridH = 2 * ts.h + gap;
+    const y1 = (G.TOP || 44) + 30 + Math.round((414 - gridH) / 2);
+    [items.slice(0, 4), items.slice(4)].forEach((row, r) => {
+        const rowW = row.length * ts.w + (row.length - 1) * gap;
+        const x0 = Math.round((W - rowW) / 2);
+        row.forEach((it, i) => {
+            Sheet.menuTile(cv, G, t, x0 + i * (ts.w + gap), y1 + r * (ts.h + gap), ts.w, ts.h,
+                it.title, it.sub, it.kind, it.act, it.key);
+        });
     });
 }
 
