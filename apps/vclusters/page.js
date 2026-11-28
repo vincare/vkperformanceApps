@@ -25,6 +25,8 @@ const sensors = require('./sensors');
 const visible = require('./visible');
 const badges = require('./badges');
 const tz = require('./tz');
+const path = require('path');
+const { logText, qrLogSheet } = require('./kit/qrlog');
 
 const W = 1600, H = 520;
 const MAIN_MENU = [
@@ -75,6 +77,7 @@ class Page {
         this.configureOpen = false;
         this.menuSelection = MAIN_MENU[0][0];
         this.placeholderPage = null;
+        this.diagnosticsPage = 0;
     }
 
     start() {
@@ -84,12 +87,12 @@ class Page {
             ctx.display.customBackBtn = false;
             ctx.display.hideBackBtn = true;
             ctx.display.onBack = () => this.backFromMenu();
-            if (this.hud.probeVehicleModel) this.hud.probeVehicleModel();
+            if (this.hud && this.hud.probeVehicleModel) this.hud.probeVehicleModel();
         }
         this.loop = ctx.loop('MAIN', 10, () => this.render());
         ctx.settings.onChange(() => this.kick());
         ctx.onLayout(() => this.kick());
-        this.hud.onStatus(() => this.kick());
+        if (this.hud) this.hud.onStatus(() => this.kick());
         this.render();
     }
     kick() { if (this.loop && this.loop.kick) this.loop.kick(); }
@@ -160,8 +163,8 @@ class Page {
         cv.clear(this.cfg.instrumentMenu ? '#000000' : C.bg);
         const bottom = G.pageBottom(cv);
         if (!this.cfg.instrumentMenu) cv.gradientRect(0, 0, W, bottom + 8, [[0, C.glow], [0.55, '#070a10'], [1, C.bg]]);
-        const on = this.hud.activeName && this.hud.activeName !== 'off';
-        const dd = this.hud.car && this.hud.car.data(), demo = dd && dd.demo;
+        const on = this.hud && this.hud.activeName && this.hud.activeName !== 'off';
+        const dd = this.hud && this.hud.car && this.hud.car.data(), demo = dd && dd.demo;
         G.frame(cv, this.theme(), [], -1, [
             demo ? { text: dd.demoShow ? 'DEMO' : 'DEMO DATA', color: '#ffb020' } : null,
             { text: on ? 'ON THE ' + this.cfg.what.toUpperCase() : this.cfg.what.toUpperCase() + ' OFF', color: on ? '#3ddc84' : C.dim },
@@ -169,7 +172,8 @@ class Page {
         if (this.cfg.instrumentMenu) {
             const target = cv.target;
             if (this.confirm) cv.target = function () { return this; };
-            if (this.instrumentOpen) this.instrumentSettings(cv);
+            if (!this.hud || this.placeholderPage === 'Settings') this.diagnostics(cv);
+            else if (this.instrumentOpen) this.instrumentSettings(cv);
             else if (this.placeholderPage === 'Modes') this.modesPage(cv);
             else if (this.placeholderPage) this.emptyMenuPage(cv);
             else this.instrumentMenu(cv, bottom);
@@ -208,6 +212,7 @@ class Page {
                 this.menuSelection = id;
                 if (id === 'instrument-cluster') this.instrumentOpen = true;
                 else this.placeholderPage = title;
+                this.diagnosticsPage = 0;
                 this.kick();
             }, 'menu:' + id, 0);
         });
@@ -217,6 +222,42 @@ class Page {
     emptyMenuPage(cv) {
         cv.text(this.placeholderPage, 112, 88, 36, '#f1f1f2', { font: 'label', literal: true });
         this.drawMenuBack(cv);
+    }
+
+    diagnostics(cv) {
+        const x = 112, file = path.join(this.ctx.dataDir || '.', 'vclusters.log');
+        const font = { font: 'label', literal: true };
+        cv.text('Settings / Diagnostics', x, 88, 36, '#f1f1f2', font);
+        cv.text('VClusters ' + this.ctx.spec.version + '  |  ' +
+            (this.hud ? this.hud.statusText() : 'Cluster failed to start'), x, 125, 22, '#c5c5c5', font);
+        if (this.hud) this.drawMenuBack(cv);
+
+        const lines = logText(file).split('\n').filter((line) =>
+            /cluster-render|refused|stalled|layer .*error|Cluster failed|pixel memory|FATAL|SDK_ERROR/i.test(line));
+        const rows = [];
+        lines.slice(-60).forEach((line) => {
+            const wrapped = line.match(/.{1,115}/g);
+            if (wrapped) rows.push(...wrapped);
+        });
+        const pageSize = 7, pages = Math.max(1, Math.ceil(rows.length / pageSize));
+        const page = Math.min(this.diagnosticsPage, pages - 1);
+        const end = rows.length - page * pageSize;
+        const visible = rows.slice(Math.max(0, end - pageSize), end);
+        if (!visible.length) visible.push('No renderer messages recorded yet.');
+        visible.forEach((line, i) => cv.text(line, x, 176 + i * 29, 21, '#f1f1f2', font));
+
+        const button = (left, title, id, run) => {
+            cv.fillRect(left, 398, 160, 48, '#24272d');
+            cv.text(title, left + 14, 429, 23, '#f1f1f2', font);
+            cv.target(left, 398, 160, 48, run, id, 0);
+        };
+        if (page + 1 < pages) button(x, 'Older', 'logs-older', () => { this.diagnosticsPage = page + 1; this.kick(); });
+        if (page > 0) button(x + 175, 'Newer', 'logs-newer', () => { this.diagnosticsPage = page - 1; this.kick(); });
+        if (this.ctx.display && this.ctx.display.canSheet()) {
+            button(x + 350, 'QR log', 'logs-qr', () => {
+                this.ctx.display.openSheet(qrLogSheet({ file, app: 'vclusters', version: this.ctx.spec.version }));
+            });
+        }
     }
 
     modesPage(cv) {
