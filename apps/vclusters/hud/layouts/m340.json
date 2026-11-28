@@ -81,33 +81,14 @@
    "max": 8000
   },
   {
-   "id": "gear_number",
-   "type": "text",
-   "x": 872,
-   "y": 290.0,
-   "w": 66,
-   "h": 78,
-   "text": "{{gearInD}}",
-   "font": "sq_speed",
-   "align": "center",
-   "conn": 3,
-   "z": 4,
-   "color": [
-    255,
-    255,
-    255,
-    255
-   ],
-   "own": true
-  },
-  {
    "id": "gear_stage",
    "type": "text",
-   "x": 923,
+   "x": 892,
    "y": 255,
-   "w": 133,
+   "w": 160,
    "h": 165,
-   "text": "{{stage}}",
+   "text": "{{driveStage}}",
+   "fullRepaint": true,
    "font": "sq_gear",
    "align": "center",
    "conn": 3,
@@ -119,17 +100,6 @@
     255
    ],
    "own": true
-  },
-  {
-   "id": "gear_bars",
-   "type": "artwork",
-   "asset": "gear_bars",
-   "own": true,
-   "x": 1058,
-   "y": 301,
-   "w": 44,
-   "h": 39,
-   "z": 4
   },
   {
    "id": "speed",
