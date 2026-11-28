@@ -2263,7 +2263,6 @@ class HudApp {
             menu.at = now;
             if (!changing && menu.alpha === 1) continue;
             const alpha = changing ? Math.max(0, menu.alpha - dt / 100) : Math.min(1, menu.alpha + dt / 140);
-            const previous = Math.round(menu.alpha * 255);
             menu.alpha = alpha;
             const refs = new Map();
             this.widgets.forEach((x) => { if (x.w.menuSide === key) refs.set(x.ci + ':' + x.ref, x); });
@@ -2271,11 +2270,9 @@ class HudApp {
                 if (this._swapSideMenu(key, menu, target, refs)) menu.current = target;
                 continue;
             }
-            const opacity = Math.round(alpha * 255);
-            if (opacity === previous) continue;
             refs.forEach((x) => {
-                if (IMAGE_TYPES[x.w.type]) x.c.set(x.ref, { opacity });
-                else x.c.uniform(x.ref, 'u_sideOpacity', [opacity / 255]);
+                if (IMAGE_TYPES[x.w.type]) x.c.set(x.ref, { opacity: alpha });
+                else x.c.uniform(x.ref, 'u_sideOpacity', [alpha]);
             });
         }
     }
@@ -2364,7 +2361,7 @@ class HudApp {
     }
 
     /** One image layer for a sheet: every member painted into a local buffer, then sent whole once. */
-    _createSheet(s, opacity = 255) {
+    _createSheet(s, opacity = 1) {
         const c = this._clientAt(s.conn);
         const ref = c.image({ target: this.target, klass: s.klass, z: s.z, x: s.x, y: s.y, w: s.w, h: s.h, iw: s.w, ih: s.h, opacity });
         if (!ref) { this.log.warn('sheet ' + s.klass + '/' + s.z + ' at ' + s.x + ',' + s.y + ' ' + s.w + 'x' + s.h + ': layer refused'); return; }
@@ -2422,7 +2419,7 @@ class HudApp {
     }
 
     /** A widget: on its own layer (sheet null: an effect, or an image widget with "own": true), or a member of a sheet. */
-    _create(w, sheet, opacity = 255) {
+    _create(w, sheet, opacity = 1) {
         let ref, c;
         if (sheet) { ref = sheet.ref; c = sheet.c; }
         else {
@@ -2444,7 +2441,7 @@ class HudApp {
         }
         const x = { w, ref, c, ci: sheet ? sheet.ci : this._connOf(w), sheet: sheet || null, last: null, lastPaint: 0, px: null };
         this.widgets.set(w.id, x);
-        if (w.menuSide && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_sideOpacity', [opacity / 255]);
+        if (w.menuSide && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_sideOpacity', [opacity]);
         const t = this.theme;
         if (w.type === 'atext') {
             const a = this._atlas(w.font, x.ci);
