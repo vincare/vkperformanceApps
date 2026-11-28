@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240">
+<g fill="none" stroke-linecap="round">
+<path d="M52 48 A94 94 0 0 0 53 187 M187 48 A94 94 0 0 1 187 187" stroke="#777780" stroke-width="1.5" opacity=".8"/>
+<path d="M66 39 A94 94 0 0 1 99 26 M141 26 A94 94 0 0 1 174 39 M68 197 A94 94 0 0 0 173 197" stroke="#45454e" stroke-width="2"/>
+<path d="M82 72 A62 62 0 0 0 61 108 M61 132 A62 62 0 0 0 82 164 M158 72 A62 62 0 0 1 179 108 M179 132 A62 62 0 0 1 158 164" stroke="#363744" stroke-width="8" stroke-linecap="butt"/>
+<path d="M87 169 A62 62 0 0 0 153 169 M84 70 A62 62 0 0 1 96 63 M144 63 A62 62 0 0 1 156 70" stroke="#797983" stroke-width="1.3"/>
+<path d="M8 120H232 M120 6V17 M120 35V53 M120 70V232" stroke="#73737b" stroke-width="1" opacity=".8"/>
+</g>
+</svg>

@@ -18,6 +18,7 @@ const Page = require('./page');
  * count as a crash on the car). */
 function startHud(ctx) {
     try {
+        if (ctx.settings.get('leftSide') !== 'none') ctx.settings.set('leftSide', 'none');
         const hud = new HudApp(ctx);
         hud.start();
         process.on('exit', () => { try { hud.stop(); } catch (e) { /* exiting anyway */ } });
@@ -39,8 +40,9 @@ mgu.run({
         if (!hud) return;
         new Page(ctx, hud, {
             title: ctx.spec.title, what: 'cluster',
+            instrumentMenu: true,
             look: { name: 'Theme', style: 'hero', tags: { m: 'M3 / M4 G80 / G82' } },
-            tabs: ['look', 'readouts', 'badge', 'map', 'alerts', 'gmeter', 'settings'],
+            tabs: ['look', 'left', 'readouts', 'badge', 'map', 'alerts', 'gmeter', 'settings'],
             settings: ['units', 'tempUnits', 'pressureUnits', 'clock', 'timeZone', 'tankLitres', 'redline', 'shiftBefore', 'coldGuard', 'showBoost', 'nightDim', 'cameraNotch', 'keepStrip', 'autoStart', 'holiday', 'demo'],
             // the drive mode check's candidates this app's app.json listens to (issue #8; shared/hud.js modeDiagLines)
             modeCheck: ['HMI', 'MDrive', 'Engine', 'Sport2'],

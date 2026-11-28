@@ -103,6 +103,28 @@ function drawText(boxW, boxH, text, opts) {
     return tint(mask(boxW, boxH, text, opts), boxW, boxH, opts);
 }
 
+/** Draw consecutive text runs on one baseline, advancing by each run's measured width. */
+function drawInline(boxW, boxH, runs, align) {
+    const out = Buffer.alloc(boxW * boxH * 4);
+    const baseline = Math.max(...runs.map(run => loadFont(run.font).metrics.baseline));
+    let x = align === 'right' ? boxW - runs.reduce((sum, run) => sum + measure(run.text, run.font), 0) : 0;
+    for (const run of runs) {
+        const offsetY = baseline - loadFont(run.font).metrics.baseline;
+        const coverage = mask(boxW, boxH, run.text, { font: run.font, x, offsetY });
+        for (let i = 0; i < coverage.length; i++) {
+            const a = Math.round(coverage[i] * run.color[3] / 255);
+            if (!a) continue;
+            const p = i * 4;
+            out[p] = run.color[0];
+            out[p + 1] = run.color[1];
+            out[p + 2] = run.color[2];
+            out[p + 3] = a;
+        }
+        x += measure(run.text, run.font);
+    }
+    return out;
+}
+
 /** Colour a coverage mask (plus optional glow) into straight RGBA. opts: color, color2 (bottom, for a gradient), glow, font. */
 function tint(m, boxW, boxH, opts) {
     const color = opts.color || [255, 255, 255, 255];
@@ -131,4 +153,4 @@ function tint(m, boxW, boxH, opts) {
     return out;
 }
 
-module.exports = { drawText, mask, tint, measure, loadFont };
+module.exports = { drawText, drawInline, mask, tint, measure, loadFont };

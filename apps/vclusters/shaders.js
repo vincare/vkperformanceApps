@@ -288,17 +288,60 @@ varying vec2 v_uv;
 uniform vec2 u_size;
 uniform vec4 u_color;
 uniform vec4 u_hole;
+uniform vec4 u_hole2;
+uniform vec4 u_hole3;
 uniform float u_holeR;
+uniform float u_gaugeWindows;
+
+// Soft contour windows expose the original cluster beneath the M340i cover.
+float gaugeEdge(vec2 p, vec2 a, vec2 b) {
+    vec2 d = normalize(b - a);
+    return d.y * (p.x - a.x) - d.x * (p.y - a.y);
+}
+float fuelWindow(vec2 p) {
+    float d = -10000.0;
+    d = max(d, gaugeEdge(p, vec2(34.0, 502.0), vec2(38.0, 452.0)));
+    d = max(d, gaugeEdge(p, vec2(38.0, 452.0), vec2(47.0, 429.0)));
+    d = max(d, gaugeEdge(p, vec2(47.0, 429.0), vec2(51.0, 420.0)));
+    d = max(d, gaugeEdge(p, vec2(51.0, 420.0), vec2(138.0, 421.0)));
+    d = max(d, gaugeEdge(p, vec2(138.0, 421.0), vec2(215.0, 581.0)));
+    d = max(d, gaugeEdge(p, vec2(215.0, 581.0), vec2(211.0, 628.0)));
+    d = max(d, gaugeEdge(p, vec2(211.0, 628.0), vec2(140.0, 634.0)));
+    d = max(d, gaugeEdge(p, vec2(140.0, 634.0), vec2(74.0, 611.0)));
+    d = max(d, gaugeEdge(p, vec2(74.0, 611.0), vec2(43.0, 564.0)));
+    d = max(d, gaugeEdge(p, vec2(43.0, 564.0), vec2(34.0, 502.0)));
+    return smoothstep(-1.5, 1.5, d);
+}
+float tempWindow(vec2 p) {
+    float d = -10000.0;
+    d = max(d, gaugeEdge(p, vec2(1672.0, 595.0), vec2(1723.0, 447.0)));
+    d = max(d, gaugeEdge(p, vec2(1723.0, 447.0), vec2(1775.0, 416.0)));
+    d = max(d, gaugeEdge(p, vec2(1775.0, 416.0), vec2(1824.0, 416.0)));
+    d = max(d, gaugeEdge(p, vec2(1824.0, 416.0), vec2(1847.0, 435.0)));
+    d = max(d, gaugeEdge(p, vec2(1847.0, 435.0), vec2(1858.0, 477.0)));
+    d = max(d, gaugeEdge(p, vec2(1858.0, 477.0), vec2(1858.0, 577.0)));
+    d = max(d, gaugeEdge(p, vec2(1858.0, 577.0), vec2(1845.0, 604.0)));
+    d = max(d, gaugeEdge(p, vec2(1845.0, 604.0), vec2(1816.0, 617.0)));
+    d = max(d, gaugeEdge(p, vec2(1816.0, 617.0), vec2(1761.0, 625.0)));
+    d = max(d, gaugeEdge(p, vec2(1761.0, 625.0), vec2(1678.0, 622.0)));
+    d = max(d, gaugeEdge(p, vec2(1678.0, 622.0), vec2(1672.0, 595.0)));
+    return smoothstep(-1.5, 1.5, d);
+}
+
+float holeMask(vec2 p, vec4 hole, float r) {
+    vec2 hs = hole.zw * 0.5;
+    vec2 q = abs(p - (hole.xy + hs)) - (hs - vec2(r));
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    return clamp(d + 0.5, 0.0, 1.0);
+}
 
 void main() {
     vec2 p = vec2(v_uv.x * u_size.x, v_uv.y * u_size.y);
     float a = u_color.a;
-    if (u_hole.z > 0.0) {
-        vec2 hs = u_hole.zw * 0.5;
-        vec2 q = abs(p - (u_hole.xy + hs)) - (hs - vec2(u_holeR));
-        float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - u_holeR;
-        a *= clamp(d + 0.5, 0.0, 1.0);
-    }
+    if (u_hole.z > 0.0) a *= holeMask(p, u_hole, u_holeR);
+    if (u_hole2.z > 0.0) a *= holeMask(p, u_hole2, u_holeR);
+    if (u_hole3.z > 0.0) a *= holeMask(p, u_hole3, u_holeR);
+    if (u_gaugeWindows > 0.5) a *= fuelWindow(p + vec2(0.0, 26.0)) * tempWindow(p + vec2(0.0, 26.0));
     gl_FragColor = vec4(u_color.rgb, a);
 }
 `;
@@ -407,8 +450,8 @@ void main() {
 }
 `;
 
-const SEGBAR = `// Segmented level bar for a cluster-render "effect" layer (GLSL ES 1.00): u_segs segments, the first
-// u_lit of them lit (brightening left to right), each slanted u_slant px. v_uv (0,0) is the top-left.
+const SEGBAR = `// Segmented level bar for a cluster-render "effect" layer (GLSL ES 1.00): u_segs segments, the one at position u_lit (1-based; 0 = none) lit, each slanted u_slant px.
+// v_uv (0,0) is the top-left.
 precision mediump float;
 varying vec2 v_uv;
 uniform vec2 u_size;
@@ -427,8 +470,82 @@ void main() {
     float fx = x - i * slot;
     float a = clamp(fx + 0.5, 0.0, 1.0) * clamp(slot - gap - fx + 0.5, 0.0, 1.0);
     if (i < 0.0 || i >= u_segs || a <= 0.0) { gl_FragColor = vec4(0.0); return; }
-    vec4 col = i < u_lit ? vec4(u_on.rgb * mix(0.72, 1.0, fx / (slot - gap)), u_on.a) : u_offC;
+    vec4 col = abs(i + 1.0 - u_lit) < 0.5 ? vec4(u_on.rgb * mix(0.72, 1.0, fx / (slot - gap)), u_on.a) : u_offC;
     gl_FragColor = vec4(col.rgb, col.a * a);
+}
+`;
+
+const BSCALE = `// The M track view's engine scales (GLSL ES 1.00), traced in the reference SVGs' 270x24 coordinate space
+// (coolant_scale.svg / boost_scale.svg): a 45 deg slanted rail, a taller slanted fill parallelogram with the
+// silver gradient up to u_level, then a gap and the bright indicator slab flanked by thin dark strokes; an
+// optional dark red warning zone from u_redFrom, a centre split (u_split) and tick strokes under the rail
+// (u_ticks). With u_rail = 0 only the fill + indicator are drawn and the rail is an artwork underneath.
+precision mediump float;
+varying vec2 v_uv;
+uniform vec2 u_size;
+uniform float u_level;    // 0..1
+uniform float u_redFrom;  // fraction where the warning zone starts (>=1: none)
+uniform float u_split;    // 1 = the boost rail's centre gap
+uniform float u_ticks;    // 1 = slanted strokes under the rail at t 0 / .5 / 1
+uniform float u_rail;     // 1 = draw the rail; 0 = fill + indicator only
+uniform float u_sportMarker; // red pointer aligned to consumption_scale.svg
+
+void main() {
+    if (u_sportMarker > 0.5) {
+        vec2 p = v_uv * vec2(290.0, 33.0);
+        float x = mix(16.0, 267.0, u_level);
+        float y = mix(15.0, 13.0, u_level);
+        float d = abs(p.x - x - (p.y - y) * 0.85);
+        float a = (1.0 - smoothstep(1.6, 2.8, d)) *
+            smoothstep(y - 9.0, y - 8.0, p.y) * (1.0 - smoothstep(y + 5.0, y + 6.0, p.y));
+        gl_FragColor = vec4(0.80, 0.07, 0.11, u_level < 0.0 ? 0.0 : a);
+        return;
+    }
+    vec2 s = v_uv * vec2(270.0, 24.0);
+    vec3 col = vec3(0.0);
+    float a = 0.0;
+    float d = s.y - 6.0;
+
+    if (u_rail > 0.5) {
+        // rail: y 6..13 (14 when split), x 7+d .. 252+d
+        float railBot = u_split > 0.5 ? 14.0 : 13.0;
+        float inRail = step(6.0, s.y) * step(s.y, railBot) * step(7.0 + d, s.x) * step(s.x, 252.0 + d);
+        if (u_split > 0.5) inRail *= 1.0 - step(130.0 + d, s.x) * step(s.x, 133.0 + d);
+        if (inRail > 0.5) {
+            float t = (s.x - 7.0 - d) / 245.0;
+            col = vec3(0.467, 0.475, 0.51);
+            if (u_redFrom < 1.0 && t > u_redFrom)
+                col = mix(vec3(0.369, 0.094, 0.129), vec3(0.208, 0.043, 0.075), (t - u_redFrom) / max(0.001, 1.0 - u_redFrom));
+            a = 1.0;
+        }
+        if (u_ticks > 0.5 && s.y > 16.0 && s.y < 20.0) {
+            float tk = s.x - d - 10.0;
+            if (abs(tk - 17.0) < 0.8 || abs(tk - 138.0) < 0.8 || abs(tk - 260.0) < 0.8) {
+                col = vec3(0.541, 0.549, 0.58);
+                a = 1.0;
+            }
+        }
+    }
+
+    // fill parallelogram: y 6..21, left edge slants 13/15; the indicator anchors at the level and clamps at the end
+    float xl = 7.0 + d * 0.8667;
+    float inBand = step(6.0, s.y) * step(s.y, 21.0);
+    float indX = min(u_level * 245.0, 218.0);
+    float u = (s.x - xl) / max(u_level * 245.0, 0.001);
+    if (inBand > 0.5 && u_level > 0.0 && u >= 0.0 && s.x < xl + indX + 0.5) {
+        col = u < 0.68 ? mix(vec3(0.255, 0.263, 0.29), vec3(0.894, 0.898, 0.91), u / 0.68)
+                       : mix(vec3(0.894, 0.898, 0.91), vec3(0.725, 0.733, 0.769), (u - 0.68) / 0.32);
+        a = 1.0;
+    }
+    if (inBand > 0.5 && s.x >= xl + indX + 3.0 && s.x < xl + indX + 24.0) {
+        col = vec3(0.835, 0.847, 0.89);
+        a = 1.0;
+    }
+    if (inBand > 0.5 && (abs(s.x - xl - indX) < 0.75 || abs(s.x - xl - indX - 24.0) < 0.75)) {
+        col = vec3(0.082, 0.094, 0.129);
+        a = 1.0;
+    }
+    gl_FragColor = vec4(col, a);
 }
 `;
 
@@ -1001,6 +1118,17 @@ void main() {
     if (u_peak >= 0.0 && i == floor(min(u_peak, 0.9999) * u_segs) && lit < 0.5) { gl_FragColor = vec4(u_peakC, a); return; }
     if (lit > 0.5) gl_FragColor = vec4(c, a);
     else gl_FragColor = vec4(u_track.rgb, u_track.a * a);
+}
+`;
+
+const GDOT = `
+precision mediump float;
+varying vec2 v_uv;
+uniform vec3 u_dot;
+void main() {
+    float d = length(v_uv * 240.0 - vec2(120.0) - u_dot.xy);
+    float alpha = (1.0 - smoothstep(6.4, 7.4, d)) * u_dot.z;
+    gl_FragColor = vec4(211.0 / 255.0, 9.0 / 255.0, 32.0 / 255.0, alpha);
 }
 `;
 
@@ -1901,4 +2029,146 @@ void main() {
     gl_FragColor = vec4(paint, scale);
 }
 `;
-module.exports = { cornerArc: CORNER_ARC, mtachPhoto: MTACH_PHOTO, shiftbar: SHIFTBAR, arc: ARC, revbar: REVBAR, lights: LIGHTS, fill: FILL, box: BOX, grid: GRID, segbar: SEGBAR, mdash: MDASH, mtach: MTACH, sdash: SDASH, boxes: BOXES, atext: ATEXT, meter: METER, gmeter: GMETER, revarc: REVARC, tiles: TILES, ribbon: RIBBON, deco: DECO, mview: MVIEW, vdash: VDASH };
+const PNG_GAUGE = `
+precision mediump float;
+varying vec2 v_uv;
+uniform vec2 u_size;
+uniform float u_value;
+uniform float u_sweep;
+vec4 fuelPointer(float v) {
+    if (v <= 0.25) return mix(vec4(76.44, 141.59, 105.75, 136.24), vec4(49.72, 122.29, 77.25, 112.23), clamp(v * 4.0 - 0.0, 0.0, 1.0));
+    if (v <= 0.50) return mix(vec4(49.72, 122.29, 77.25, 112.23), vec4(33.52, 100.88, 57.81, 90.34), clamp(v * 4.0 - 1.0, 0.0, 1.0));
+    if (v <= 0.75) return mix(vec4(33.52, 100.88, 57.81, 90.34), vec4(11.98, 59.20, 34.17, 55.96), clamp(v * 4.0 - 2.0, 0.0, 1.0));
+    if (v <= 1.00) return mix(vec4(11.98, 59.20, 34.17, 55.96), vec4(26.07, 19.62, 44.70, 26.60), clamp(v * 4.0 - 3.0, 0.0, 1.0));
+    return vec4(0.0);
+}
+vec4 oilPointer(float v) {
+    if (v <= 0.25) return mix(vec4(55.49, 153.98, 49.24, 141.67), vec4(84.05, 144.63, 73.64, 132.77), clamp(v * 4.0 - 0.0, 0.0, 1.0));
+    if (v <= 0.50) return mix(vec4(84.05, 144.63, 73.64, 132.77), vec4(118.72, 109.62, 100.12, 102.65), clamp(v * 4.0 - 1.0, 0.0, 1.0));
+    if (v <= 0.75) return mix(vec4(118.72, 109.62, 100.12, 102.65), vec4(139.84, 60.38, 114.85, 59.78), clamp(v * 4.0 - 2.0, 0.0, 1.0));
+    if (v <= 1.00) return mix(vec4(139.84, 60.38, 114.85, 59.78), vec4(132.55, 22.70, 114.55, 27.74), clamp(v * 4.0 - 3.0, 0.0, 1.0));
+    return vec4(0.0);
+}
+vec4 needle(vec4 track, vec2 p) {
+    vec2 axis0 = track.zw - track.xy;
+    vec2 axis = axis0 / length(axis0);
+    vec2 tip = track.xy + axis * (length(axis0) + 42.0);   // the face end reaches into the dial
+    vec2 delta = tip - track.xy;
+    p = p - track.xy;
+    float len = length(delta);
+    float along = dot(p, axis);
+    float across = dot(p, vec2(-axis.y, axis.x));
+    float t = clamp(along / len, 0.0, 1.0);
+    float halfWidth = mix(5.0, 3.2, t);
+    float bevel = 0.75 * abs(across);
+    float edge = max(abs(across) - halfWidth, max(bevel - along, along + bevel - len));
+    float alpha = 1.0 - smoothstep(-0.45, 0.60, edge);
+    float upper = clamp((halfWidth - across) / (2.0 * halfWidth), 0.0, 1.0);
+    vec3 red = mix(vec3(0.45, 0.010, 0.026), vec3(0.98, 0.05, 0.07), smoothstep(0.08, 0.68, upper));
+    red = mix(red, vec3(1.0, 0.42, 0.46), 0.60 * smoothstep(0.70, 0.94, upper));
+    vec3 sil = mix(vec3(0.30, 0.31, 0.35), vec3(0.97, 0.98, 1.0), smoothstep(0.06, 0.61, upper));
+    sil = mix(sil, vec3(1.0), 0.45 * smoothstep(0.62, 0.92, upper));
+    vec3 paint = mix(red, sil, smoothstep(0.37, 0.47, t));   // red at the scale, silver into the face
+    return vec4(paint, alpha);
+}
+void main() {
+    if (u_value < 0.0) { gl_FragColor = vec4(0.0); return; }
+    vec4 track = u_sweep > 0.0 ? fuelPointer(u_value) : oilPointer(u_value);
+    gl_FragColor = needle(track, v_uv * u_size);
+}
+`;
+
+const PNG_GAUGE_DUAL = `
+precision mediump float;
+varying vec2 v_uv;
+uniform vec2 u_size;
+uniform float u_value;    // fuel fraction, <0 hides
+uniform float u_value2;   // oil fraction, <0 hides
+vec4 fuelPointer(float v) {
+    if (v <= 0.25) return mix(vec4(76.44, 141.59, 105.75, 136.24), vec4(49.72, 122.29, 77.25, 112.23), clamp(v * 4.0 - 0.0, 0.0, 1.0));
+    if (v <= 0.50) return mix(vec4(49.72, 122.29, 77.25, 112.23), vec4(33.52, 100.88, 57.81, 90.34), clamp(v * 4.0 - 1.0, 0.0, 1.0));
+    if (v <= 0.75) return mix(vec4(33.52, 100.88, 57.81, 90.34), vec4(11.98, 59.20, 34.17, 55.96), clamp(v * 4.0 - 2.0, 0.0, 1.0));
+    if (v <= 1.00) return mix(vec4(11.98, 59.20, 34.17, 55.96), vec4(26.07, 19.62, 44.70, 26.60), clamp(v * 4.0 - 3.0, 0.0, 1.0));
+    return vec4(0.0);
+}
+vec4 oilPointer(float v) {
+    if (v <= 0.25) return mix(vec4(51, 173, 45, 155), vec4(87, 154, 70, 138), v * 4.0);
+    if (v <= 0.50) return mix(vec4(87, 154, 70, 138), vec4(120, 113, 85, 104), v * 4.0 - 1.0);
+    if (v <= 0.75) return mix(vec4(120, 113, 85, 104), vec4(137, 64, 110, 60), v * 4.0 - 2.0);
+    return mix(vec4(137, 64, 110, 60), vec4(125, 25, 96, 28), v * 4.0 - 3.0);
+}
+
+vec2 oilFaceEdges(float y) {
+    if (y < 48.0) return mix(vec2(84, 125), vec2(100, 138), clamp((y - 25.0) / 23.0, 0.0, 1.0));
+    if (y < 74.0) return mix(vec2(100, 138), vec2(103, 135), (y - 48.0) / 26.0);
+    if (y < 112.0) return mix(vec2(103, 135), vec2(81, 119), (y - 74.0) / 38.0);
+    if (y < 140.0) return mix(vec2(81, 119), vec2(58, 100), (y - 112.0) / 28.0);
+    if (y < 163.0) return mix(vec2(58, 100), vec2(20, 73), (y - 140.0) / 23.0);
+    return mix(vec2(20, 73), vec2(15, 24), clamp((y - 163.0) / 17.0, 0.0, 1.0));
+}
+
+vec4 oilGauge(float value, vec2 p) {
+    if (p.x < 0.0 || p.x > 150.0 || p.y < 16.0 || p.y > 182.0) return vec4(0.0);
+    vec4 track = oilPointer(value);
+    vec2 delta = track.zw - track.xy;
+    float len = length(delta);
+    vec2 axis = delta / len;
+    vec2 normal = vec2(-axis.y, axis.x);
+    vec2 offset = p - track.xy;
+    float along = dot(offset, axis);
+    float cross = dot(offset, normal);
+
+    // Soft pearl-grey face from the cold end up to the angled live marker.
+    vec2 bounds = oilFaceEdges(p.y);
+    float face = smoothstep(bounds.x, bounds.x + 5.0, p.x) *
+                 (1.0 - smoothstep(bounds.y - 2.0, bounds.y, p.x));
+    float fromCold = 1.0 - smoothstep(171.0, 179.0, p.y);
+    float underNeedle = 1.0 - smoothstep(-2.0, 0.75, cross);
+    float shade = smoothstep(0.0, 37.0, -cross);
+    float fillAlpha = face * fromCold * underNeedle * smoothstep(0.0, 0.14, value) * mix(0.46, 0.28, shade);
+    vec3 glass = mix(vec3(0.69, 0.74, 0.82), vec3(0.47, 0.52, 0.62), shade);
+
+    float width = mix(4.1, 2.2, clamp(along / len, 0.0, 1.0));
+    float bevel = abs(cross) * 0.57;
+    float boundary = max(abs(cross) - width, max(bevel - along, along + bevel - len));
+    float marker = 1.0 - smoothstep(-0.42, 0.58, boundary);
+    float highlight = smoothstep(-0.45, 0.83, cross / width);
+    vec3 red = mix(vec3(0.63, 0.018, 0.039), vec3(1.0, 0.14, 0.17), highlight);
+    float alpha = marker + fillAlpha * (1.0 - marker);
+    vec3 color = (red * marker + glass * fillAlpha * (1.0 - marker)) / max(alpha, 0.001);
+    return vec4(color, alpha);
+}
+vec4 needle(vec4 track, vec2 p) {
+    vec2 axis0 = track.zw - track.xy;
+    vec2 axis = axis0 / length(axis0);
+    vec2 tip = track.xy + axis * (length(axis0) + 42.0);   // the face end reaches into the dial
+    vec2 delta = tip - track.xy;
+    p = p - track.xy;
+    float len = length(delta);
+    float along = dot(p, axis);
+    float across = dot(p, vec2(-axis.y, axis.x));
+    float t = clamp(along / len, 0.0, 1.0);
+    float halfWidth = mix(5.0, 3.2, t);
+    float bevel = 0.75 * abs(across);
+    float edge = max(abs(across) - halfWidth, max(bevel - along, along + bevel - len));
+    float alpha = 1.0 - smoothstep(-0.45, 0.60, edge);
+    float upper = clamp((halfWidth - across) / (2.0 * halfWidth), 0.0, 1.0);
+    vec3 red = mix(vec3(0.45, 0.010, 0.026), vec3(0.98, 0.05, 0.07), smoothstep(0.08, 0.68, upper));
+    red = mix(red, vec3(1.0, 0.42, 0.46), 0.60 * smoothstep(0.70, 0.94, upper));
+    vec3 sil = mix(vec3(0.30, 0.31, 0.35), vec3(0.97, 0.98, 1.0), smoothstep(0.06, 0.61, upper));
+    sil = mix(sil, vec3(1.0), 0.45 * smoothstep(0.62, 0.92, upper));
+    vec3 paint = mix(red, sil, smoothstep(0.37, 0.47, t));   // red at the scale, silver into the face
+    return vec4(paint, alpha);
+}
+void main() {
+    vec2 p = v_uv * u_size;
+    vec4 col = vec4(0.0);
+    if (p.x < 800.0) {
+        if (u_value >= 0.0) col = needle(fuelPointer(u_value), p);
+    } else if (u_value2 >= 0.0) {
+        col = oilGauge(u_value2, p - vec2(1656.0, 13.0));
+    }
+    gl_FragColor = col;
+}
+`;
+module.exports = { pngGauge: PNG_GAUGE, pngGaugeDual: PNG_GAUGE_DUAL, cornerArc: CORNER_ARC, mtachPhoto: MTACH_PHOTO, shiftbar: SHIFTBAR, arc: ARC, revbar: REVBAR, lights: LIGHTS, fill: FILL, box: BOX, grid: GRID, segbar: SEGBAR, bscale: BSCALE, mdash: MDASH, mtach: MTACH, sdash: SDASH, boxes: BOXES, atext: ATEXT, meter: METER, gmeter: GMETER, gdot: GDOT, revarc: REVARC, tiles: TILES, ribbon: RIBBON, deco: DECO, mview: MVIEW, vdash: VDASH };

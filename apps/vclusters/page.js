@@ -27,6 +27,12 @@ const badges = require('./badges');
 const tz = require('./tz');
 
 const W = 1600, H = 520;
+const MAIN_MENU = [
+    ['instrument-cluster', 'Instrument cluster'],
+    ['units', 'Units'],
+    ['modes', 'Modes'],
+    ['settings', 'Settings'],
+];
 const A = G.withAlpha;
 const C = {
     bg: '#05070a', glow: '#0d1a2e', text: '#eef2f8', dim: '#8a96a8', label: '#6f7b8f', line: '#ffffff12',
@@ -34,11 +40,13 @@ const C = {
 };
 const RAIL = { x: 16, y: 54, w: 252, h: 66, gap: 8 };
 const RAIL7 = { x: 16, y: 54, w: 252, h: 58, gap: 6 };     // seven tabs or more: a little shorter, so they fit
+const RAIL8 = { x: 16, y: 48, w: 252, h: 50, gap: 5 };     // eight tabs: shorter still, all on one rail
 const CX = 300, CR = 1584, CW = CR - CX;
 const MODES = [['inComfort', 'Comfort'], ['inSport', 'Sport'], ['inEco', 'Eco Pro']];
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
 const TAB = {
     look: { icon: 'screen' },
+    left: { name: 'Left side', icon: 'panel' },
     readouts: { name: 'Readouts', icon: 'lines' },
     position: { name: 'Position', icon: 'move' },
     map: { name: 'Map', icon: 'map' },
@@ -63,10 +71,21 @@ class Page {
         this.cat = sensors.CATS[0];      // Readouts: the sensor group shown
         this.series = null;              // Badge: the series shown (null: the picked model's)
         this.confirm = null;             // { title, lines, yes, run } while a question is open over the page
+        this.instrumentOpen = false;
+        this.configureOpen = false;
+        this.menuSelection = MAIN_MENU[0][0];
+        this.placeholderPage = null;
     }
 
     start() {
         const ctx = this.ctx;
+        if (this.cfg.instrumentMenu && ctx.display) {
+            ctx.display.hideBar = true;
+            ctx.display.customBackBtn = false;
+            ctx.display.hideBackBtn = true;
+            ctx.display.onBack = () => this.backFromMenu();
+            if (this.hud.probeVehicleModel) this.hud.probeVehicleModel();
+        }
         this.loop = ctx.loop('MAIN', 10, () => this.render());
         ctx.settings.onChange(() => this.kick());
         ctx.onLayout(() => this.kick());
@@ -137,21 +156,32 @@ class Page {
     /* ---------- drawing ---------- */
     render() {
         const cv = this.ctx.canvas(W, H);
+        if (this.cfg.instrumentMenu) cv.hideTargetMark = true;
+        cv.clear(this.cfg.instrumentMenu ? '#000000' : C.bg);
         const bottom = G.pageBottom(cv);
-        const h = bottom + 8;
-        cv.clear(C.bg);
-        cv.gradientRect(0, 0, W, h, [[0, C.glow], [0.55, '#070a10'], [1, C.bg]]);
+        if (!this.cfg.instrumentMenu) cv.gradientRect(0, 0, W, bottom + 8, [[0, C.glow], [0.55, '#070a10'], [1, C.bg]]);
         const on = this.hud.activeName && this.hud.activeName !== 'off';
         const dd = this.hud.car && this.hud.car.data(), demo = dd && dd.demo;
         G.frame(cv, this.theme(), [], -1, [
             demo ? { text: dd.demoShow ? 'DEMO' : 'DEMO DATA', color: '#ffb020' } : null,
             { text: on ? 'ON THE ' + this.cfg.what.toUpperCase() : this.cfg.what.toUpperCase() + ' OFF', color: on ? '#3ddc84' : C.dim },
         ]);
+        if (this.cfg.instrumentMenu) {
+            const target = cv.target;
+            if (this.confirm) cv.target = function () { return this; };
+            if (this.instrumentOpen) this.instrumentSettings(cv);
+            else if (this.placeholderPage === 'Modes') this.modesPage(cv);
+            else if (this.placeholderPage) this.emptyMenuPage(cv);
+            else this.instrumentMenu(cv, bottom);
+            cv.target = target;
+            if (this.confirm) this.drawConfirm(cv, bottom);
+            return this.ctx.ui.image('MAIN_GFX', cv);
+        }
         // the page under an open list takes no taps: the list (and a tap beside it to close) does
         const target = cv.target;
         if (this.picker || this.confirm) cv.target = function () { return this; };
         this.rail(cv, bottom);
-        const body = { look: this.lookTab, readouts: this.readoutsTab, position: this.positionTab, map: this.mapTab, colours: this.coloursTab, badge: this.badgeTab, alerts: this.alertsTab, gmeter: this.gmeterTab, settings: this.settingsTab }[this.tab];
+        const body = { look: this.lookTab, left: this.leftTab, readouts: this.readoutsTab, position: this.positionTab, map: this.mapTab, colours: this.coloursTab, badge: this.badgeTab, alerts: this.alertsTab, gmeter: this.gmeterTab, settings: this.settingsTab }[this.tab];
         if (body) body.call(this, cv, bottom);
         this.demoButton(cv);
         cv.target = target;
@@ -160,6 +190,143 @@ class Page {
         return this.ctx.ui.image('MAIN_GFX', cv);
     }
     theme() { return this.ctx.theme(); }
+
+    instrumentMenu(cv, bottom) {
+        const h = 110, w = W / MAIN_MENU.length, y = bottom + 8 - h;
+        const focus = this.ctx.display && this.ctx.display.focusKey;
+        const active = MAIN_MENU.find(([id]) => focus === 'tgt:menu:' + id);
+        const selected = active ? active[0] : this.menuSelection;
+        cv.gradientRect(0, 0, W, y, [[0, '#11131a'], [1, '#050507']]);
+        cv.gradientRect(0, y, W, h, [[0, '#17191f'], [1, '#09090b']]);
+        MAIN_MENU.forEach(([id, title], i) => {
+            const x = i * w, center = x + w / 2;
+            if (selected === id) cv.gradientRect(x, y, w, h, [[0, '#79212c'], [0.45, '#3d111a'], [1, '#09090b']]);
+            const icon = previews.get('nav-' + id, 'small');
+            if (icon) cv.image(icon.id, center - 38, y + 17, 76, 42);
+            cv.text(title, center, y + 86, 28, '#f1f1f2', { align: 'center', font: 'label', literal: true });
+            cv.target(x, y, w, h, () => {
+                this.menuSelection = id;
+                if (id === 'instrument-cluster') this.instrumentOpen = true;
+                else this.placeholderPage = title;
+                this.kick();
+            }, 'menu:' + id, 0);
+        });
+        cv.fillRect(0, y, W, 1, '#8e929b');
+    }
+
+    emptyMenuPage(cv) {
+        cv.text(this.placeholderPage, 112, 88, 36, '#f1f1f2', { font: 'label', literal: true });
+        this.drawMenuBack(cv);
+    }
+
+    modesPage(cv) {
+        const left = 112, top = 126, width = 1070;
+        cv.text('Modes', left, 88, 36, '#f1f1f2', { font: 'label', literal: true });
+        cv.fillRect(left, 108, W - left - 48, 1, '#484d56');
+        this.drawMenuBack(cv);
+        this.toggleRow(cv, left, top, width, 'Change with the drive mode', 'byMode', 54);
+        const focus = this.ctx.display && this.ctx.display.focusKey;
+        MODES.forEach(([key, label], i) => {
+            const y = top + 72 + i * 73;
+            cv.fillRect(left, y, width, 58, '#111318');
+            cv.text(label, left + 22, y + 38, 27, '#f1f1f2', { font: 'label', literal: true });
+            const selected = this.get(key);
+            const options = (this.item(key) || {}).options || [];
+            options.forEach(([value], j) => {
+                const x = left + 434 + j * 310, w = 284;
+                const id = 'modes:' + key + ':' + value;
+                const active = value === selected;
+                cv.fillRect(x, y, w, 58, active ? '#381b23' : '#1b1e25');
+                if (focus === 'tgt:' + id) cv.fillRect(x, y, w, 2, '#bb6671');
+                cv.arc(x + 24, y + 29, 8, 10, 0, 360, '#bdc1cb');
+                if (active) cv.circle(x + 24, y + 29, 5, '#dd485c');
+                cv.text(this.layoutName(value), x + 46, y + 38, 25, '#f1f1f2', { font: 'label', literal: true });
+                cv.target(x, y, w, 58, () => {
+                    if (value !== this.get(key)) this.chooseLayout(key, value);
+                }, id, 0);
+            });
+        });
+    }
+
+    drawMenuBack(cv) {
+        cv.line(92, 246, 80, 258, 3, '#d5d8df');
+        cv.line(80, 258, 92, 270, 3, '#d5d8df');
+        cv.target(67, 229, 35, 58, () => this.backFromMenu(), 'instrument-back', 0);
+    }
+
+    instrumentSettings(cv) {
+        const left = 112, top = 134, split = 658, right = W - 48;
+        const listX = left - 10, listW = split - listX - 27;
+        const options = (this.item('leftSide') || {}).options || [];
+        const selected = this.get('leftSide');
+        const focus = this.ctx.display && this.ctx.display.focusKey;
+        const rowH = 43, firstRow = top + 66;
+        this.drawMenuBack(cv);
+        cv.text('Instrument cluster', left, 88, 36, '#f1f1f2', { font: 'label', literal: true });
+        cv.fillRect(left, 108, right - left, 1, '#484d56');
+        cv.fillRect(split, top, 1, 346, '#30343c');
+        this.instrumentPreview(cv, split + 37, top);
+        cv.fillRect(listX, top, listW, 60, '#1a1b22');
+        cv.fillRect(listX, top, 4, 60, '#b73446');
+        const heading = this.configureOpen ? 'Widget Selection Left' : 'Configure View';
+        cv.text(heading, listX + 20, top + 39, 29, '#f1f1f2', { font: 'label', literal: true });
+        if (!this.configureOpen) {
+            cv.target(listX, top, listW, 60, () => { this.configureOpen = true; this.kick(); }, 'instrument-configure', 0);
+            return;
+        }
+        options.forEach(([id, label], i) => {
+            const y = firstRow + i * rowH, key = 'instrument-left:' + id;
+            const active = id === selected, focused = focus === 'tgt:' + key;
+            cv.fillRect(listX, y, listW, rowH, active ? '#301921' : '#111318');
+            cv.fillRect(listX, y + rowH - 1, listW, 1, '#343740');
+            if (focused) cv.fillRect(listX, y, listW, 2, '#bb6671');
+            cv.arc(listX + 26, y + rowH / 2, 8, 10, 0, 360, '#bdc1cb');
+            if (active) cv.circle(listX + 26, y + rowH / 2, 5, '#dd485c');
+            cv.text(label, listX + 52, y + 32, 27, '#f1f1f2', { font: 'label', literal: true });
+            cv.target(listX, y, listW, rowH, () => this.set('leftSide', id), key, 0);
+        });
+    }
+
+    instrumentPreview(cv, x, y) {
+        cv.text('Indicators for driving with driver assistance.', x, y + 34, 28, '#c7cad0', { font: 'label', literal: true });
+        const left = previews.get('instrument-panels', 'left');
+        const right = previews.get('instrument-panels', 'right');
+        if (!left || !right) return;
+        const areaW = W - 48 - x, sourceW = left.w + right.w;
+        const scale = Math.min(areaW / sourceW, 276 / left.h);
+        const px = x + (areaW - sourceW * scale) / 2, py = y + 63;
+        cv.image(left.id, px, py, left.w * scale, left.h * scale);
+        cv.image(right.id, px + left.w * scale, py, right.w * scale, right.h * scale);
+        this.instrumentWidgetPreview(cv, px + sourceW * scale * 0.216, py + left.h * scale * 0.30);
+    }
+
+    instrumentWidgetPreview(cv, x, y) {
+        const side = this.get('leftSide');
+        if (side === 'none' || !this.hud._token) return;
+        const read = (token) => this.hud._token(token);
+        const tyre = (a, b) => ['tyreP:', 'tyreT:'].map((prefix) => read(prefix + a) + ' / ' + read(prefix + b)).join('   ·   ');
+        const rows = {
+            tyre: () => [tyre('FL', 'FR'), tyre('RL', 'RR')],
+            engine: () => [read('coolant') + ' ' + read('u:temp'), read('boost') + ' ' + read('u:boostLc')],
+            gmeter: () => [read('gSide') + ' g', read('gFwd') + ' g'],
+            bmw: () => [this.optLabel('leftSide', side)],
+            oemNavi: () => [this.optLabel('leftSide', side)],
+        };
+        if (!rows[side]) return;
+        rows[side]().forEach((line, i) => {
+            cv.text(line, x, y + i * 22, 18, '#ecedf0', { font: 'label', align: 'center', literal: true });
+        });
+    }
+
+    backFromMenu() {
+        if (this.confirm) this.confirm = null;
+        else if (this.placeholderPage) this.placeholderPage = null;
+        else if (!this.instrumentOpen) return false;
+        else if (this.configureOpen) this.configureOpen = false;
+        else this.instrumentOpen = false;
+        this.kick();
+        return true;
+    }
 
     /**
      * "Play demo", top right on every tab: about a minute of a scripted drive on the real HUD / cluster
@@ -187,7 +354,7 @@ class Page {
 
     rail(cv, bottom) {
         cv.fillRect(RAIL.x + RAIL.w + 15, 50, 1, bottom - 56, C.line);
-        const R = this.cfg.tabs.length > 6 ? RAIL7 : RAIL, dy = (66 - R.h) / 2;
+        const R = this.cfg.tabs.length > 7 ? RAIL8 : this.cfg.tabs.length > 6 ? RAIL7 : RAIL, dy = (66 - R.h) / 2;
         this.cfg.tabs.forEach((id, i) => {
             const x = R.x, y = R.y + i * (R.h + R.gap), w = R.w, h = R.h, sel = id === this.tab;
             if (sel) {
@@ -204,6 +371,7 @@ class Page {
     tabName(id) { return id === 'look' ? this.cfg.look.name : TAB[id].name; }
     tabValue(id) {
         if (id === 'look') return this.layoutName(this.shownName());
+        if (id === 'left') return this.optLabel('leftSide', this.get('leftSide'));
         if (id === 'readouts') { const l = this.editLayout(); return l ? this.layoutName(l) + ' · ' + this.hud.slotsOf(l).length + ' slots' : 'none here'; }
         if (id === 'position') {
             const p = this.hud.placeInfo();
@@ -306,6 +474,38 @@ class Page {
         if (p) cv.image(p.id, x, y, w, h);
         else cv.text(name === 'off' ? "BMW's own " + this.cfg.what : this.layoutName(name), x + w / 2, y + h / 2 + 7, 18, C.dim, { align: 'center', literal: true });
         cv.strokeRoundRect(x, y, w, h, 10, 1, '#ffffff10');
+    }
+
+    /* ---------- Left side (the cluster's left widget zone) ---------- */
+    /** Radio rows in the iDrive "Widget selection, left" style: what shows left of the rev counter. */
+    leftTab(cv, bottom) {
+        label(cv, CX, 70, 'Widget selection, left');
+        const opts = (this.item('leftSide') || { options: [] }).options || [], cur = this.get('leftSide');
+        const DESC = {
+            none: 'Leave the left panel empty',
+            tyre: 'Pressure and temperature, per tyre',
+            engine: 'Coolant temperature and boost pressure',
+            gmeter: 'Lateral and longitudinal g-forces',
+            bmw: "The car's own left widget, see-through",
+        };
+        const w = 760, rh = Math.min(72, (bottom - 130) / opts.length - 12);
+        opts.forEach((o, i) => {
+            const x = CX, y = 118 + i * (rh + 12), sel = o[0] === cur;
+            glass(cv, x, y, w, rh, sel);
+            cv.arc(x + 34, y + rh / 2, 10, 12, 0, 360, sel ? C.blueHi : C.dim);
+            if (sel) cv.circle(x + 34, y + rh / 2, 6, C.blue);
+            cv.text(o[1], x + 62, y + rh / 2 - 4, 20, sel ? '#ffffff' : C.text, { font: sel ? 'bold' : 'label', literal: true });
+            cv.text(DESC[o[0]] || '', x + 62, y + rh / 2 + 18, 14, C.dim, { literal: true });
+            cv.target(x, y, w, rh, () => { this.set('leftSide', o[0]); }, 'left:' + o[0], 14);
+        });
+        note(cv, CX + w + 28, 150, [
+            'Shown in the cluster\'s left panel,',
+            'next to the rev counter.',
+            '',
+            '"BMW\'s own" opens a see-through',
+            'window: the car\'s original left',
+            'widget shows through there.',
+        ]);
     }
 
     /* ---------- Readouts ---------- */
@@ -796,6 +996,12 @@ function icon(cv, name, x, y, c) {
     if (name === 'screen') {
         cv.strokeRoundRect(x - 13, y - 10, 26, 17, 3, lw, c);
         cv.line(x - 6, y + 12, x + 6, y + 12, lw, c);
+    } else if (name === 'panel') {
+        cv.strokeRoundRect(x - 14, y - 10, 28, 20, 4, lw, c);
+        cv.arc(x - 7, y + 1, 3, 5, 0, 360, c);
+        cv.arc(x + 7, y + 1, 3, 5, 0, 360, c);
+        cv.line(x - 7, y + 1, x - 4, y - 3, 1.4, c);
+        cv.line(x + 7, y + 1, x + 10, y - 3, 1.4, c);
     } else if (name === 'map') {
         cv.polyline([[x - 13, y - 8], [x - 5, y - 11], [x + 5, y - 7], [x + 13, y - 10], [x + 13, y + 9], [x + 5, y + 12], [x - 5, y + 8], [x - 13, y + 11], [x - 13, y - 8]], lw, c);
         cv.line(x - 5, y - 11, x - 5, y + 8, lw, c); cv.line(x + 5, y - 7, x + 5, y + 12, lw, c);

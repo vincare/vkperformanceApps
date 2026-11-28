@@ -419,14 +419,54 @@ function driveVariantOf(raw) {
 
 /** The M theme's setup rows: what each part is set to in a drive mode (they follow the mode buttons). */
 const SETUP = {
-    eco:       { engine: 'EFFICIENT', chassis: 'COMFORT', steering: 'COMFORT', gearbox: 'EFFICIENT' },
-    comfort:   { engine: 'COMFORT', chassis: 'COMFORT', steering: 'COMFORT', gearbox: 'COMFORT' },
-    sport:     { engine: 'SPORT', chassis: 'SPORT', steering: 'SPORT', gearbox: 'SPORT' },
-    sportplus: { engine: 'SPORT PLUS', chassis: 'SPORT', steering: 'SPORT', gearbox: 'SPORT PLUS' },
-    // the car reports only that an Individual setup is on, not what each part is set to (no signal found yet)
-    individual: { engine: 'INDIVIDUAL', chassis: 'INDIVIDUAL', steering: 'INDIVIDUAL', gearbox: 'INDIVIDUAL' },
+    eco:       { engine: 'EFFICIENT', chassis: 'COMFORT', steering: 'COMFORT', gearbox: 'EFFICIENT', brake: 'COMFORT' },
+    comfort:   { engine: 'COMFORT', chassis: 'COMFORT', steering: 'COMFORT', gearbox: 'COMFORT', brake: 'COMFORT' },
+    sport:     { engine: 'SPORT', chassis: 'SPORT', steering: 'SPORT', gearbox: 'SPORT', brake: 'SPORT' },
+    sportplus: { engine: 'SPORT PLUS', chassis: 'SPORT', steering: 'SPORT', gearbox: 'SPORT PLUS', brake: 'SPORT' },
+    // the car reports only that an Individual setup is on, not what each part is set to (no signal found yet);
+    // live M Configuration values (setupLive) override each row when the car reports them
+    individual: { engine: 'INDIVIDUAL', chassis: 'INDIVIDUAL', steering: 'INDIVIDUAL', gearbox: 'INDIVIDUAL', brake: 'INDIVIDUAL' },
 };
-const SETUP_LEVEL = { EFFICIENT: 1, COMFORT: 1, SPORT: 2, 'SPORT PLUS': 3, INDIVIDUAL: 0 };
+const SETUP_LEVEL = { EFFICIENT: 1, COMFORT: 1, SPORT: 2, 'SPORT PLUS': 3, INDIVIDUAL: 0, 'N/A': 0 };
+// a row's label per level (1..3); the first is what the M setup calls its mildest mode (Efficient on the engine)
+const SETUP_TEXT = { engine: ['EFFICIENT', 'SPORT', 'SPORT PLUS'], chassis: ['COMFORT', 'SPORT', 'SPORT PLUS'],
+    steering: ['COMFORT', 'SPORT', 'SPORT PLUS'], brake: ['COMFORT', 'SPORT', 'SPORT'] };
+const SETUP_CAP = { engine: 3, chassis: 3, steering: 2, brake: 2 };   // how many segments that row can light
+
+/** A setup enum name or number, normalised to a number (NaN when nothing usable). */
+function setupEnum(raw, names) {
+    if (typeof raw === 'string') {
+        const s = raw.trim().toUpperCase();
+        return /^\d+$/.test(s) ? Number(s) : (names[s] !== undefined ? names[s] : NaN);
+    }
+    return typeof raw === 'number' ? raw : NaN;
+}
+// ControlDisplayMode (controlDisplayMSystems): KOMFORT 1, SPORT 2, SPORT_PLUS 3; FREI 0 / DUNKELSCHALTUNG 4 / invalid 7
+const setupCdIdx = (raw) => { const n = setupEnum(raw, { KOMFORT: 1, COMFORT: 1, SPORT: 2, SPORT_PLUS: 3, SPORTPLUS: 3 }); return n === 1 || n === 2 || n === 3 ? n : 0; };
+// StatusMConfiguration ENG/EPS/VDC (and BRPD's KENNLINIE): COMFORT 1, SPORT 2, SPORTPLUS/KENNLINIE3 4; *_NICHT_BEDIENBAR 9/10/12
+const setupMcIdx = (raw) => {
+    const n = setupEnum(raw, { COMFORT: 1, KOMFORT: 1, KENNLINIE1: 1, SPORT: 2, KENNLINIE2: 2, SPORTPLUS: 4, SPORT_PLUS: 4, KENNLINIE3: 4 });
+    if (n === 1 || n === 2) return n;
+    if (n === 4) return 3;
+    if (n === 9 || n === 10 || n === 12 || n === 13 || n === 14 || n === 15) return -1;   // *_NICHT_BEDIENBAR / interface n/a / error / unpopulated: the row shows N/A
+    return 0;
+};
+/** The GRB enum as { t, l }: D1-D3 and S1-S3, -1 when not operable. */
+function setupGrb(raw) {
+    if (raw == null) return null;
+    const n = typeof raw === 'string' ? (/^\d+$/.test(raw.trim()) ? Number(raw.trim()) : { D1: 1, D2: 2, D3: 4, S1: 17, S2: 18, S3: 20 }[raw.trim().toUpperCase()]) : raw;
+    const t = { 1: 'D1', 2: 'D2', 4: 'D3', 17: 'S1', 18: 'S2', 20: 'S3' }[n];
+    if (t) return { t, l: { 1: 1, 2: 2, 4: 3, 17: 1, 18: 2, 20: 3 }[n] };
+    if (n === 33 || n === 34 || n === 36 || n === 49 || n === 50 || n === 52) return { t: 'N/A', l: 0 };   // *_NICHT_BEDIENBAR
+    return null;
+}
+/** One M Setup row's live value from an enum level: { t, l } for the text and the segment, null to leave it. */
+function setupRow(sys, idx) {
+    if (!idx) return null;
+    if (idx < 0) return { t: 'N/A', l: 0 };
+    const cap = SETUP_CAP[sys] || 3;
+    return { t: (SETUP_TEXT[sys] || SETUP_TEXT.engine)[Math.min(idx, cap) - 1], l: Math.min(idx, cap) };
+}
 
 function driveModeOf(raw) {
     let v = raw;
@@ -526,7 +566,9 @@ class HudApp {
         this.carUnits = { press: null, temp: null, psiSeen: false };   // the car's display units, for the TPMS values
         this.program = null;             // 'S' / 'M' from the MDrive gearbox display, else null (D)
         this.gradeMode = null;           // the same display for the shift grades: D / S / M, null while unknown
+        this.setupLive = {};             // M Setup rows as the car reports them: engine/chassis/steering/brake/gearbox -> { t, l }
         this.fuelL = null; this.rangeKm = null; this.ambient = null;   // KombiIF tank / range, outside temperature
+        this.trip = { odo: null, dist: null, speed: null };            // TRIP DATA: odometer km, INDIVIDUAL trip km, avg km/h
         this.tyres = { p: {}, t: {} };                                  // TPMS pressure (bar) and temperature (C) per corner FL FR RL RR
         this.activeName = null;          // the layout shown now ('off' = nothing)
         this.pixelBytes = 0;             // what the layout's image layers and glyph atlases cost of cluster-render's pixel memory
@@ -580,6 +622,7 @@ class HudApp {
             if (['hudLayout', 'inComfort', 'inSport', 'inEco', 'byMode'].indexOf(key) >= 0 && this.screen.yielded) this.screen.release();
             if (PLACE_KEYS.indexOf(key) >= 0) this._guard('place', () => this._place());
             else if (LIVE_KEYS.indexOf(key) >= 0) this.widgets.forEach((x) => { x.last = null; });
+            else if (this.sideMenus && this.sideMenus[key]) this._status();
             else if (key === 'fps60' && this.tickTimer) this._startTicks();
             else if (key !== 'demo') this._rebuild(); else this._status();
         });
@@ -723,6 +766,7 @@ class HudApp {
     setting(key) {
         // "mapUp": not saved, the Waze map is showing inside the theme now (the setting on, waze.js says so)
         if (key === 'mapUp') return !!(this.waze && this.waze.up && this.ctx.settings.get('mapInTheme') === true);
+        if (key === 'oemLeftWindow') return ['bmw', 'oemNavi'].includes(this.ctx.settings.get('leftSide'));
         // "ribScale": not saved, the Ribbon's scale numbers to show: thousands on the bar, "c" while the camera dip is on
         if (key === 'ribScale') return String(this._barMax() / 1000) + (this._cameraOn() ? 'c' : '');
         const s = this.ctx.settings.item(key);
@@ -734,8 +778,100 @@ class HudApp {
         return ok ? v : s.default;
     }
 
+    // the stalk's BC button -> the right panel's next menu (M setup -> Engine data -> ...).
+    // statusActivationInstrumentPackBC is a UInt32 the car bumps per press; 0x7FFFFFFF = none/invalid.
+    // Diagnostics on every event until the on-car behaviour is confirmed: raw, previous, new, time.
+    _bcFeed(raw) {
+        const now = Date.now(), prev = this.bcLast;
+        this.log.info('BC: raw=' + raw + ' prev=' + (prev === undefined ? '?' : prev) + ' at ' + now);
+        if (typeof raw !== 'number' || raw === 0x7fffffff || raw === this.bcInvalid) { this.log.info('BC: ignored (invalid ' + raw + ')'); return; }
+        if (prev === undefined) { this.bcLast = raw; this.bcAt = now; this.log.info('BC: seeded ' + raw + ' (no switch at startup)'); return; }
+        if (raw === prev) return;                                        // same value again: not a press
+        if (now - (this.bcAt || 0) < 300) { this.log.info('BC: debounced (' + (now - this.bcAt) + 'ms)'); return; }
+        this.bcLast = raw; this.bcAt = now;
+        const item = this.ctx.settings.item('rightSide');
+        if (!item || !item.options || !item.options.length) return;
+        const opts = ['setup', 'engine', 'trip', 'gmeter'].filter((id) => item.options.some((o) => o[0] === id));
+        if (!opts.length) return;
+        const cur = this.setting('rightSide');
+        const next = opts[(opts.indexOf(cur) + 1) % opts.length] || opts[0];
+        this.log.info('BC: right panel ' + cur + ' -> ' + next);
+        this.ctx.settings.set('rightSide', next);
+    }
+
+    // the displayed odometer (UInt32 km; raws logged until the on-car unit is confirmed)
+    _odoFeed(v) {
+        if ((this.odoLogged = (this.odoLogged || 0) + 1) <= 5) this.log.info('odo: ' + JSON.stringify(v).slice(0, 200));
+        const o = v && v.mileageSupreme;
+        this.trip.odo = isNum(o) && o > 0 && o < 0xffffffff ? o : null;
+    }
+
+    // the board computer's INDIVIDUAL counter (ResetOption 1). counterDistance is in 0.1 km,
+    // speedAverage in 0.1 km/h (raws logged until the on-car units are confirmed)
+    _tripFeed(v) {
+        const list = (v && (v.bcData3 || v.bcData)) || [];
+        const ind = list.find((b) => b && (b.resetOption === 'INDIVIDUAL' || b.resetOption === 1));
+        if ((this.tripLogged = (this.tripLogged || 0) + 1) <= 5) this.log.info('trip: ' + JSON.stringify(ind || v).slice(0, 300));
+        const d = ind && ind.counterDistance, s = ind && ind.speedAverage;
+        this.trip.dist = isNum(d) && d >= 0 && d < 0xffffffff ? d / 10 : null;
+        this.trip.speed = isNum(s) && s >= 0 && s < 4095 ? s / 10 : null;
+    }
+
+    probeVehicleModel() {
+        if (this.vehicleModelProbe) return;
+        const signals = this.ctx.signals;
+        const iface = 'de.bmw.infotainment.video.vehiclemodelprovider.VehicleModelProvider';
+        let latest, subscription, lastHash;
+        const inspect = () => {
+            if (!latest || !subscription || !subscription.proxy || typeof signals.call !== 'function') return;
+            const { hash, size } = latest;
+            if (hash === lastHash) return;
+            lastHash = hash;
+            signals.call(subscription.proxy, 'requestModelData', { startIndex: 0, count: Math.min(size, 64) }, 3000)
+                .then((reply) => {
+                    const data = reply && reply.buffer;
+                    const header = Buffer.isBuffer(data) || Array.isArray(data) || data instanceof Uint8Array ? Buffer.from(data).slice(0, 8) : null;
+                    const kind = !header || !header.length ? 'empty or unavailable'
+                        : header.toString('hex') === '89504e470d0a1a0a' ? 'PNG'
+                        : header.slice(0, 4).toString('ascii') === 'glTF' ? 'binary glTF'
+                        : header.slice(0, 2).toString('hex') === '504b' ? 'ZIP container' : 'unidentified';
+                    this.log.info('BMW vehicle model prefix: ' + kind + ' (' + (reply && reply.result) + ')');
+                })
+                .catch((e) => this.log.info('BMW vehicle model data unavailable: ' + e.message));
+        };
+        this.vehicleModelProbe = signals.watch(iface, '1', {
+            currentModel: (model) => {
+                if (!model || !Number.isInteger(model.hash) || !Number.isInteger(model.size) || model.size <= 0) return;
+                if (!latest || latest.hash !== model.hash) this.log.info('BMW current vehicle model: ' + model.hash + ', ' + model.size + ' bytes');
+                latest = model;
+                inspect();
+            },
+        }, this.log).then((sub) => {
+            subscription = sub;
+            if (sub && sub.error) this.log.info('BMW vehicle model unavailable: ' + sub.error);
+            inspect();
+        }).catch((e) => this.log.info('BMW vehicle model unavailable: ' + e.message));
+    }
+
     _setupVehicleData() {
+        // The kit's shared Car holds the last valid acceleration on invalid input.
+        // This display also needs invalid samples and provider loss to hide its dot.
+        const liveG = this.rightG = { lat: null, long: null };
+        const decodeG = (raw) => {
+            if (!Number.isInteger(raw) || raw < 0 || raw >= 65535) return null;
+            const g = (raw * 0.002 - 65) / 9.80665;
+            return Math.abs(g) <= G_BAD ? g : null;
+        };
+        this.ctx.signals.watch('de.bmw.infotainment.vehicle.CDS2', '1', {
+            statusLongitudinalAccelerationMassCenter: (v) => { liveG.long = decodeG(v && v.longitudinalAccelerationCentreOfGravity); },
+            statusLateralAccelerationMassCenter: (v) => { liveG.lat = decodeG(v && v.lateralAccelerationCentreOfGravity); },
+        }, this.log, {
+            onAvailability: (available) => { if (!available) liveG.lat = liveG.long = null; },
+        });
         const extra = {
+            'de.bmw.dass.BeltContactSeatOccupancy': {
+                StatusBeltContactSeatOccupying: (v) => { this.rearBelts = v; },
+            },
             // BMW's vehicle state, for the switch-off guard (vehicle_state.js)
             'de.bmw.infrastructure.VehicleCondition': { VehicleCondition: (v) => this.vstate.feed(v) },
             // fuel and range (cauliflowermossgrape's live_data, MIT): litres (255 = none) and km (4095 = none)
@@ -745,6 +881,16 @@ class HudApp {
                     this.fuelL = isNum(f) && f >= 0 && f < 255 ? f : null;
                     this.rangeKm = isNum(r) && r >= 0 && r < 4095 ? r : null;
                 },
+                // the stalk's BC button (read-only): the instrument pack's BC activation counter
+                statusKombiSelection: (v) => this._bcFeed(v && v.statusActivationInstrumentPackBC),
+            },
+            // the displayed total odometer (km), for the TRIP DATA panel's "Total"
+            'de.bmw.infrastructure.MileageSupreme': {
+                mileageSupreme: (v) => this._odoFeed(v),
+            },
+            // the board computer's per-reset counters; the INDIVIDUAL one is the TRIP DATA panel's trip
+            'de.bmw.infotainment.resetlogic.ResetLogic3': {
+                bcDataAll: (v) => this._tripFeed(v),
             },
             // tyre pressure and temperature per corner, in the car's own display units (_tyreBar / _tyreC).
             // The car never notifies these (BMW's own x_call only ever reads them), so they are polled.
@@ -769,11 +915,27 @@ class HudApp {
                 // than Comfort (then this car's FES works and stays in charge)
                 controlDisplayMSystems: (v) => {
                     this._diag('MDrive', v);
+                    // the Control Display's read of M Setup: engine / damper (chassis) / steering modes per system
+                    for (const [sys, fld] of [['engine', 'controlDisplayEngineMode'], ['chassis', 'controlDisplayElectronicDamperControlMode'], ['steering', 'controlDisplayEPASMode']]) {
+                        const row = setupRow(sys, setupCdIdx(v && v[fld]));
+                        if (row) this.setupLive[sys] = row;
+                    }
                     const m = mEngineModeOf(v);
                     if (!m || this.fesWorks) return;
                     if (!this.mDrive) this.log.info('drive mode: from M Drive (M Setup\'s engine mode)');
                     this.mDrive = true;
                     this._driveMode(m.mode, m.variant, 'M Drive ' + JSON.stringify(v && typeof v === 'object' ? v.controlDisplayEngineMode : v));
+                },
+                // the M Configuration status: each system's actual setting (incl. brake pedal feel and the
+                // gearbox drivelogic), what the cluster's M Setup rows show under Sport Individual too
+                statusMConfigurationMDrive: (v) => {
+                    for (const [sys, fld] of [['engine', 'statusMConfigurationENGMDrive'], ['chassis', 'statusMConfigurationVDCMDrive'],
+                            ['steering', 'statusMConfigurationEPSMDrive'], ['brake', 'statusMConfigurationBRPDMDrive']]) {
+                        const row = setupRow(sys, setupMcIdx(v && v[fld]));
+                        if (row) this.setupLive[sys] = row;
+                    }
+                    const grb = setupGrb(v && v.statusMConfigurationGRBMDrive);
+                    if (grb) this.setupLive.gearbox = grb;
                 },
                 dataDisplayGearbox: (v) => {
                     const raw = v && v.displayProgramGearbox;
@@ -1472,10 +1634,18 @@ class HudApp {
 
     _barMax(w) { return Math.ceil(this.setting('redline') / 1000) * 1000 + ((w && w.over) || 0); }
 
-    /** "tint": the colour the white+alpha artwork pixels multiply by this frame (tyre status below). */
+    _artworkTint(w) {
+        if (w.tint === 'tyre') return this._tyreTint(w.tyre);
+        const buckle = this.rearBelts && this.rearBelts[w.buckle];
+        if (buckle === 1 || buckle === 'SCHALTER_GURTSCHLOSS_GESTECKT') return [65, 255, 45];
+        if (buckle === 0 || buckle === 'SCHALTER_GURTSCHLOSS_NICHT_GESTECKT') return [255, 45, 52];
+        return null;
+    }
+
+    /** "tint": the colour the white+alpha artwork pixels multiply by this frame. */
     _tintArtwork(w, base) {
-        const c = w.tint === 'tyre' ? this._tyreTint(w.tyre) : null;
-        if (!c) return base;
+        const c = this._artworkTint(w);
+        if (!c) return w.tint === 'rearBelt' ? Buffer.alloc(base.length) : base;
         const buf = Buffer.alloc(base.length);
         for (let i = 0; i < base.length; i += 4) {
             buf[i] = base[i] * c[0] / 255 | 0;
@@ -1648,6 +1818,11 @@ class HudApp {
 
     _raw(name) {
         if (name === 'boost') return this._boost();
+        if (name === 'crankPowerKw') {
+            const { torque, rpm } = this.car.data();
+            // The kit decodes FES crank torque in Nm and CDS crank speed in rpm.
+            return isNum(torque) && isNum(rpm) ? Math.max(0, torque) * Math.max(0, rpm) * Math.PI / 30000 : null;
+        }
         if (name === 'gLat' || name === 'gLong') {
             // the 150 ms average while samples come in; else the car's last reading, unless it is a bad one
             if (this.gSm && Date.now() - this.gSm.at < 1000) return name === 'gLat' ? this.gSm.lat : this.gSm.long;
@@ -1683,7 +1858,7 @@ class HudApp {
             return isNum(d.rpm) ? Math.max(0, d.torque) * d.rpm / 9549 / (e.powerKw || 285) * 100 : null;
         }
         if (name === 'mediaPct') { const e = this._mediaElapsed(); return e === null ? null : e / this.media.total * 100; }   // the song's progress
-        if (name.indexOf('setupLevel:') === 0) { const s = this._setup(); return s ? SETUP_LEVEL[s[name.slice(11)]] || 0 : 0; }
+        if (name.indexOf('setupLevel:') === 0) { const s = this._setup(), e = s && s[name.slice(11)]; return e && e.l !== undefined ? e.l : SETUP_LEVEL[e] || 0; }
         const d = this.car.data();
         return Object.prototype.hasOwnProperty.call(d, name) ? d[name] : null;
     }
@@ -1705,11 +1880,17 @@ class HudApp {
         return Math.round(scaleFrac(us ? v * 0.621371 : v, SPEED_SCALE[us ? 'us' : 'metric']) * 8);
     }
 
-    /** The setup rows for the drive mode now, or null before the car has said. */
+    /** The setup rows for the drive mode now, or null before the car has said. The car's own per-system values
+     *  (M Systems / M Configuration: setupLive) win over the mode's table row for row, so Sport Individual shows
+     *  each system's real setting instead of "INDIVIDUAL" everywhere. */
     _setup() {
-        if (!this.driveMode) return null;
-        if (this.driveVariant === 'individual') return SETUP.individual;
-        return SETUP[this.driveMode === 'sport' && this.driveVariant === 'plus' ? 'sportplus' : this.driveMode];
+        const base = !this.driveMode ? {}
+            : this.driveVariant === 'individual' ? SETUP.individual
+            : SETUP[this.driveMode === 'sport' && this.driveVariant === 'plus' ? 'sportplus' : this.driveMode] || {};
+        const out = {};
+        for (const k in SETUP_TEXT) { const e = this.setupLive[k] || base[k]; if (e) out[k] = e; }
+        if (this.setupLive.gearbox) out.gearbox = this.setupLive.gearbox; else if (base.gearbox) out.gearbox = base.gearbox;
+        return this.driveMode || Object.keys(this.setupLive).length ? out : null;
     }
 
     /** {{token}} -> display text. */
@@ -1760,8 +1941,21 @@ class HudApp {
             case 'u:speedLc': return us ? 'mph' : 'km/h';
             case 'u:distLc': return us ? 'mi' : 'km';
             case 'u:dist': return us ? 'MI' : 'KM';
+            case 'odo': { const v = this.trip.odo; return isNum(v) ? String(Math.round(us ? v * 0.621371 : v)) : '--'; }
+            case 'tripDist': { const v = this.trip.dist; return isNum(v) ? fix(us ? v * 0.621371 : v, 1) : '--'; }
+            case 'tripSpeed': { const v = this.trip.speed; return isNum(v) ? fix(us ? v * 0.621371 : v, 1) : '--'; }
             case 'avgSpeed': { const v = this._avgSpeed(); return fix(isNum(v) ? (us ? v * 0.621371 : v) : v, 0); }
             case 'range': { const v = this._raw('range'); return fix(isNum(v) ? (us ? v * 0.621371 : v) : v, 0); }
+            case 'statusRange': return fix(isNum(this.rangeKm) ? this.rangeKm * (us ? 0.621371 : 1) : null, 0);
+            case 'statusTemp':
+            case 'u:statusTemp': {
+                const unit = this.setting('tempUnits');
+                const fahrenheit = unit === 'f' || (unit !== 'c' && us);
+                if (tok === 'u:statusTemp') return fahrenheit ? '°F' : '°C';
+                if (!isNum(this.ambient)) return '--';
+                const value = fahrenheit ? this.ambient * 1.8 + 32 : this.ambient;
+                return (value > 0 ? '+' : '') + value.toFixed(1);
+            }
             case 'ambient': {
                 const v = this._raw('ambient');
                 if (!isNum(v)) return '--';
@@ -1840,7 +2034,7 @@ class HudApp {
             default:
                 if (tok.indexOf('spd:') === 0) { const v = SPEED_SCALE[us ? 'us' : 'metric'][Number(tok.slice(4))]; return v === undefined ? '' : String(v); }   // speed scale labels
                 if (tok.indexOf('temp:') === 0) { const c = Number(tok.slice(5)); return isNum(c) ? String(us ? Math.round((c * 9 / 5 + 32) / 10) * 10 : Math.round(c)) : '--'; }   // gauge labels: °F to the 10
-                if (tok.indexOf('setup:') === 0) { const s = this._setup(); return s ? s[tok.slice(6)] || '' : '--'; }
+                if (tok.indexOf('setup:') === 0) { const s = this._setup(), e = s && s[tok.slice(6)]; const t = e && e.t !== undefined ? e.t : e; return s ? (t || '') : '--'; }
                 if (tok.indexOf('signal:') === 0) { const v = this._raw(tok.slice(7)); return isNum(v) ? (Math.round(v * 10) / 10).toString() : '--'; }
                 return '{{' + tok + '}}';
         }
@@ -1902,6 +2096,7 @@ class HudApp {
         if (this._vehKeep()) return;
         this._layerRefs().forEach((r) => r.c.drop(r.ref));
         this.placed = [];
+        this.sideMenus = null;
         this.widgets.clear();
         this.navShown = false;           // the nav widget shows a turn ("navHide" texts are empty then)
         this.sheets = [];
@@ -1948,7 +2143,17 @@ class HudApp {
         // temperature. "Leave BMW's bottom strip clear" is gone again (0.17.7): with the gear letter uncovered BMW draws no
         // black box (car test of 0.17.6), so the switch had nothing left to fix.
         // Copies, since the strip row's connection is set below.
-        const shown = layout.widgets.filter((w) => !(w.toggle && !this._toggleOn(w.toggle)) && !(w.themes && w.themes.indexOf(this.themeName) < 0))
+        const themed = layout.widgets.filter((w) => !w.themes || w.themes.includes(this.themeName)).map((w) => {
+            const side = layout.sideTransitions && /^(leftSide|rightSide)=/.exec(w.toggle || '');
+            return side ? Object.assign({ menuSide: side[1] }, w) : w;
+        });
+        if (layout.sideTransitions) {
+            this.sideMenus = {};
+            ['leftSide', 'rightSide'].forEach((key) => {
+                this.sideMenus[key] = { widgets: themed.filter((w) => w.menuSide === key), current: this.setting(key), alpha: 1, at: Date.now() };
+            });
+        }
+        const shown = themed.filter((w) => !w.toggle || this._toggleOn(w.toggle))
             .map((w) => (w.stripRow ? Object.assign({}, w) : w));
         this.shown = shown;              // for a scale to find its rev bar (driver camera wings)
         this._setNeeds(shown);
@@ -2029,6 +2234,93 @@ class HudApp {
         this.statusAskT = setTimeout(() => { this.statusAskT = null; this._guard('status request', () => this.client.status()); }, STATUS_ASK_MS);
     }
 
+    _artworkPixels(w, name) {
+        const asset = artworkData.json('art/' + name + '.json');
+        if (!asset || typeof asset.rgba !== 'string') throw new Error('Missing artwork ' + name);
+        const pixels = inflateSync(Buffer.from(asset.rgba, 'base64'));
+        if (pixels.length !== w.w * w.h * 4) throw new Error('Artwork dimensions do not match ' + name);
+        return pixels;
+    }
+
+    _sideBackdrop(x) {
+        if (!this.setting('oemLeftWindow')) return x.normalBackdrop;
+        if (!x.bmwBackdrop) {
+            const { w } = x;
+            const bmw = this._artworkPixels(w, w.bmwAsset);
+            const halfRow = Math.floor(w.w / 2) * 4, stride = w.w * 4;
+            x.bmwBackdrop = Buffer.from(x.normalBackdrop);
+            for (let y = 0; y < w.h; y++) bmw.copy(x.bmwBackdrop, y * stride, y * stride, y * stride + halfRow);
+        }
+        return x.bmwBackdrop;
+    }
+
+    /** Fade each menu independently, swapping its layers at zero opacity. */
+    _tickSideMenus(now) {
+        for (const [key, menu] of Object.entries(this.sideMenus)) {
+            const target = this.setting(key);
+            const changing = target !== menu.current;
+            const dt = Math.max(0, now - menu.at);
+            menu.at = now;
+            if (!changing && menu.alpha === 1) continue;
+            const alpha = changing ? Math.max(0, menu.alpha - dt / 100) : Math.min(1, menu.alpha + dt / 140);
+            const previous = Math.round(menu.alpha * 255);
+            menu.alpha = alpha;
+            const refs = new Map();
+            this.widgets.forEach((x) => { if (x.w.menuSide === key) refs.set(x.ci + ':' + x.ref, x); });
+            if (changing && alpha === 0) {
+                if (this._swapSideMenu(key, menu, target, refs)) menu.current = target;
+                continue;
+            }
+            const opacity = Math.round(alpha * 255);
+            if (opacity === previous) continue;
+            refs.forEach((x) => {
+                if (IMAGE_TYPES[x.w.type]) x.c.set(x.ref, { opacity });
+                else x.c.uniform(x.ref, 'u_sideOpacity', [opacity / 255]);
+            });
+        }
+    }
+
+    _swapSideMenu(key, menu, target, refs) {
+        const next = menu.widgets.filter((w) => this._toggleOn(w.toggle));
+        const counts = Array(MAX_CONN).fill(0);
+        this._layerRefs().forEach((r) => { if (!refs.has(r.key)) counts[r.ci]++; });
+        const area = this.size[0] * this.size[1] / SHEET_AREA_FRAC;
+        let plan = this._plan(next, area, 4);
+        const spare = counts.reduce((sum, n) => sum + Math.max(0, LAYER_BUDGET - n), 0);
+        if (plan.length > spare) plan = this._plan(next.map((w) => Object.assign({}, w, { conn: 0 })), area, Infinity);
+        if (plan.length > spare) return false;
+        for (const e of plan) {
+            const conn = counts[e.conn] < LAYER_BUDGET ? e.conn : counts.findIndex((n) => n < LAYER_BUDGET);
+            counts[conn]++;
+            e.conn = conn;
+            if (e.kind === 'layer') e.w = Object.assign({}, e.w, { conn });
+        }
+        refs.forEach((x, id) => {
+            x.c.drop(x.ref);
+            clearTimeout(this.stallTimers.get(id));
+            this.stallTimers.delete(id);
+            this.layerStates.delete(id);
+        });
+        const remove = (x) => refs.has((x.ci === undefined ? this.clients.indexOf(x.c) : x.ci) + ':' + x.ref);
+        this.placed = this.placed.filter((x) => !remove(x));
+        this.sheets = this.sheets.filter((x) => !remove(x));
+        this.widgets.forEach((x, id) => { if (x.w.menuSide === key) this.widgets.delete(id); });
+        if (key === 'leftSide') {
+            const backdrop = this.widgets.get('m340_photo'), cover = this.widgets.get('m340_cover');
+            if (backdrop && backdrop.w.bmwAsset) this._blitDiff(backdrop, this._sideBackdrop(backdrop));
+            if (cover) cover.c.uniform(cover.ref, 'u_hole3', this._hole(cover.w, 'hole3'));
+        }
+        plan.forEach((e) => {
+            if (e.kind === 'sheet') this._createSheet(e, 0);
+            else this._create(e.w, null, 0);
+        });
+        if (this._offset().x || this._offset().y || this._scale() !== 1) this._place();
+        this.shown = Array.from(this.widgets.values(), (x) => x.w);
+        this._setNeeds(this.shown);
+        this._status();
+        return true;
+    }
+
     /**
      * The layers of a layout, in the order to make them: { kind: 'layer', w } for an effect or an "own"
      * image widget, { kind: 'sheet', klass, z, x, y, w, h, members } for a packed image layer. Widgets are
@@ -2056,7 +2348,7 @@ class HudApp {
             let sheet = null, box = null;
             for (let i = after + 1; i < plan.length && !sheet; i++) {
                 const s = plan[i];
-                if (s.kind !== 'sheet' || s.klass !== klass || s.z !== z || s.conn !== conn) continue;
+                if (s.kind !== 'sheet' || s.klass !== klass || s.z !== z || s.conn !== conn || s.menuSide !== w.menuSide) continue;
                 const u = union(s, w);
                 const own = s.members.reduce((a, m) => a + m.w * m.h, 0) + w.w * w.h;
                 // the strip row: one sheet a side of BMW's gear window, never shared with the rest (a sheet's box must not
@@ -2064,7 +2356,7 @@ class HudApp {
                 if (!s.members.every((m) => (m.stripRow || '') === (w.stripRow || ''))) continue;
                 if (u.w * u.h <= maxPx && (u.w * u.h <= waste * own || w.stripRow)) { sheet = s; box = u; }
             }
-            if (!sheet) { sheet = { kind: 'sheet', klass, z, conn, x: w.x, y: w.y, w: w.w, h: w.h, members: [], ref: 0, c: null, ci: conn, buf: null }; plan.push(sheet); }
+            if (!sheet) { sheet = { kind: 'sheet', klass, z, conn, menuSide: w.menuSide, x: w.x, y: w.y, w: w.w, h: w.h, members: [], ref: 0, c: null, ci: conn, buf: null }; plan.push(sheet); }
             else { sheet.x = box.x; sheet.y = box.y; sheet.w = box.w; sheet.h = box.h; }
             sheet.members.push(w);
         });
@@ -2072,9 +2364,9 @@ class HudApp {
     }
 
     /** One image layer for a sheet: every member painted into a local buffer, then sent whole once. */
-    _createSheet(s) {
+    _createSheet(s, opacity = 255) {
         const c = this._clientAt(s.conn);
-        const ref = c.image({ target: this.target, klass: s.klass, z: s.z, x: s.x, y: s.y, w: s.w, h: s.h, iw: s.w, ih: s.h });
+        const ref = c.image({ target: this.target, klass: s.klass, z: s.z, x: s.x, y: s.y, w: s.w, h: s.h, iw: s.w, ih: s.h, opacity });
         if (!ref) { this.log.warn('sheet ' + s.klass + '/' + s.z + ' at ' + s.x + ',' + s.y + ' ' + s.w + 'x' + s.h + ': layer refused'); return; }
         s.ref = ref; s.c = c; s.ci = s.conn;
         this.placed.push({ c, ref, x: s.x, y: s.y, w: s.w, h: s.h });
@@ -2095,7 +2387,9 @@ class HudApp {
         const w = x.w, s = x.sheet;
         if (!s) { x.c.pixels(x.ref, rects, buf); return; }
         const rs = rects && rects.length ? rects : [{ x: 0, y: 0, w: w.w, h: w.h }];
-        const dx = w.x - s.x, dy = w.y - s.y;
+        // whole pixels only: a fractional offset truncates inside the buffer copy below and the fraction of a row
+        // (frac(dy) * s.w) lands as extra columns — a member at y .4 in a 183 px sheet drew 73 px to the right
+        const dx = Math.round(w.x - s.x), dy = Math.round(w.y - s.y);
         const moved = rs.map((r) => ({ x: r.x + dx, y: r.y + dy, w: r.w, h: r.h }));
         if (!s.buf) { s.c.pixels(s.ref, moved, buf); return; }
         let off = 0;
@@ -2128,23 +2422,29 @@ class HudApp {
     }
 
     /** A widget: on its own layer (sheet null: an effect, or an image widget with "own": true), or a member of a sheet. */
-    _create(w, sheet) {
+    _create(w, sheet, opacity = 255) {
         let ref, c;
         if (sheet) { ref = sheet.ref; c = sheet.c; }
         else {
             c = this._clientAt(this._connOf(w));
             const base = { target: this.target, klass: w.class || 'content', z: w.z || 0, x: w.x, y: w.y, w: w.w, h: w.h };
-            if (IMAGE_TYPES[w.type]) ref = c.image(Object.assign({ iw: w.w, ih: w.h }, w.type === 'nav' ? this._navImage(w) : null, base));
+            if (IMAGE_TYPES[w.type]) ref = c.image(Object.assign({ iw: w.w, ih: w.h, opacity }, w.type === 'nav' ? this._navImage(w) : null, base));
             else {
-                const shader = w.type === 'arc' && w.finish === 'corner' ? shaders.cornerArc
+                const shader = w.type === 'arc' && w.finish === 'pngGauge' ? shaders.pngGauge
+                    : w.type === 'arc' && w.finish === 'pngGaugeDual' ? shaders.pngGaugeDual
+                    : w.type === 'arc' && w.finish === 'corner' ? shaders.cornerArc
                     : w.type === 'mtach' && w.finish === 'photo' ? shaders.mtachPhoto : shaders[w.type];
-                ref = c.effect(Object.assign({ fs: w.type === 'swatch' ? calibration.SWATCH : shader }, base));
+                let fs = w.type === 'swatch' ? calibration.SWATCH : shader;
+                if (w.menuSide) fs = fs.replace(/void\s+main\s*\(/, 'void drawSide(') +
+                    '\n uniform float u_sideOpacity; void main() { drawSide(); gl_FragColor.a *= u_sideOpacity; }';
+                ref = c.effect(Object.assign({ fs }, base));
             }
             if (!ref) { this.log.warn('widget "' + w.id + '": layer refused'); return; }
             this.placed.push({ c, ref, x: w.x, y: w.y, w: w.w, h: w.h });
         }
         const x = { w, ref, c, ci: sheet ? sheet.ci : this._connOf(w), sheet: sheet || null, last: null, lastPaint: 0, px: null };
         this.widgets.set(w.id, x);
+        if (w.menuSide && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_sideOpacity', [opacity / 255]);
         const t = this.theme;
         if (w.type === 'atext') {
             const a = this._atlas(w.font, x.ci);
@@ -2163,12 +2463,13 @@ class HudApp {
         else if (w.type === 'nav') this._navCreate(x);
         else if (w.type === 'garland') { x.tw = new Garland.Twinkle(w); this._blit(x, null, Garland.paint(w, x.tw.lvl, null)); }
         else if (w.type === 'artwork') {
-            const asset = artworkData.json('art/' + w.asset + '.json');
-            if (!asset || typeof asset.rgba !== 'string') throw new Error('Missing artwork ' + w.asset);
-            const pixels = inflateSync(Buffer.from(asset.rgba, 'base64'));
-            if (pixels.length !== w.w * w.h * 4) throw new Error('Artwork dimensions do not match ' + w.asset);
+            const pixels = this._artworkPixels(w, w.asset);
             x.base = w.tint ? pixels : null;   // the untinted copy: x.px is _blitDiff's last-sent frame
-            this._blit(x, null, w.tint ? this._tintArtwork(w, pixels) : pixels);
+            if (w.bmwAsset) {
+                x.normalBackdrop = pixels;
+                this._blitDiff(x, this._sideBackdrop(x));
+            }
+            else this._blit(x, null, w.tint ? this._tintArtwork(w, pixels) : pixels);
         }
         else if (w.type === 'icon') this._blit(x, null, paintIcon(w.icon, w.w, w.h, color(t, w.color || 'fg')));
         else if (w.type === 'sdash') {
@@ -2370,6 +2671,13 @@ class HudApp {
             c.uniform(ref, 'u_on', rgba(color(t, w.color || 'hot')));
             c.uniform(ref, 'u_offC', rgba(color(t, 'track')));
             c.uniform(ref, 'u_slant', [w.slant || 0]);
+        } else if (w.type === 'bscale') {
+            c.uniform(ref, 'u_size', [w.w, w.h]);
+            c.uniform(ref, 'u_redFrom', [w.redFrom === undefined ? 1 : w.redFrom]);
+            c.uniform(ref, 'u_split', [w.split ? 1 : 0]);
+            c.uniform(ref, 'u_ticks', [w.ticks ? 1 : 0]);
+            c.uniform(ref, 'u_rail', [w.rail === false ? 0 : 1]);
+            c.uniform(ref, 'u_sportMarker', [w.sportMarker ? 1 : 0]);
         } else if (w.type === 'revbar') {
             c.uniform(ref, 'u_size', [w.w, w.h]);
             c.uniform(ref, 'u_top', [w.top || 8]);
@@ -2433,7 +2741,10 @@ class HudApp {
             c.uniform(ref, 'u_size', [w.w, w.h]);
             c.uniform(ref, 'u_color', rgba(color(t, w.color || 'bg')));
             c.uniform(ref, 'u_hole', this._hole(w));
+            c.uniform(ref, 'u_hole2', this._hole(w, 'hole2'));
+            c.uniform(ref, 'u_hole3', this._hole(w, 'hole3'));
             c.uniform(ref, 'u_holeR', [this._holeRadius(w)]);
+            c.uniform(ref, 'u_gaugeWindows', [w.gaugeWindows ? 1 : 0]);
         } else if (w.type === 'box') {
             c.uniform(ref, 'u_size', [w.w, w.h]);
             c.uniform(ref, 'u_fill', rgba(color(t, w.fill || 'panel')));
@@ -2498,10 +2809,16 @@ class HudApp {
             && !(b.toggle && !this._toggleOn(b.toggle))).slice(0, TILE_MAX);
     }
 
-    /** A widget's map hole in layer px, inset by "holeInset" (6) a side, while "holeWhen" is on; else no hole. */
-    _hole(w) {
-        const on = w.holeWhen === true || (w.holeWhen && this.setting(w.holeWhen) === true);   // true: always cut
-        const h = w.hole && on ? w.hole : null;
+    /** A widget's map hole in layer px, inset by "holeInset" (6) a side, while "holeWhen" is on; else no hole.
+     *  "hole2" / "hole3" are extra cutouts, switched by their own "hole2When" / "hole3When" or the same
+     *  "holeWhen" when there is none (the cover's two OEM corner gauges). The "when" reads like "toggle":
+     *  true (always), a bool setting, or "<setting>=<value>" (the left panel's BMW window: leftSide=bmw). */
+    _hole(w, key) {
+        key = key || 'hole';
+        const when = w[key === 'hole' ? 'holeWhen' : key + 'When'] !== undefined
+            ? w[key === 'hole' ? 'holeWhen' : key + 'When'] : w.holeWhen;
+        const on = when === true || (when && this._toggleOn(when));
+        const h = w[key] && on ? w[key] : null;
         if (!h) return [0, 0, 0, 0];
         const inset = isNum(w.holeInset) ? w.holeInset : 6;
         return [h[0] + inset - w.x, h[1] + inset - w.y, Math.max(0, h[2] - 2 * inset), Math.max(0, h[3] - 2 * inset)];
@@ -2586,6 +2903,7 @@ class HudApp {
         const b = this._boost();
         if (isNum(b) && (!isNum(this.boostPeak) || b > this.boostPeak)) this.boostPeak = b;
         if (!this.client.ready) return;
+        if (this.sideMenus) this._guard('side menus', () => this._tickSideMenus(now));
         // shift light: blink the whole bar at 8 Hz once the rpm reaches the redline
         const rpm = this._raw('rpm');
         const flashing = isNum(rpm) && rpm >= this.setting('redline') - 150;
@@ -2654,7 +2972,7 @@ class HudApp {
         else if (w.type === 'garland') this._garlandTick(x, now);
         else if (w.type === 'artwork') {
             if (!w.tint || !x.base) return;
-            const c = w.tint === 'tyre' ? this._tyreTint(w.tyre) : null;
+            const c = this._artworkTint(w);
             const key = c ? c.join() : '-';
             if (!force && key === x.last) return;
             x.last = key;
@@ -2662,7 +2980,8 @@ class HudApp {
         }
         else if (w.type === 'text') {
             if (!force && now - x.lastPaint < (w.rate || TEXT_MS)) return;
-            let s = (w.navHide && this.navShown) || smartTemps.hidden(this, w) || !this._shownNow(w) ? '' : this._resolve(w.text);   // nav turn showing / "showWhen"
+            const hidden = (w.navHide && this.navShown) || smartTemps.hidden(this, w) || !this._shownNow(w);
+            let s = hidden ? '' : this._resolve(w.text);
             let role = w.color || 'fg';
             if (w.colorBy === 'verdict' && this.score.last) role = VERDICT[this.score.last.verdict] || role;
             if (w.near && this._nearMark(w.near[0]) === w.near[1]) role = w.nearColor || 'fg';
@@ -2677,9 +2996,19 @@ class HudApp {
             // over its warning limit: the value flashes in the shift red
             // ("warnFlash": false: not on a tile that turns red itself, the Dyno theme's)
             if (w.warnFlash !== false && this._warning(w) && Math.floor(now / WARN_FLASH_MS) % 2 === 0) role = 'hot';
-            const key = s + '|' + role;
+            const inline = w.inline && w.inline.map(run => ({
+                text: hidden ? '' : this._resolve(run.text),
+                font: run.font,
+                color: color(this.theme, run.color),
+            }));
+            const key = inline ? JSON.stringify([s, role, ...inline.map(run => run.text)]) : s + '|' + role;
             if (!force && key === x.last) return;
             x.last = key; x.lastPaint = now;
+            if (inline) {
+                const runs = [{ text: s, font: w.font, color: color(this.theme, role) }, ...inline];
+                this._blitDiff(x, textRaster.drawInline(w.w, w.h, runs, w.align));
+                return;
+            }
             // "fit": smaller fonts to fall back on when the text is wider than the box (a readout slot showing a
             // longer value than its default) or has a character the font lacks (Retro's seven-segment digits have no
             // letters, + or °), on the same baseline
@@ -2740,6 +3069,25 @@ class HudApp {
             if (!force && key === x.last) return;
             x.last = key;
             x.c.uniform(x.ref, 'u_tileV', vals, { type: 'vec4' });
+        } else if (w.type === 'gdot') {
+            const { lat, long } = this.rightG;
+            if (this.car.data().demo || !isNum(lat) || !isNum(long)) {
+                if (force || x.gDot) x.c.uniform(x.ref, 'u_dot', [0, 0, 0]);
+                x.gDot = null;
+                return;
+            }
+            // Positive lateral means a left turn, positive longitudinal means acceleration.
+            // Keep the whole dot inside the outer ring, including its antialiased edge.
+            const scale = Math.min(94 / 1.2, 86.6 / (Math.hypot(lat, long) || 1));
+            const dx = lat * scale, dy = long * scale;
+            const prev = x.gDot;
+            const blend = prev ? 1 - Math.exp(-Math.max(0, now - prev.at) / 65) : 1;
+            const px = prev ? prev.x + (dx - prev.x) * blend : dx;
+            const py = prev ? prev.y + (dy - prev.y) * blend : dy;
+            x.gDot = { x: px, y: py, at: now };
+            const key = Math.round(px * 4) + '|' + Math.round(py * 4);
+            if (force || !prev || key !== x.last) x.c.uniform(x.ref, 'u_dot', [px, py, 1]);
+            x.last = key;
         } else if (w.type === 'gmeter') {
             // the car's lateral g is + turning left, longitudinal + speeding up (G-Force's labels). Drawn as G-Force
             // draws it: the dot moves the way the car accelerates, into the turn and up when speeding up (the shader
@@ -2803,12 +3151,19 @@ class HudApp {
             let raw = sig ? this._raw(sig) : null;
             if (ab && isNum(raw)) raw = Math.abs(raw);
             const v = isNum(raw) && mx !== mn ? Math.min(1, Math.max(0, (raw - mn) / (mx - mn))) : 0;
-            const q = Math.round(v * 200) / 200;
+            const png = w.finish === 'pngGauge' || w.finish === 'pngGaugeDual';
+            const q = png ? (isNum(raw) ? v : -1) : Math.round(v * 200) / 200;
+            let q2 = -1;
+            if (w.signal2) {
+                const raw2 = this._raw(w.signal2), mn2 = w.min2, mx2 = w.max2;
+                q2 = isNum(raw2) && mx2 !== mn2 ? Math.min(1, Math.max(0, (raw2 - mn2) / (mx2 - mn2))) : -1;
+            }
             const pk = w.peak ? this._peakHold(x, q, now, w.peak) : -1;
-            const key = q + '|' + pk;
+            const key = q + '|' + q2 + '|' + pk;
             if (!force && key === x.last) return;
             x.last = key;
             x.c.uniform(x.ref, 'u_value', [q]);
+            if (w.signal2) x.c.uniform(x.ref, 'u_value2', [q2]);
             if (w.peak) x.c.uniform(x.ref, 'u_peak', [pk > q ? pk : -1]);
         } else if (w.type === 'sdash') {
             const us = this.setting('units') === 'us';
@@ -2902,12 +3257,27 @@ class HudApp {
         } else if (w.type === 'segbar') {
             const v = this._raw(w.signal);
             const lit = isNum(v) ? Math.max(0, Math.min(w.max, Math.round(v))) : 0;
-            const onC = lit <= 1 ? rgba(w.coldColor || [80, 170, 255, 255]) : rgba(color(this.theme, w.color || 'hot'));
+            const onC = rgba(color(this.theme, w.color || 'hot'));
             const key = lit + '|' + onC.join(',');
             if (!force && key === x.last) return;
             x.last = key;
             x.c.uniform(x.ref, 'u_lit', [lit]);
             x.c.uniform(x.ref, 'u_on', onC);
+        } else if (w.type === 'bscale') {
+            let v = this._raw(w.signal);
+            if (isNum(v) && w.conv === 'f') v = v * 1.8 + 32;              // deg C -> deg F
+            if (isNum(v) && w.conv === 'psi') v = v * 14.5037738;         // bar -> psi (relative boost, as FES reports it)
+            const lvl = isNum(v) ? Math.min(1, Math.max(0, (v - (w.min || 0)) / ((w.max || 1) - (w.min || 0)))) : 0;
+            // the fill glides between SOME/IP frames like the rev needle does (a ~90 ms exp filter),
+            // instead of stepping at the event's own rate
+            const dt = x.smT ? Math.min(250, now - x.smT) : 0;
+            x.smT = now;
+            x.sm = x.sm === undefined || force ? lvl : x.sm + (lvl - x.sm) * (1 - Math.exp(-dt / 90));
+            if (Math.abs(x.sm - lvl) < 0.0006) x.sm = lvl;                // settle on the reading itself
+            const key = w.sportMarker && !isNum(v) ? -1 : Math.round(x.sm * 400);
+            if (!force && key === x.last) return;
+            x.last = key;
+            x.c.uniform(x.ref, 'u_level', [key < 0 ? -1 : x.sm]);
         } else if (w.type === 'revbar') {
             const rpm = this._raw('rpm'), sp = this._shift();
             const v = isNum(rpm) ? Math.round(Math.max(0, rpm) / 10) * 10 : 0;
