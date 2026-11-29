@@ -121,7 +121,7 @@ class Page {
     /* ---------- shared OEM page chrome ---------- */
     /** The small back chevron, the same one the VClusters menus draw. */
     drawMenuBack(cv) {
-        const x = 47, y = 258 + H * 0.08;
+        const x = 60, y = 258 + H * 0.08;
         cv.line(x + 12, y - 12, x, y, 3, '#d5d8df');
         cv.line(x, y, x + 12, y + 12, 3, '#d5d8df');
         cv.target(x - 13, y - 29, 35, 58, () => this.backFromMenu(), 'menu-back', 0);
@@ -283,13 +283,21 @@ class Page {
             cv.roundRect(cx + lx * sc - lw * sc / 2, cy + ly * sc - lh * sc / 2, lw * sc, lh * sc, lh * sc / 2, c);
             if (on) cv.strokeRoundRect(cx + lx * sc - lw * sc / 2, cy + ly * sc - lh * sc / 2, lw * sc, lh * sc, lh * sc / 2, 2, '#ffffff');
         };
-        const on = (names) => preview ? names.indexOf(preview[Math.floor(Date.now() / 300) % preview.length]) >= 0
-            : playing && names.indexOf(this.core.lamps.step) >= 0;
-        lamp(-216, -6, 72, 24, on(['high', 'parkL', 'cornL', 'fog']), '#5aa2ff');
-        lamp(216, -6, 72, 24, on(['high', 'parkR', 'cornR', 'fog']), '#5aa2ff');
-        lamp(-146, 24, 30, 11, on(['indL']), '#e0a340');
+        const step = preview ? preview[Math.floor(Date.now() / 300) % preview.length]
+            : playing ? this.core.lamps.step : null;
+        const on = (names) => step && names.indexOf(step) >= 0;
+        lamp(-216, -6, 72, 24, on(['high']), '#5aa2ff');          // headlights: high beam
+        lamp(216, -6, 72, 24, on(['high']), '#5aa2ff');
+        lamp(-180, -6, 16, 24, on(['parkL']), '#8fd0ff');         // parking strips, inner edge
+        lamp(180, -6, 16, 24, on(['parkR']), '#8fd0ff');
+        lamp(-256, -4, 10, 20, on(['cornL']), '#dfe8ff');         // cornering lights, outer edge
+        lamp(256, -4, 10, 20, on(['cornR']), '#dfe8ff');
+        lamp(-230, 33, 34, 9, on(['fog']), '#cfe4ff');            // fog lamps, low in the bumper
+        lamp(230, 33, 34, 9, on(['fog']), '#cfe4ff');
+        lamp(-146, 24, 30, 11, on(['indL']), '#e0a340');          // indicators
         lamp(146, 24, 30, 11, on(['indR']), '#e0a340');
-        lamp(0, 8, 190, 13, on(['brake']), '#e05555');
+        lamp(0, 8, 190, 13, on(['brake', 'rearFog', 'reverse', 'ess']),
+            step === 'reverse' ? '#e8ecf2' : step === 'rearFog' ? '#c02828' : step === 'ess' ? '#ff3b3b' : '#e05555');
         if (playing) cv.text(playing === 'welcome' ? 'WELCOME' : playing.toUpperCase(), cx, y + 34, 15,
             '#ec5968', Object.assign({ align: 'center', spacing: 3 }, menuStyle.font));
     }
