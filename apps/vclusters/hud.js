@@ -264,6 +264,7 @@ const ShiftScore = require('./shift_score');
 const visible = require('./visible');
 const sun = require('./sun');
 const textRaster = require('./hud_text');
+const vehiclePreview = require('./vehicle_preview');
 const { paintIcon } = require('./icons');
 const shaders = require('./shaders');
 const artworkData = require('./hud_data');
@@ -766,7 +767,7 @@ class HudApp {
     setting(key) {
         // "mapUp": not saved, the Waze map is showing inside the theme now (the setting on, waze.js says so)
         if (key === 'mapUp') return !!(this.waze && this.waze.up && this.ctx.settings.get('mapInTheme') === true);
-        if (key === 'oemLeftWindow') return ['bmw', 'oemNavi'].includes(this.ctx.settings.get('leftSide'));
+        if (key === 'oemLeftWindow') return this.ctx.settings.get('leftSide') === 'bmw';
         // "ribScale": not saved, the Ribbon's scale numbers to show: thousands on the bar, "c" while the camera dip is on
         if (key === 'ribScale') return String(this._barMax() / 1000) + (this._cameraOn() ? 'c' : '');
         const s = this.ctx.settings.item(key);
@@ -781,14 +782,18 @@ class HudApp {
     // the stalk's BC button -> the right panel's next menu (M setup -> Engine data -> ...).
     // statusActivationInstrumentPackBC is a UInt32 the car bumps per press; 0x7FFFFFFF = none/invalid.
     // Diagnostics on every event until the on-car behaviour is confirmed: raw, previous, new, time.
-    _bcFeed(raw) {
+    _bcFeed(raw, source) {
         const now = Date.now(), prev = this.bcLast;
-        this.log.info('BC: raw=' + raw + ' prev=' + (prev === undefined ? '?' : prev) + ' at ' + now);
-        if (typeof raw !== 'number' || raw === 0x7fffffff || raw === this.bcInvalid) { this.log.info('BC: ignored (invalid ' + raw + ')'); return; }
-        if (prev === undefined) { this.bcLast = raw; this.bcAt = now; this.log.info('BC: seeded ' + raw + ' (no switch at startup)'); return; }
+        if (!Number.isInteger(raw) || raw < 0 || raw >= 0xffffffff || raw === 0x7fffffff) {
+            if (source === 'event') this.log.info('BC: invalid event value ' + raw);
+            return;
+        }
         if (raw === prev) return;                                        // same value again: not a press
-        if (now - (this.bcAt || 0) < 300) { this.log.info('BC: debounced (' + (now - this.bcAt) + 'ms)'); return; }
-        this.bcLast = raw; this.bcAt = now;
+        this.bcLast = raw;
+        this.log.info('BC: ' + source + ' ' + prev + ' -> ' + raw);
+        if (prev === undefined) { this.log.info('BC: initial valid value recorded'); return; }
+        if (now - (this.bcAt || 0) < 300) { this.log.info('BC: ignored inside debounce window'); return; }
+        this.bcAt = now;
         const item = this.ctx.settings.item('rightSide');
         if (!item || !item.options || !item.options.length) return;
         const opts = ['setup', 'engine', 'trip', 'gmeter'].filter((id) => item.options.some((o) => o[0] === id));
@@ -817,36 +822,53 @@ class HudApp {
         this.trip.speed = isNum(s) && s >= 0 && s < 4095 ? s / 10 : null;
     }
 
-    probeVehicleModel() {
+    probeVehicleModel(onChange) {
         if (this.vehicleModelProbe) return;
         const signals = this.ctx.signals;
         const iface = 'de.bmw.infotainment.video.vehiclemodelprovider.VehicleModelProvider';
-        let latest, subscription, lastHash;
+        let latest, subscription, requested;
+        let wasAvailable, invalidLogged = false;
+        this.log.info('BMW vehicle model: checking VehicleModelProvider');
         const inspect = () => {
-            if (!latest || !subscription || !subscription.proxy || typeof signals.call !== 'function') return;
-            const { hash, size } = latest;
-            if (hash === lastHash) return;
-            lastHash = hash;
-            signals.call(subscription.proxy, 'requestModelData', { startIndex: 0, count: Math.min(size, 64) }, 3000)
-                .then((reply) => {
-                    const data = reply && reply.buffer;
-                    const header = Buffer.isBuffer(data) || Array.isArray(data) || data instanceof Uint8Array ? Buffer.from(data).slice(0, 8) : null;
-                    const kind = !header || !header.length ? 'empty or unavailable'
-                        : header.toString('hex') === '89504e470d0a1a0a' ? 'PNG'
-                        : header.slice(0, 4).toString('ascii') === 'glTF' ? 'binary glTF'
-                        : header.slice(0, 2).toString('hex') === '504b' ? 'ZIP container' : 'unidentified';
-                    this.log.info('BMW vehicle model prefix: ' + kind + ' (' + (reply && reply.result) + ')');
-                })
-                .catch((e) => this.log.info('BMW vehicle model data unavailable: ' + e.message));
+            if (!latest || !subscription || !subscription.proxy || requested === latest) return;
+            const model = requested = latest;
+            const current = () => latest === model;
+            vehiclePreview.load(signals, subscription.proxy, model.size, current).then((image) => {
+                if (!image || !current()) return;
+                this.vehicleModelImage = image;
+                this.log.info('BMW vehicle preview ready');
+                onChange();
+            }).catch((e) => {
+                if (current()) this.log.info('BMW vehicle preview unavailable: ' + e.message);
+            });
+        };
+        const clear = () => {
+            latest = null;
+            requested = null;
+            this.vehicleModelImage = null;
+            onChange();
         };
         this.vehicleModelProbe = signals.watch(iface, '1', {
             currentModel: (model) => {
-                if (!model || !Number.isInteger(model.hash) || !Number.isInteger(model.size) || model.size <= 0) return;
-                if (!latest || latest.hash !== model.hash) this.log.info('BMW current vehicle model: ' + model.hash + ', ' + model.size + ' bytes');
+                if (!model || !Number.isInteger(model.hash) || !Number.isInteger(model.size) || model.size <= 0) {
+                    if (!invalidLogged) this.log.info('BMW vehicle model: currentModel has no valid hash or size');
+                    invalidLogged = true;
+                    clear();
+                    return;
+                }
+                if (latest && latest.hash === model.hash && latest.size === model.size) return;
+                clear();
                 latest = model;
+                this.log.info('BMW current vehicle model: ' + model.hash + ', ' + model.size + ' bytes');
                 inspect();
             },
-        }, this.log).then((sub) => {
+        }, this.log, {
+            onAvailability: (available) => {
+                if (wasAvailable !== available) this.log.info('BMW vehicle model service: ' + (available ? 'available' : 'unavailable'));
+                wasAvailable = available;
+                if (!available) clear();
+            },
+        }).then((sub) => {
             subscription = sub;
             if (sub && sub.error) this.log.info('BMW vehicle model unavailable: ' + sub.error);
             inspect();
@@ -868,22 +890,37 @@ class HudApp {
         }, this.log, {
             onAvailability: (available) => { if (!available) liveG.lat = liveG.long = null; },
         });
+        const kombi = 'de.bmw.infotainment.KombiIF';
+        this.log.info('BC: watching KombiIF.statusKombiSelection');
+        let bcAvailable, bcGetter;
+        this.kombiWatch = this.ctx.signals.watch(kombi, '1', {
+            statusKombiSelection: (v, source) => {
+                const raw = v && v.statusActivationInstrumentPackBC;
+                const content = v && v.statusActivationInstrumentPackContent;
+                const summary = 'activation=' + raw + ', content=' + content;
+                if (source === 'event' || summary !== bcGetter) this.log.info('BC: ' + source + ' ' + summary);
+                if (source === 'getter') bcGetter = summary;
+                this._bcFeed(raw, source);
+            },
+            statusRangeTankStatus: (v) => {
+                const f = v && v.fluidLevelFuelTank, r = v && v.range;
+                this.fuelL = isNum(f) && f >= 0 && f < 255 ? f : null;
+                this.rangeKm = isNum(r) && r >= 0 && r < 4095 ? r : null;
+            },
+        }, this.log, {
+            pollMs: 3500,
+            onAvailability: (available) => {
+                if (available !== bcAvailable) this.log.info('BC: KombiIF ' + (available ? 'available' : 'unavailable'));
+                bcAvailable = available;
+                if (!available) { this.bcLast = undefined; bcGetter = undefined; }
+            },
+        });
         const extra = {
             'de.bmw.dass.BeltContactSeatOccupancy': {
                 StatusBeltContactSeatOccupying: (v) => { this.rearBelts = v; },
             },
             // BMW's vehicle state, for the switch-off guard (vehicle_state.js)
             'de.bmw.infrastructure.VehicleCondition': { VehicleCondition: (v) => this.vstate.feed(v) },
-            // fuel and range (cauliflowermossgrape's live_data, MIT): litres (255 = none) and km (4095 = none)
-            'de.bmw.infotainment.KombiIF': {
-                statusRangeTankStatus: (v) => {
-                    const f = v && v.fluidLevelFuelTank, r = v && v.range;
-                    this.fuelL = isNum(f) && f >= 0 && f < 255 ? f : null;
-                    this.rangeKm = isNum(r) && r >= 0 && r < 4095 ? r : null;
-                },
-                // the stalk's BC button (read-only): the instrument pack's BC activation counter
-                statusKombiSelection: (v) => this._bcFeed(v && v.statusActivationInstrumentPackBC),
-            },
             // the displayed total odometer (km), for the TRIP DATA panel's "Total"
             'de.bmw.infrastructure.MileageSupreme': {
                 mileageSupreme: (v) => this._odoFeed(v),
@@ -1194,6 +1231,11 @@ class HudApp {
         clearInterval(this.claimTimer);
         clearTimeout(this.statusAskT);
         clearTimeout(this.diagTimer); this.diagTimer = null;
+        if (this.kombiWatch) {
+            Promise.resolve(this.kombiWatch).then((watch) => watch && watch.shutdown && watch.shutdown())
+                .catch((e) => this.log.warn('BC watch shutdown: ' + e));
+            this.kombiWatch = null;
+        }
         this.vstate.stop();
         this.stallTimers.forEach((t) => clearTimeout(t)); this.stallTimers.clear();
         if (this.waze) this._guard('waze stop', () => this.waze.stop());
@@ -2005,6 +2047,14 @@ class HudApp {
                 if (d.stage === 'P' || d.stage === 'R' || d.stage === 'N') return d.stage;
                 return isNum(d.gear) && d.gear > 0 ? String(d.gear) : (d.gear === 0 ? 'N' : '-');
             }
+            case 'driveGear':
+            case 'driveStage': {
+                const d = this.car.data();
+                if (tok === 'driveStage' && (d.stage === 'P' || d.stage === 'R' || d.stage === 'N')) return d.stage;
+                if (d.stage !== 'D' || !isNum(d.gear) || d.gear <= 0 || d.gearGuessed) return '';
+                if (tok === 'driveGear') return String(d.gear);
+                return this._program(d) === 'D' ? 'D' : 'M';
+            }
             case 'stage': {          // the selector letter alone: P R N, or D / S / M by the shifter programme
                 const d = this.car.data();
                 return d.stage === 'D' || (!d.stage && isNum(d.gear) && d.gear > 0) ? this._program(d) : (d.stage || '-');
@@ -2263,19 +2313,24 @@ class HudApp {
             menu.at = now;
             if (!changing && menu.alpha === 1) continue;
             const alpha = changing ? Math.max(0, menu.alpha - dt / 100) : Math.min(1, menu.alpha + dt / 140);
-            const previous = Math.round(menu.alpha * 255);
             menu.alpha = alpha;
             const refs = new Map();
             this.widgets.forEach((x) => { if (x.w.menuSide === key) refs.set(x.ci + ':' + x.ref, x); });
             if (changing && alpha === 0) {
-                if (this._swapSideMenu(key, menu, target, refs)) menu.current = target;
+                if (this._swapSideMenu(key, menu, target, refs)) {
+                    menu.current = target;
+                    if (key === 'rightSide') this.log.info('BC: right panel layers switched to ' + target);
+                }
+                else {
+                    if (key === 'rightSide') this.log.info('BC: rebuilding layers for right panel ' + target);
+                    this._rebuild();
+                    return;
+                }
                 continue;
             }
-            const opacity = Math.round(alpha * 255);
-            if (opacity === previous) continue;
             refs.forEach((x) => {
-                if (IMAGE_TYPES[x.w.type]) x.c.set(x.ref, { opacity });
-                else x.c.uniform(x.ref, 'u_sideOpacity', [opacity / 255]);
+                if (IMAGE_TYPES[x.w.type]) x.c.set(x.ref, { opacity: alpha });
+                else x.c.uniform(x.ref, 'u_sideOpacity', [alpha]);
             });
         }
     }
@@ -2364,7 +2419,7 @@ class HudApp {
     }
 
     /** One image layer for a sheet: every member painted into a local buffer, then sent whole once. */
-    _createSheet(s, opacity = 255) {
+    _createSheet(s, opacity = 1) {
         const c = this._clientAt(s.conn);
         const ref = c.image({ target: this.target, klass: s.klass, z: s.z, x: s.x, y: s.y, w: s.w, h: s.h, iw: s.w, ih: s.h, opacity });
         if (!ref) { this.log.warn('sheet ' + s.klass + '/' + s.z + ' at ' + s.x + ',' + s.y + ' ' + s.w + 'x' + s.h + ': layer refused'); return; }
@@ -2422,7 +2477,7 @@ class HudApp {
     }
 
     /** A widget: on its own layer (sheet null: an effect, or an image widget with "own": true), or a member of a sheet. */
-    _create(w, sheet, opacity = 255) {
+    _create(w, sheet, opacity = 1) {
         let ref, c;
         if (sheet) { ref = sheet.ref; c = sheet.c; }
         else {
@@ -2444,7 +2499,7 @@ class HudApp {
         }
         const x = { w, ref, c, ci: sheet ? sheet.ci : this._connOf(w), sheet: sheet || null, last: null, lastPaint: 0, px: null };
         this.widgets.set(w.id, x);
-        if (w.menuSide && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_sideOpacity', [opacity / 255]);
+        if (w.menuSide && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_sideOpacity', [opacity]);
         const t = this.theme;
         if (w.type === 'atext') {
             const a = this._atlas(w.font, x.ci);
@@ -2745,6 +2800,7 @@ class HudApp {
             c.uniform(ref, 'u_hole3', this._hole(w, 'hole3'));
             c.uniform(ref, 'u_holeR', [this._holeRadius(w)]);
             c.uniform(ref, 'u_gaugeWindows', [w.gaugeWindows ? 1 : 0]);
+            c.uniform(ref, 'u_oemStripTrim', [w.oemStripTrim ? 1 : 0]);
         } else if (w.type === 'box') {
             c.uniform(ref, 'u_size', [w.w, w.h]);
             c.uniform(ref, 'u_fill', rgba(color(t, w.fill || 'panel')));
@@ -3030,7 +3086,8 @@ class HudApp {
                 color2: w.color2 && role !== 'hot' ? color(this.theme, w.color2) : null,
                 glow: w.glow ? this.theme.glow : 0,
             });
-            this._blitDiff(x, buf);
+            if (w.fullRepaint) this._blit(x, null, buf);
+            else this._blitDiff(x, buf);
         } else if (w.type === 'badge') {
             if (!force && now - x.lastPaint < TEXT_MS) return;
             const s = (w.navHide && this.navShown) || (w.tone === 'demo' && !(this.demo && this.demo.playing())) ? '' : this._resolve(w.text);

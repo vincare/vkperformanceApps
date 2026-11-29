@@ -37,7 +37,6 @@ mgu.run({
     },
     start(ctx) {
         const hud = ctx.background || startHud(ctx);
-        if (!hud) return;
         new Page(ctx, hud, {
             title: ctx.spec.title, what: 'cluster',
             instrumentMenu: true,

@@ -292,6 +292,7 @@ uniform vec4 u_hole2;
 uniform vec4 u_hole3;
 uniform float u_holeR;
 uniform float u_gaugeWindows;
+uniform float u_oemStripTrim;
 
 // Soft contour windows expose the original cluster beneath the M340i cover.
 float gaugeEdge(vec2 p, vec2 a, vec2 b) {
@@ -300,31 +301,27 @@ float gaugeEdge(vec2 p, vec2 a, vec2 b) {
 }
 float fuelWindow(vec2 p) {
     float d = -10000.0;
-    d = max(d, gaugeEdge(p, vec2(34.0, 502.0), vec2(38.0, 452.0)));
-    d = max(d, gaugeEdge(p, vec2(38.0, 452.0), vec2(47.0, 429.0)));
-    d = max(d, gaugeEdge(p, vec2(47.0, 429.0), vec2(51.0, 420.0)));
-    d = max(d, gaugeEdge(p, vec2(51.0, 420.0), vec2(138.0, 421.0)));
-    d = max(d, gaugeEdge(p, vec2(138.0, 421.0), vec2(215.0, 581.0)));
-    d = max(d, gaugeEdge(p, vec2(215.0, 581.0), vec2(211.0, 628.0)));
-    d = max(d, gaugeEdge(p, vec2(211.0, 628.0), vec2(140.0, 634.0)));
-    d = max(d, gaugeEdge(p, vec2(140.0, 634.0), vec2(74.0, 611.0)));
-    d = max(d, gaugeEdge(p, vec2(74.0, 611.0), vec2(43.0, 564.0)));
-    d = max(d, gaugeEdge(p, vec2(43.0, 564.0), vec2(34.0, 502.0)));
+    d = max(d, gaugeEdge(p, vec2(-12.0, 624.0), vec2(-12.0, 412.0)));
+    d = max(d, gaugeEdge(p, vec2(-12.0, 412.0), vec2(95.75, 413.0)));
+    d = max(d, gaugeEdge(p, vec2(95.75, 413.0), vec2(100.0, 421.0)));
+    d = max(d, gaugeEdge(p, vec2(100.0, 421.0), vec2(185.0, 581.0)));
+    d = max(d, gaugeEdge(p, vec2(185.0, 581.0), vec2(216.0, 646.0)));
+    d = max(d, gaugeEdge(p, vec2(216.0, 646.0), vec2(140.0, 654.0)));
+    d = max(d, gaugeEdge(p, vec2(140.0, 654.0), vec2(-12.0, 624.0)));
     return smoothstep(-1.5, 1.5, d);
 }
 float tempWindow(vec2 p) {
     float d = -10000.0;
-    d = max(d, gaugeEdge(p, vec2(1672.0, 595.0), vec2(1723.0, 447.0)));
-    d = max(d, gaugeEdge(p, vec2(1723.0, 447.0), vec2(1775.0, 416.0)));
-    d = max(d, gaugeEdge(p, vec2(1775.0, 416.0), vec2(1824.0, 416.0)));
-    d = max(d, gaugeEdge(p, vec2(1824.0, 416.0), vec2(1847.0, 435.0)));
-    d = max(d, gaugeEdge(p, vec2(1847.0, 435.0), vec2(1858.0, 477.0)));
-    d = max(d, gaugeEdge(p, vec2(1858.0, 477.0), vec2(1858.0, 577.0)));
-    d = max(d, gaugeEdge(p, vec2(1858.0, 577.0), vec2(1845.0, 604.0)));
-    d = max(d, gaugeEdge(p, vec2(1845.0, 604.0), vec2(1816.0, 617.0)));
-    d = max(d, gaugeEdge(p, vec2(1816.0, 617.0), vec2(1761.0, 625.0)));
-    d = max(d, gaugeEdge(p, vec2(1761.0, 625.0), vec2(1678.0, 622.0)));
-    d = max(d, gaugeEdge(p, vec2(1678.0, 622.0), vec2(1672.0, 595.0)));
+    d = max(d, gaugeEdge(p, vec2(1731.0, 595.0), vec2(1826.0, 404.0)));
+    d = max(d, gaugeEdge(p, vec2(1826.0, 404.0), vec2(1860.0, 404.0)));
+    d = max(d, gaugeEdge(p, vec2(1860.0, 404.0), vec2(1906.0, 426.0)));
+    d = max(d, gaugeEdge(p, vec2(1906.0, 426.0), vec2(1924.0, 468.0)));
+    d = max(d, gaugeEdge(p, vec2(1924.0, 468.0), vec2(1924.0, 612.0)));
+    d = max(d, gaugeEdge(p, vec2(1924.0, 612.0), vec2(1888.0, 634.0)));
+    d = max(d, gaugeEdge(p, vec2(1888.0, 634.0), vec2(1845.0, 639.0)));
+    d = max(d, gaugeEdge(p, vec2(1845.0, 639.0), vec2(1775.0, 650.0)));
+    d = max(d, gaugeEdge(p, vec2(1775.0, 650.0), vec2(1734.0, 638.0)));
+    d = max(d, gaugeEdge(p, vec2(1734.0, 638.0), vec2(1731.0, 595.0)));
     return smoothstep(-1.5, 1.5, d);
 }
 
@@ -342,6 +339,14 @@ void main() {
     if (u_hole2.z > 0.0) a *= holeMask(p, u_hole2, u_holeR);
     if (u_hole3.z > 0.0) a *= holeMask(p, u_hole3, u_holeR);
     if (u_gaugeWindows > 0.5) a *= fuelWindow(p + vec2(0.0, 26.0)) * tempWindow(p + vec2(0.0, 26.0));
+    if (u_oemStripTrim > 0.5) {
+        // Below the main cover, retain only the two masks over the old gauge borders.
+        float left = smoothstep(205.0, 211.0, p.x) * (1.0 - smoothstep(739.0, 745.0, p.x));
+        float right = smoothstep(1165.0, 1171.0, p.x) * (1.0 - smoothstep(1708.0, 1714.0, p.x));
+        float trim = max(left, right) * (1.0 - smoothstep(628.0, 633.0, p.y));
+        float center = smoothstep(580.0, 584.0, p.x) * (1.0 - smoothstep(1436.0, 1440.0, p.x));
+        a *= mix(1.0, max(trim, center), smoothstep(603.0, 604.0, p.y));
+    }
     gl_FragColor = vec4(u_color.rgb, a);
 }
 `;

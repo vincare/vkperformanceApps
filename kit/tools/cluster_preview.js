@@ -163,7 +163,7 @@ function onOp(conn, m) {
     if (m.op === 'layer' || m.op === 'asset') {
         const ref = conn + ':' + m.ref;
         const L = { kind: m.kind || m.op, target: m.target || 'panel', x: m.x || 0, y: m.y || 0, w: m.w || 0, h: m.h || 0,
-            z: m.z || 0, klass: m.class || 'content', visible: m.visible !== 0, opacity: (m.opacity === undefined ? 255 : m.opacity) / 255,
+            z: m.z || 0, klass: m.class || 'content', visible: m.visible !== 0, opacity: m.opacity === undefined ? 1 : m.opacity,
             uniforms: {}, binds: {}, tex: null, prog: null, iw: m.iw || m.w || 0, ih: m.ih || m.h || 0,
             bpp: m.format === 'r8' ? 1 : 4, time: !!m.time, t0: performance.now() };
         if (L.kind === 'effect' && m.fs) { L.fs = m.fs; L.vs = m.vs; L.prog = program(m.fs); }
@@ -180,7 +180,7 @@ function onOp(conn, m) {
         if (L) {
             ['x','y','w','h','z'].forEach((k) => { if (m[k] !== undefined) L[k] = m[k]; });
             if (m.visible !== undefined) L.visible = m.visible !== 0;
-            if (m.opacity !== undefined) L.opacity = m.opacity / 255;
+            if (m.opacity !== undefined) L.opacity = m.opacity;
             if (m.class !== undefined) L.klass = m.class;
         }
     } else if (m.op === 'drop') {
