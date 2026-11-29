@@ -15,7 +15,6 @@ const menuStyle = require('./menu_style');
 
 const W = 1600, H = 520;
 const MENU_BOTTOM_INSET = 10;
-const SIDEBAR_W = 76;
 const MAIN_MENU = [
     ['welcome', 'Welcome'],
     ['shows', 'Shows'],
@@ -87,47 +86,49 @@ class Page {
             { text: playing ? (playing + ' RUNNING').toUpperCase() : this.get('armed') ? 'ARMED' : 'OFF',
                 color: playing ? '#ec5968' : this.get('armed') ? '#3ddc84' : '#8a8f9a' },
         ]);
-        sidebar(cv, SIDEBAR_W, 0, bottom + 8);
-        const panelBottom = bottom + 8 - MENU_BOTTOM_INSET;
+        const barY = bottom + 8 - 110;
+        const panelBottom = barY - MENU_BOTTOM_INSET;
         if (this.page === 'welcome') this.welcomePage(cv, panelBottom);
         else if (this.page === 'shows') this.showsPage(cv, panelBottom);
         else if (this.page === 'settings') this.settingsPage(cv, panelBottom);
-        else this.landing(cv, bottom);
+        else this.landing(cv, barY);
+        this.menuBar(cv, barY);
         return this.ctx.ui.image('MAIN_GFX', cv);
     }
 
-    /* ---------- the landing: hero above the bottom main menu ---------- */
-    landing(cv, bottom) {
-        const left = SIDEBAR_W;
-        const h = 110, w = (W - left) / MAIN_MENU.length, y = bottom + 8 - h;
+    /* ---------- the landing: the hero above the bottom main menu ---------- */
+    landing(cv, barY) {
+        this.carFront(cv, W - 880, Math.round((barY - 300) / 2), 760, 280);
+    }
+
+    /* ---------- the bottom main menu, on every screen ---------- */
+    menuBar(cv, y) {
+        const h = 110, w = W / MAIN_MENU.length;
         const focus = this.ctx.display && this.ctx.display.focusKey;
         const active = MAIN_MENU.find(([id]) => focus === 'tgt:menu:' + id);
-        const selected = active ? active[0] : this.menuSelection;
-        this.carFront(cv, W - 880, Math.round((y - 300) / 2), 760, 280);
-        menuStyle.panel(cv, left, y, W - left, h);
+        const selected = active ? active[0] : (this.page || this.menuSelection);
+        menuStyle.panel(cv, 0, y, W, h);
         MAIN_MENU.forEach(([id, title], i) => {
-            const x = left + i * w, center = x + w / 2;
+            const x = i * w, center = x + w / 2;
             menuStyle.row(cv, x, y, w, h, selected === id);
             icon(cv, id === 'welcome' ? 'star' : id === 'shows' ? 'lamps' : 'cog', center, y + 38, 1.5, menuStyle.text);
             cv.text(title, center, y + 86, 27, menuStyle.text, Object.assign({ align: 'center' }, menuStyle.font));
             cv.target(x, y, w, h, () => {
                 this.menuSelection = id;
-                this.page = id;
-                this.viewMenu = null;
-                this.focus(id === 'welcome' ? 'play' : id === 'shows' ? 'show:party' : 'armed');
-                this.kick();
+                if (this.page === id) {
+                    if (this.viewMenu) this.openViewMenu(null, this.viewMenu);
+                    else { this.page = null; this.kick(); }
+                } else {
+                    this.page = id;
+                    this.viewMenu = null;
+                    this.focus(id === 'welcome' ? 'play' : id === 'shows' ? 'show:party' : 'armed');
+                    this.kick();
+                }
             }, 'menu:' + id, 0, true);
         });
-        cv.fillRect(left, y, W - left, 1, '#8e929b');
+        cv.fillRect(0, y, W, 1, '#8e929b');
     }
 
-    /* ---------- shared OEM page chrome ---------- */
-    drawMenuBack(cv) {
-        const x = SIDEBAR_W + 3, y = 258 + H * 0.08;
-        cv.line(x + 12, y - 12, x, y, 3, '#d5d8df');
-        cv.line(x, y, x + 12, y + 12, 3, '#d5d8df');
-        cv.target(x - 13, y - 29, 35, 58, () => this.backFromMenu(), 'menu-back', 0);
-    }
     /** A page: title + angled rule, the full-height left panel and its split line. */
     pageFrame(cv, panelBottom, title) {
         const left = 106, top = 119, split = 656, right = W - 48;
@@ -136,7 +137,6 @@ class Page {
         cv.text(title, left, 73, 36, menuStyle.text, menuStyle.font);
         menuStyle.titleRule(cv, left, 94, right - left);
         cv.fillRect(split, top, 1, panelBottom - top, '#30343c');
-        this.drawMenuBack(cv);
         return { left, top, split, right, x, width };
     }
     /**
@@ -295,26 +295,6 @@ class Page {
         if (playing) cv.text(playing === 'welcome' ? 'WELCOME' : playing.toUpperCase(), cx, y + 34, 15,
             '#ec5968', Object.assign({ align: 'center', spacing: 3 }, menuStyle.font));
     }
-}
-
-/** The left sidebar strip, the same one the VClusters instrument menus draw. */
-function sidebar(cv, width, top, bottom) {
-    const height = bottom - top;
-    if (width <= 0 || height <= 0) return;
-    cv.gradientRect(0, top, width, height, [[0, '#16171b'], [0.55, '#121317'], [1, '#101115']]);
-    cv.quad([[1, top + 4], [7, top], [width - 2, top], [width - 8, top + 4]], '#a2a7af');
-    cv.fillRect(8, top + 1, width - 19, 1, '#d2d6dc');
-    const mid = top + height / 2;
-    // a little car glyph where VClusters bakes its sidebar picture
-    const cx = width / 2, cy = mid;
-    cv.strokeRoundRect(cx - 17, cy - 7, 34, 14, 5, 1.5, '#d8dce3');
-    cv.roundRect(cx - 12, cy - 2, 9, 3, 1.5, '#5aa2ff');
-    cv.roundRect(cx + 3, cy - 2, 9, 3, 1.5, '#5aa2ff');
-    const edge = width - 2;
-    cv.quad([[edge - 8, mid - 54], [edge, mid - 47], [edge, mid + 47], [edge - 8, mid + 54]], '#848b96');
-    cv.quad([[edge - 7, mid - 51], [edge - 2, mid - 46], [edge - 2, mid + 46], [edge - 7, mid + 51]], '#c7ccd3');
-    cv.fillRect(edge - 6, mid - 46, 2, 92, '#e7e9ed');
-    cv.fillRect(edge - 5, mid - 10, 2, 20, '#30343b');
 }
 
 /** Line icons for the bottom menu, scaled by k (~1.5), centred on (x, y). */
