@@ -2015,9 +2015,11 @@ class HudApp {
                 if (d.stage === 'P' || d.stage === 'R' || d.stage === 'N') return d.stage;
                 return isNum(d.gear) && d.gear > 0 ? String(d.gear) : (d.gear === 0 ? 'N' : '-');
             }
+            case 'driveGear':
             case 'driveStage': {
                 const d = this.car.data();
                 if (d.stage !== 'D' || !isNum(d.gear) || d.gear <= 0 || d.gearGuessed) return '';
+                if (tok === 'driveGear') return String(d.gear);
                 return this._program(d) === 'D' ? 'D' : 'M';
             }
             case 'stage': {          // the selector letter alone: P R N, or D / S / M by the shifter programme
