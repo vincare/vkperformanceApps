@@ -10,7 +10,7 @@
    "x": 0,
    "y": 26,
    "w": 1920,
-   "h": 694,
+   "h": 604,
    "z": 0,
    "color": "bg",
    "gaugeWindows": true,
@@ -1769,137 +1769,6 @@
    ],
    "conn": 3,
    "toggle": "rightSide=gmeter"
-  },
-  {
-   "id": "status_fuel_icon",
-   "type": "artwork",
-   "asset": "under_fuelbadge",
-   "x": 238,
-   "y": 631,
-   "w": 36,
-   "h": 32,
-   "conn": 3,
-   "z": 4
-  },
-  {
-   "id": "status_fuel_range",
-   "type": "text",
-   "x": 282,
-   "y": 627,
-   "w": 141,
-   "h": 42,
-   "z": 4,
-   "conn": 3,
-   "text": "{{statusRange}}",
-   "font": "status_value",
-   "align": "left",
-   "color": [
-    242,
-    242,
-    242,
-    255
-   ],
-   "inline": [
-    {
-     "text": " {{u:distLc}}",
-     "font": "status_unit",
-     "color": [
-      197,
-      197,
-      197,
-      255
-     ]
-    }
-   ]
-  },
-  {
-   "id": "status_clock",
-   "type": "text",
-   "x": 439,
-   "y": 627,
-   "w": 135,
-   "h": 42,
-   "z": 4,
-   "conn": 3,
-   "text": "{{time}} {{ampmLc}}",
-   "font": "status_value",
-   "align": "left",
-   "color": [
-    242,
-    242,
-    242,
-    255
-   ]
-  },
-  {
-   "id": "status_outside",
-   "type": "text",
-   "x": 1450,
-   "y": 627,
-   "w": 198,
-   "h": 42,
-   "z": 4,
-   "conn": 3,
-   "text": "{{statusTemp}}",
-   "font": "status_value",
-   "align": "right",
-   "color": [
-    242,
-    242,
-    242,
-    255
-   ],
-   "inline": [
-    {
-     "text": " {{u:statusTemp}}",
-     "font": "status_unit",
-     "color": [
-      197,
-      197,
-      197,
-      255
-     ]
-    }
-   ]
-  },
-  {
-   "id": "status_belt_RLH",
-   "type": "artwork",
-   "asset": "rear_belt",
-   "x": 607,
-   "y": 633,
-   "w": 24,
-   "h": 35,
-   "conn": 3,
-   "z": 4,
-   "tint": "rearBelt",
-   "buckle": "statusBeltBuckleSwitchRLH"
-  },
-  {
-   "id": "status_belt_RM",
-   "type": "artwork",
-   "asset": "rear_belt",
-   "x": 632,
-   "y": 633,
-   "w": 24,
-   "h": 35,
-   "conn": 3,
-   "z": 4,
-   "tint": "rearBelt",
-   "buckle": "statusBeltBuckleSwitchRM"
-  },
-  {
-   "id": "status_belt_RRH",
-   "type": "artwork",
-   "asset": "rear_belt",
-   "x": 657,
-   "y": 633,
-   "w": 24,
-   "h": 35,
-   "conn": 3,
-   "z": 4,
-   "tint": "rearBelt",
-   "buckle": "statusBeltBuckleSwitchRRH"
   }
  ],
  "packWaste": 4
