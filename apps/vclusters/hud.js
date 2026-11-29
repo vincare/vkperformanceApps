@@ -826,6 +826,8 @@ class HudApp {
         const signals = this.ctx.signals;
         const iface = 'de.bmw.infotainment.video.vehiclemodelprovider.VehicleModelProvider';
         let latest, subscription, requested;
+        let wasAvailable, invalidLogged = false;
+        this.log.info('BMW vehicle model: checking VehicleModelProvider');
         const inspect = () => {
             if (!latest || !subscription || !subscription.proxy || requested === latest) return;
             const model = requested = latest;
@@ -848,6 +850,8 @@ class HudApp {
         this.vehicleModelProbe = signals.watch(iface, '1', {
             currentModel: (model) => {
                 if (!model || !Number.isInteger(model.hash) || !Number.isInteger(model.size) || model.size <= 0) {
+                    if (!invalidLogged) this.log.info('BMW vehicle model: currentModel has no valid hash or size');
+                    invalidLogged = true;
                     clear();
                     return;
                 }
@@ -858,7 +862,11 @@ class HudApp {
                 inspect();
             },
         }, this.log, {
-            onAvailability: (available) => { if (!available) clear(); },
+            onAvailability: (available) => {
+                if (wasAvailable !== available) this.log.info('BMW vehicle model service: ' + (available ? 'available' : 'unavailable'));
+                wasAvailable = available;
+                if (!available) clear();
+            },
         }).then((sub) => {
             subscription = sub;
             if (sub && sub.error) this.log.info('BMW vehicle model unavailable: ' + sub.error);

@@ -78,6 +78,7 @@ class Page {
         this.menuSelection = MAIN_MENU[0][0];
         this.placeholderPage = null;
         this.diagnosticsPage = 0;
+        this.diagnosticsModelOnly = false;
     }
 
     start() {
@@ -240,8 +241,10 @@ class Page {
             (this.hud ? this.hud.statusText() : 'Cluster failed to start'), x, 125, 22, '#c5c5c5', font);
         if (this.hud) this.drawMenuBack(cv);
 
-        const lines = logText(file).split('\n').filter((line) =>
-            /cluster-render|refused|stalled|layer .*error|Cluster failed|pixel memory|FATAL|SDK_ERROR|\bBC:|statusKombiSelection|gear selection|BMW vehicle (model|preview)|BMW current vehicle model/i.test(line));
+        const modelLog = /BMW vehicle (model|preview)|BMW current vehicle model|VehicleModelProvider/i;
+        const generalLog = /cluster-render|refused|stalled|layer .*error|Cluster failed|pixel memory|FATAL|SDK_ERROR|\bBC:|statusKombiSelection|gear selection/i;
+        const modelOnly = this.diagnosticsModelOnly;
+        const lines = logText(file).split('\n').filter((line) => modelLog.test(line) || (!modelOnly && generalLog.test(line)));
         const rows = [];
         lines.slice(-60).forEach((line) => {
             const wrapped = line.match(/.{1,115}/g);
@@ -251,7 +254,7 @@ class Page {
         const page = Math.min(this.diagnosticsPage, pages - 1);
         const end = rows.length - page * pageSize;
         const visible = rows.slice(Math.max(0, end - pageSize), end);
-        if (!visible.length) visible.push('No renderer messages recorded yet.');
+        if (!visible.length) visible.push(modelOnly ? 'No BMW model messages recorded yet.' : 'No diagnostic messages recorded yet.');
         visible.forEach((line, i) => cv.text(line, x, 176 + i * 29, 21, '#f1f1f2', font));
 
         const button = (left, title, id, run) => {
@@ -266,6 +269,11 @@ class Page {
                 this.ctx.display.openSheet(qrLogSheet({ file, app: 'vclusters', version: this.ctx.spec.version }));
             });
         }
+        button(x + 525, modelOnly ? 'All messages' : 'BMW model', 'logs-model', () => {
+            this.diagnosticsModelOnly = !modelOnly;
+            this.diagnosticsPage = 0;
+            this.kick();
+        });
     }
 
     modesPage(cv) {
