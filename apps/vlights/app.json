@@ -1,0 +1,104 @@
+{
+  "id": "vlights",
+  "title": "VLights",
+  "description": "VLights: welcome light shows on the car's own lamps - a sweep of the indicators, parking lights and a high-beam wink when the engine starts. Played through the body controller's workshop light functions (BDC 0x40, UDS), parked only.",
+  "version": "1.0.0",
+  "vendor": "VKPERFORMANCE & VKDIGITALS.ORG",
+  "loggingId": "VLI1",
+  "autostart": true,
+  "iconGlyph": "VLI",
+  "mguHmi": [
+    "ID7",
+    "ID8"
+  ],
+  "requires": {
+    "idrive7-renderd": "2.1.18",
+    "mgu-inputgate": "1.1.0"
+  },
+  "signals": {
+    "de.bmw.infotainment.vehicle.CDS": {
+      "statusEngineSpeed2": "rs",
+      "_optional": "rpm: the welcome show's engine-start trigger"
+    },
+    "de.bmw.infotainment.vehicle.Vehicle2": {
+      "statusCarSpeed2": "rs",
+      "_optional": "speed: a show only ever runs while the car is parked"
+    },
+    "com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu": {
+      "_instances": "SystemFunctionsInternalTasuInst1",
+      "_methods": [
+        "sendTasuRequest"
+      ],
+      "_broadcasts": [
+        "sendTasuResponse"
+      ]
+    }
+  },
+  "screens": [
+    {
+      "name": "MAIN",
+      "kind": "canvas",
+      "title": "Lights",
+      "buttons": [
+        [
+          "BTN_SETTINGS",
+          "All settings"
+        ]
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "key": "armed",
+      "label": "Light shows (master switch)",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "welcomeOn",
+      "label": "Welcome show on engine start",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "showSpeed",
+      "label": "Show speed",
+      "type": "choice",
+      "default": "normal",
+      "options": [
+        [
+          "fast",
+          "Fast"
+        ],
+        [
+          "normal",
+          "Normal"
+        ],
+        [
+          "slow",
+          "Slow"
+        ]
+      ]
+    },
+    {
+      "key": "demo",
+      "label": "Demo data",
+      "type": "choice",
+      "default": "auto",
+      "options": [
+        [
+          "auto",
+          "Auto (until the car answers)"
+        ],
+        [
+          "off",
+          "Off"
+        ],
+        [
+          "on",
+          "On"
+        ]
+      ]
+    }
+  ]
+}
