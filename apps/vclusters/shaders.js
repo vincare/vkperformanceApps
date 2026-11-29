@@ -301,16 +301,17 @@ float gaugeEdge(vec2 p, vec2 a, vec2 b) {
 }
 float fuelWindow(vec2 p) {
     float d = -10000.0;
-    d = max(d, gaugeEdge(p, vec2(34.0, 502.0), vec2(38.0, 452.0)));
-    d = max(d, gaugeEdge(p, vec2(38.0, 452.0), vec2(47.0, 429.0)));
-    d = max(d, gaugeEdge(p, vec2(47.0, 429.0), vec2(51.0, 420.0)));
-    d = max(d, gaugeEdge(p, vec2(51.0, 420.0), vec2(96.0, 421.0)));
+    d = max(d, gaugeEdge(p, vec2(8.0, 502.0), vec2(10.0, 452.0)));
+    d = max(d, gaugeEdge(p, vec2(10.0, 452.0), vec2(20.0, 428.0)));
+    d = max(d, gaugeEdge(p, vec2(20.0, 428.0), vec2(34.0, 412.0)));
+    d = max(d, gaugeEdge(p, vec2(34.0, 412.0), vec2(91.75, 413.0)));
+    d = max(d, gaugeEdge(p, vec2(91.75, 413.0), vec2(96.0, 421.0)));
     d = max(d, gaugeEdge(p, vec2(96.0, 421.0), vec2(181.0, 581.0)));
     d = max(d, gaugeEdge(p, vec2(181.0, 581.0), vec2(205.0, 628.0)));
     d = max(d, gaugeEdge(p, vec2(205.0, 628.0), vec2(140.0, 634.0)));
-    d = max(d, gaugeEdge(p, vec2(140.0, 634.0), vec2(74.0, 611.0)));
-    d = max(d, gaugeEdge(p, vec2(74.0, 611.0), vec2(43.0, 564.0)));
-    d = max(d, gaugeEdge(p, vec2(43.0, 564.0), vec2(34.0, 502.0)));
+    d = max(d, gaugeEdge(p, vec2(140.0, 634.0), vec2(49.0, 611.0)));
+    d = max(d, gaugeEdge(p, vec2(49.0, 611.0), vec2(17.0, 564.0)));
+    d = max(d, gaugeEdge(p, vec2(17.0, 564.0), vec2(8.0, 502.0)));
     return smoothstep(-1.5, 1.5, d);
 }
 float tempWindow(vec2 p) {
