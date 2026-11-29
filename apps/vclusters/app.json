@@ -2,7 +2,7 @@
   "id": "vclusters",
   "title": "VClusters",
   "description": "VClusters: a BMW M3/M4 G80/G82-inspired digital instrument cluster with twin 0–8 rev blades, central gear and speed, M setup rows, side gauges, and the existing live vehicle data.",
-  "version": "1.1.17",
+  "version": "1.1.18",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "loggingId": "VCL1",
   "autostart": true,
@@ -73,6 +73,7 @@
       "_optional": "the car's pressure and temperature units, for the tyre block"
     },
     "de.bmw.infotainment.misc.MDrive": {
+      "statusMDriveTwo": "rs",
       "dataDisplayGearbox": "s",
       "controlDisplayMSystems": "rs",
       "_optional": "S or M next to the gear; controlDisplayMSystems: an M car's drive mode (issue #8)"

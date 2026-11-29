@@ -307,9 +307,9 @@ float fuelWindow(vec2 p) {
     d = max(d, gaugeEdge(p, vec2(34.0, 412.0), vec2(91.75, 413.0)));
     d = max(d, gaugeEdge(p, vec2(91.75, 413.0), vec2(96.0, 421.0)));
     d = max(d, gaugeEdge(p, vec2(96.0, 421.0), vec2(181.0, 581.0)));
-    d = max(d, gaugeEdge(p, vec2(181.0, 581.0), vec2(212.0, 642.0)));
-    d = max(d, gaugeEdge(p, vec2(212.0, 642.0), vec2(140.0, 650.0)));
-    d = max(d, gaugeEdge(p, vec2(140.0, 650.0), vec2(48.0, 624.0)));
+    d = max(d, gaugeEdge(p, vec2(181.0, 581.0), vec2(212.0, 646.0)));
+    d = max(d, gaugeEdge(p, vec2(212.0, 646.0), vec2(140.0, 654.0)));
+    d = max(d, gaugeEdge(p, vec2(140.0, 654.0), vec2(48.0, 624.0)));
     d = max(d, gaugeEdge(p, vec2(48.0, 624.0), vec2(17.0, 564.0)));
     d = max(d, gaugeEdge(p, vec2(17.0, 564.0), vec2(8.0, 502.0)));
     return smoothstep(-1.5, 1.5, d);
@@ -348,7 +348,9 @@ void main() {
         float left = smoothstep(205.0, 211.0, p.x) * (1.0 - smoothstep(739.0, 745.0, p.x));
         float right = smoothstep(1165.0, 1171.0, p.x) * (1.0 - smoothstep(1708.0, 1714.0, p.x));
         float trim = max(left, right) * (1.0 - smoothstep(628.0, 633.0, p.y));
-        a *= mix(1.0, trim, smoothstep(603.0, 604.0, p.y));
+        float street = smoothstep(680.0, 684.0, p.x) * (1.0 - smoothstep(1256.0, 1260.0, p.x))
+            * smoothstep(638.0, 642.0, p.y);
+        a *= mix(1.0, max(trim, street), smoothstep(603.0, 604.0, p.y));
     }
     gl_FragColor = vec4(u_color.rgb, a);
 }
