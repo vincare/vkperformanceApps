@@ -130,19 +130,19 @@ function lastValues(v) {
 
 /* ---------- the write ---------- */
 // TPMS.chassisControl is one struct the HMI's tire menu and the DSC button share. Every member
-// carries the "idle" defaultValue from the car's interface spec — anything else makes the ECU
-// treat the member as a real request. Only the member we explicitly set carries our request.
-// The "no request" member values, verified on the car by aref_tires: the ECU wants the
-// explicit KEINE_* no-action enums — SIGNAL_UNGUELTIG members make it drop the whole write.
+// carries the "idle" defaultValue from the car's interface spec (someip-interfaces.json,
+// ChassisControl2Wrapper) — anything else makes the ECU treat the member as a real request or
+// drop the whole write (255 in operationSelectionTyreAvailable did exactly that: spec says 63).
+// Only the member we explicitly set carries our request.
 const CHASSIS_NO_ACTION = Object.freeze({
-    operationTyreSeasonTyrePressureControl: 'KEINE_AENDERUNG',
-    operationTyrePressureControl: 'KEINE_AKTION',
-    operationModeTractionDSC: 'SIGNAL_UNGUELTIG',
-    operationTargetPressureLoadingConditionTyrePressureControl: 'SIGNAL_UNGUELTIG',
-    requestObjectListTyrePressureControl: 'KEINE_LISTE_ANGEFORDERT',
-    operationSelectionTyreAvailable: 255,
-    operationIDRSelection: 'KEINE_AKTION',
-    statusIDRMessageCenter: 'KEINE_AKTION_DURCHGEFUEHRT',
+    operationTyreSeasonTyrePressureControl: 'SIGNAL_UNGUELTIG',                       // 3
+    operationTyrePressureControl: 'SIGNAL_UNGUELTIG',                                 // 3
+    operationModeTractionDSC: 'SIGNAL_UNGUELTIG',                                     // 7
+    operationTargetPressureLoadingConditionTyrePressureControl: 'SIGNAL_UNGUELTIG',   // 3
+    requestObjectListTyrePressureControl: 'SIGNAL_UNGUELTIG',                         // 3
+    operationSelectionTyreAvailable: 63,                                              // UInt8 spec default
+    operationIDRSelection: 'SIGNAL_UNBEFUELLT',                                       // 3
+    statusIDRMessageCenter: 'SIGNAL_UNBEFUELLT',                                      // 3
 });
 /** The chassisControl struct carrying exactly one DSC request value. */
 function dscStruct(dscValue) {

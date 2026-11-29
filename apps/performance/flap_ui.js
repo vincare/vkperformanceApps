@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const ExhaustData = require('./exhaust_data');
 
 const W = 1600, H = 520;
 const RED = '#f32635';
@@ -245,17 +246,79 @@ function cachedSectionArt(kind, bg) {
     return sectionArtCache[kind + '|' + bg] || null;
 }
 
-// Compact menu tile: same visuals as the old full-height cards, sized to fit its
-// title/subtitle. All tiles in a menu share one size (menuTileSize measures the
-// longest strings) so a row lines up evenly.
+// Italic subtitles: the canvas can't shear text, so each subtitle is rasterised
+// once into a leaned pixel image (rows shifted — the same trick as display.js's
+// _credit) and blitted centered in the tile.
+const subImgCache = {};
+let _fonts;
+function ensureFonts() {
+    if (!_fonts) {
+        try { _fonts = require('./kit/fonts'); }
+        catch (e) { _fonts = require('../../kit/runtime/fonts'); }
+    }
+    return _fonts;
+}
+function subImage(s) {
+    const key = 'sub|' + s;
+    if (key in subImgCache) return subImgCache[key];
+    let img = null;
+    try {
+        const fonts = ensureFonts();
+        const size = 32, f = fonts.get('bold', size, s);
+        if (f) {
+            // rasterise at full atlas size; the tile blits it scaled down, so the
+            // renderer's bilinear filter keeps the lean smooth
+            const scale = 1;
+            const w = Math.ceil(fonts.measure(f, s) * scale);
+            const h = Math.ceil((f.ascent + f.descent) * scale);
+            const lean = Math.round(h * 0.24), rw = w + lean;
+            const buf = Buffer.alloc(rw * h * 4);
+            let pen = 0;
+            for (const ch of s) {
+                const g = f.glyphs[ch.codePointAt(0)] || f.glyphs[63];
+                if (!g) { pen += 8; continue; }
+                const [gx, gy, gw, gh, ox, oy, adv] = g;
+                const dw = Math.round(gw * scale), dh = Math.round(gh * scale);
+                const dx = Math.round(pen + ox * scale), dy = Math.round(f.ascent * scale + oy * scale);
+                for (let py = 0; py < dh; py++) {
+                    const ry = Math.min(gh - 1, Math.max(0, Math.round(py / scale - 0.5)));
+                    const shear = Math.round(lean * (1 - (dy + py) / h));
+                    for (let px = 0; px < dw; px++) {
+                        const rx = Math.min(gw - 1, Math.max(0, Math.round(px / scale - 0.5)));
+                        const v = f.alpha[(gy + ry) * f.atlasW + gx + rx];
+                        const X = dx + px + shear, Y = dy + py;
+                        if (v && X >= 0 && X < rw && Y >= 0 && Y < h) {
+                            const o = (Y * rw + X) * 4;
+                            if (v > buf[o + 3]) { buf[o] = 197; buf[o + 1] = 197; buf[o + 2] = 197; buf[o + 3] = Math.round(v * 0.85); }
+                        }
+                    }
+                }
+                pen += adv * scale;
+            }
+            const id = artIdFor(key);
+            ensureArtSetImage()(id, rw, h, buf);
+            img = { id, w: rw, h };
+        }
+    } catch (e) { img = null; }
+    subImgCache[key] = img;
+    return img;
+}
+
+// Compact menu tile: clean dark card, big centered title over a short red
+// underline, dim italic subtitle — nothing else. All tiles in a menu share one
+// size (menuTileSize measures the longest strings).
 function menuTile(cv, G, t, x, y, w, h, title, subtitle, kind, action, key) {
-    cv.roundRect(x, y, w, h, 9, G.withAlpha('#ffffff', 0.035));
-    cv.strokeRoundRect(x, y, w, h, 9, 1.5, G.withAlpha('#ffffff', 0.18));
-    cv.fillRect(x + 1, y + (h - 52) / 2, 4, 52, t.accent);
+    cv.roundRect(x, y, w, h, 10, '#0e1016');
+    cv.strokeRoundRect(x, y, w, h, 10, 1, G.withAlpha('#ffffff', 0.14));
     const cx = x + w / 2, cy = y + h / 2;
-    cv.text(title, cx, cy - 4, 22, '#ffffff', { align: 'center', font: 'bold', spacing: 1.4, literal: true });
-    cv.fillRect(cx - 33, cy + 10, 66, 3, t.accent);
-    cv.text(subtitle, cx, cy + 36, 12, t.dim, { align: 'center', font: 'label' });
+    cv.text(title, cx, cy - 10, 30, '#ffffff', { align: 'center', font: 'bold', spacing: 1.8, literal: true });
+    cv.fillRect(cx - 30, cy + 12, 60, 3, t.accent);
+    const si = subImage(subtitle);
+    if (si) {
+        const sw = si.w * 14 / 32, sh = si.h * 14 / 32;
+        cv.image(si.id, cx - sw / 2, cy + 28, sw, sh);
+    }
+    else cv.text(subtitle, cx, cy + 42, 13, G.withAlpha('#c5c5c5', 0.85), { align: 'center', font: 'label' });
     if (cv.own && action) cv.target(x, y, w, h, action, key || ('performance_' + kind + '_section'), 20);
 }
 
@@ -263,10 +326,10 @@ function menuTileSize(cv, items) {
     let w = 0;
     items.forEach((it) => {
         w = Math.max(w,
-            cv.textWidth(it.title, 22, { font: 'bold', spacing: 1.4, literal: true }),
-            cv.textWidth(it.sub, 12, { font: 'label' }));
+            cv.textWidth(it.title, 30, { font: 'bold', spacing: 1.8, literal: true }),
+            cv.textWidth(it.sub, 13, { font: 'label' }));
     });
-    return { w: Math.ceil(w + 72), h: 128 };
+    return { w: Math.ceil(w + 80), h: 136 };
 }
 
 function drawSectionMenu(cv, G, t, car, actions) {
@@ -587,6 +650,23 @@ function drawBarSegs(cv, G, x, y, selected, selColor) {
     cv.quad([[x2 + sl, y], [x2 + sl + sw, y], [x2 + sw, y + sh], [x2, y + sh]], c1);
 }
 
+/** Small slanted nav chip under a sheet's title tag; fwd=true draws a '>' chevron, false a '<'. */
+function navChip(cv, G, x, y, label, fwd, run, key) {
+    const w = Math.max(170, Math.ceil(cv.textWidth(label, 17, { font: 'bold', spacing: 1.4, literal: true }) + 64));
+    para(cv, x, y, w, y + 50, 14, G.withAlpha('#ffffff', 0.08));
+    const cy = y + 25;
+    if (fwd) {
+        cv.line(x + w - 27, cy - 12, x + w - 18, cy, 2.8, '#ffffff');
+        cv.line(x + w - 18, cy, x + w - 27, cy + 12, 2.8, '#ffffff');
+    } else {
+        cv.line(x + 27, cy - 12, x + 18, cy, 2.8, '#ffffff');
+        cv.line(x + 18, cy, x + 27, cy + 12, 2.8, '#ffffff');
+    }
+    cv.text(label, x + w / 2 + (fwd ? -9 : 9), y + 32, 17, '#ffffff',
+        { align: 'center', font: 'bold', spacing: 1.4, literal: true });
+    if (cv.own && run) cv.target(x - 6, y - 4, w + 12, 58, run, key, 10);
+}
+
 function drawExhaustSheet(cv, G, t, valve, car, actions, now) {
     const y0 = (G.TOP || 44) + 8, y1 = H - 8, h = y1 - y0;
     const xAt = (xTop, y) => xTop - (y - y0) / h * SLANT;
@@ -609,6 +689,10 @@ function drawExhaustSheet(cv, G, t, valve, car, actions, now) {
     para(cv, tagX, tagY, tagW, tagY + tagH, tagSlant, G.withAlpha('#c8192b', 0.94));
     cv.text('EXHAUST SYSTEM', tagX + (tagW - tagSlant) / 2, tagY + 41, 34, '#ffffff',
         { align: 'center', font: 'bold', spacing: 1.6, literal: true });
+    // EXHAUST SYSTEM has a second page: the chip under its title opens the
+    // OPF / regen / catalyst readout.
+    navChip(cv, G, tagX, tagY + tagH + 16, 'EXHAUST DATA', true,
+        actions && actions.exhaustDataView, 'performance_exhaust_data');
 
     // 3. Smooth diagonal panel on the right (no banding segments or decorative outlines)
     const ribX = 1128;
@@ -729,6 +813,82 @@ function drawDynamic(cv, G, t, v, car, actions, now) {
         { font: 'bold', spacing: 1.1, literal: true });
 }
 
+// EXHAUST DATA — the OPF/filter readout in the same sheet language as CAR DATA:
+// hex backdrop, slanted car slab on the left, six live value rows along the
+// right ribbon, and a lower status block for the regen/catalyst/drive verdicts.
+function drawExhaustData(cv, G, t, v, car, actions, now) {
+    const y0 = (G.TOP || 44) + 8, y1 = H - 8, h = y1 - y0;
+    const xAt = (xTop, y) => xTop - (y - y0) / h * SLANT;
+    const d = (v && v.exhaustData) || {};
+
+    cv.fillRect(0, y0, W, h, t.bg);
+    drawHexMesh(cv, G, y0, y1, false);
+
+    const slabX = 294, slabW = 800, slabS = Math.round(SLANT * (h - 12) / h);
+    para(cv, slabX, y0 + 8, slabW, y1 - 4, slabS, '#000000');
+    cv.line(slabX, y0 + 8, slabX + slabW, y0 + 8, 2, G.withAlpha('#f32635', 0.4));
+    cv.line(slabX, y0 + 8, slabX - slabS, y1 - 4, 1.5, G.withAlpha('#f32635', 0.25));
+    cv.line(slabX + slabW - slabS, y1 - 4, slabX + slabW, y0 + 8, 1.5, G.withAlpha('#f32635', 0.25));
+    drawCar(cv, G, t, v, car, { x: 267, y: y0 + 42, w: 650, h: h - 56 }, now, true);
+
+    const tagX = 40, tagY = y0 + 24, tagW = titleTagWidth(cv, 'EXHAUST DATA', 34, 250), tagH = 52, tagSlant = 15;
+    para(cv, tagX, tagY, tagW, tagY + tagH, tagSlant, G.withAlpha('#c8192b', 0.94));
+    cv.text('EXHAUST DATA', tagX + (tagW - tagSlant) / 2, tagY + 41, 34, '#ffffff',
+        { align: 'center', font: 'bold', spacing: 1.6, literal: true });
+    navChip(cv, G, tagX, tagY + tagH + 16, 'VALVE CONTROL', false,
+        actions && actions.exhaustBack, 'performance_exhaust_back');
+
+    const ribX = 1128;
+    para(cv, ribX,       y0, 210, y1, SLANT, '#2a0b12');
+    para(cv, ribX + 210, y0, 112, y1, SLANT, '#1b070c');
+    para(cv, ribX + 322, y0, 62,  y1, SLANT, '#8c1122');
+    para(cv, ribX + 384, y0, 56,  y1, SLANT, '#d91c33');
+
+    // The regen row: the watcher under way shows how much it has burnt so far;
+    // otherwise the last finished one's age, or a dash while nothing is known.
+    let regenText = null;
+    if (d.regen) regenText = 'ACTIVE';
+    else if (d.lastRegen) regenText = 'LAST ' + ExhaustData.ago(d.lastRegen.start, now || Date.now());
+    const rows = [
+        ['OPF LOAD',      d.load == null ? null : Math.round(d.load) + ' %'],
+        ['SOOT MASS',     d.soot == null ? null : d.soot.toFixed(2) + ' g'],
+        ['ASH MASS',      d.ash == null ? null : d.ash.toFixed(1) + ' g'],
+        ['FILTER TEMP',   d.pfTemp == null ? null : Math.round(d.pfTemp) + ' °C'],
+        ['EGT AFTER CAT', d.egtCat == null ? null : Math.round(d.egtCat) + ' °C'],
+        ['REGEN',         regenText],
+    ];
+    rows.forEach(([label, value], i) => {
+        const text = value === null || value === undefined ? '—' : String(value);
+        const live = text !== '—' && text !== '';
+        const ry = y0 + 18 + i * 68;
+        const rx = xAt(ribX + 26, ry);
+        const isRegenActive = i === 5 && !!d.regen;
+        cv.fillRect(rx + 12, ry - 2, 4, 50, G.withAlpha('#c8ced8', live ? 0.9 : 0.35));
+        cv.fillRect(rx + 12, ry + 42, 4, 7, live ? '#f32635' : G.withAlpha('#c8ced8', 0.3));
+        cv.text(label, rx + 44, ry + 15, 12, G.withAlpha('#e8c8ce', 0.55),
+            { font: 'bold', spacing: 1.0, literal: true });
+        cv.text(text, rx + 44, ry + 39, 20, isRegenActive ? '#ff5c70' : live ? RED : G.withAlpha('#8c94a0', 0.5),
+            { font: 'num', spacing: 0.5, literal: true });
+        drawBarSegs(cv, G, rx + 44, ry + 54, live);
+    });
+
+    // Lower-left status: CATALYST DATA drawn like one of the ribbon rows -
+    // accent tick, dim header, big value, bar segs.
+    const stX = tagX + 4, stY = y1 - 96;
+    const catLive = d.catalyst === 'ready' || d.catalyst === 'warming';
+    cv.fillRect(stX, stY - 2, 4, 50, G.withAlpha('#c8ced8', catLive ? 0.9 : 0.35));
+    cv.fillRect(stX, stY + 42, 4, 7, catLive ? '#f32635' : G.withAlpha('#c8ced8', 0.3));
+    cv.text('CATALYST DATA', stX + 32, stY + 15, 12, G.withAlpha('#e8c8ce', 0.55),
+        { font: 'bold', spacing: 1.0, literal: true });
+    const catValue = d.catalyst === 'ready'
+        ? 'READY' + (d.lightOffSecs ? ' · ' + ExhaustData.mmss(d.lightOffSecs) : '')
+        : d.catalyst === 'warming' ? 'WARMING UP' : 'ENGINE OFF';
+    cv.text(catValue, stX + 32, stY + 39, 20,
+        d.catalyst === 'warming' ? '#ffc94d' : catLive ? RED : G.withAlpha('#8c94a0', 0.5),
+        { font: 'num', spacing: 0.5, literal: true });
+    drawBarSegs(cv, G, stX + 32, stY + 54, catLive);
+}
+
 function drawValveFlaps(cv, G, t, car, imageRect, valveMode, now) {
     if (!car || !car.exhaustTips || car.exhaustTips.length < 2) return;
     const target = valveMode === 'OPEN' ? 1 : valveMode === 'CLOSED' ? 0 : 0.5;
@@ -783,6 +943,7 @@ function draw(cv, G, t, v, act, car, now, view, sectionActions) {
     if (view === 'sections') drawSectionMenu(cv, G, t, car, sectionActions);
     else if (view === 'burbles') drawBurbles(cv, G, t, v, car, act, now);
     else if (view === 'dynamic') drawDynamic(cv, G, t, v, car, act, now);
+    else if (view === 'exhaustData') drawExhaustData(cv, G, t, v, car, act, now);
     else drawExhaustSheet(cv, G, t, v, car, act, now);
     return cv;
 }

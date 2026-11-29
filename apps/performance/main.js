@@ -24,6 +24,7 @@ const RaceModesUi = require('./race_modes_ui');
 const CarDataUi = require('./car_data_ui');
 const WarmupUi = require('./warmup_ui');
 const MisfireTrack = require('./misfire_track');
+const ExhaustData = require('./exhaust_data');
 const TyreData = require('./tyre_data');
 const { Warmup } = require('./warmup');
 const { Controller: FlapController } = require('./flap_controller');
@@ -40,6 +41,8 @@ const RENDER_MS = 100;
 const ENGINE_DATA_FPS = 40;
 const ENGINE_DATA_RENDER_MS = 1000 / ENGINE_DATA_FPS;
 const DME_POLL_MS = 1200;
+// The EXHAUST DATA sheet's metrics: which unit each shows in.
+const EXHAUST_UNITS = { opfSoot: 'g', opfAsh: 'g', opfLoad: '%', pfTemp: 'degC', egtCat: 'degC', exVanos: 'deg' };
 const CD_STALE = 120000;
 const GEARBOX_STALE_MS = 45000;
 const RPM_MAX = 8000;
@@ -808,7 +811,8 @@ mgu.run({
             // CAR DATA only redraws when the active section uses this metric.
             // The menu and unrelated sections stay static while telemetry streams.
             if (page === 0 || page === 3 || page === 4 || page === 6 ||
-                (page === 5 && carDataMetricVisible(name))) queueRender();
+                (page === 5 && carDataMetricVisible(name)) ||
+                (page === 1 && engineConfigView === 'exhaustData' && EXHAUST_UNITS[name] !== undefined)) queueRender();
         }
 
         function onProvider(iface, available) {
@@ -947,6 +951,7 @@ mgu.run({
             const raw = payload && payload.actualValueRPMEngineCrankshaft;
             const value = Calc.rpm(raw, scaling.rpm);
             updateMetric('rpm', raw, value, 'rpm', source, value === null ? 'invalid' : 'live');
+            trackDrive(Date.now());
             feedDyno();
         }
 
@@ -1492,6 +1497,40 @@ mgu.run({
             });
         }
 
+        // The EXHAUST DATA sheet's payload: the live filter values, the regen
+        // watcher's verdict, the catalyst warm-up state and the week's
+        // short-trip check. Demo mode fakes a plausible, animating set.
+        function exhaustDataView(now) {
+            const sec = now / 1000;
+            if (settings.get('demo') === 'on') {
+                const pfTemp = 430 + 60 * Math.sin(sec * 0.21);
+                return {
+                    demo: true,
+                    soot: 1.84 + 0.1 * Math.sin(sec * 0.13),
+                    ash: 12.6,
+                    load: 34 + 2 * Math.sin(sec * 0.09),
+                    pfTemp: pfTemp,
+                    egtCat: 380 + 45 * Math.sin(sec * 0.17 + 1.2),
+                    exVanos: 12.4 + 3 * Math.sin(sec * 0.31),
+                    regen: null, lastRegen: { start: now - 2 * 86400000, mins: 11, peak: 612 },
+                    catalyst: 'ready', lightOffSecs: 84, cold: true,
+                    driveTotal: 7, driveShort: 2, driveWarn: false,
+                };
+            }
+            const engineOn = fresh(state.rpm, now) && state.rpm.value >= 500;
+            const egt = cdNum('egtCat');
+            const drv = ExhaustData.drives(driveList, now);
+            let catalyst = 'off';
+            if (engineOn) catalyst = egt != null && egt >= ExhaustData.LIGHT_OFF ? 'ready' : 'warming';
+            return {
+                soot: cdNum('opfSoot'), ash: cdNum('opfAsh'), load: cdNum('opfLoad'),
+                pfTemp: cdNum('pfTemp'), egtCat: egt, exVanos: cdNum('exVanos'),
+                regen: regenTracker.now(now), lastRegen: regenTracker.history[0] || null,
+                catalyst, lightOffSecs: catLightOff.secs(), cold: catLightOff.cold,
+                driveTotal: drv.total, driveShort: drv.short, driveWarn: drv.warn,
+            };
+        }
+
         function stopDriveModePoll() {
             if (driveModePollTimer) { clearTimeout(driveModePollTimer); driveModePollTimer = null; }
             const sub = driveModePollSub;
@@ -1708,6 +1747,44 @@ mgu.run({
         };
         ui.onClick('BTN_SECTION', sectionActions.sections);
         if (ctx.hideButton) ctx.hideButton('BTN_SECTION');
+
+        // OPF/exhaust telemetry for the EXHAUST DATA sheet: the regen watcher,
+        // the week's drive lengths and the cold-start catalyst warm-up timer.
+        // Regen history and drive lengths are kept across drives on disk. These
+        // must exist before the first signal lands (setRpm feeds trackDrive).
+        const exhaustFile = path.join(ctx.dataDir, 'exhaust_data.json');
+        let exhaustSaved = null;
+        try { exhaustSaved = JSON.parse(fs.readFileSync(exhaustFile, 'utf8')); } catch (e) { /* first run */ }
+        const regenTracker = new ExhaustData.Regen(exhaustSaved && exhaustSaved.regens);
+        const catLightOff = new ExhaustData.LightOff();
+        let driveList = (exhaustSaved && exhaustSaved.drives) || [];
+        let driveStartAt = 0, engineWasOn = false, driveDirty = false;
+        const exhaustSave = () => {
+            if (!regenTracker.changed && !driveDirty) return;
+            try {
+                fs.writeFileSync(exhaustFile, JSON.stringify({ regens: regenTracker.history, drives: driveList }));
+                regenTracker.changed = false; driveDirty = false;
+            } catch (e) { log.warn('exhaust data save: ' + shortError(e)); }
+        };
+        const exhaustSaveTimer = setInterval(exhaustSave, 60000);
+
+        // Engine on/off transitions: a drive starts at >=500 rpm and ends below it.
+        // The start coolant temperature decides whether this is a cold start (the
+        // catalyst warm-up clock runs from it); the drive length feeds the week's
+        // short-trip check for the filter warning.
+        function trackDrive(now) {
+            const on = fresh(state.rpm, now) && state.rpm.value >= 500;
+            if (on && !engineWasOn) {
+                driveStartAt = now;
+                catLightOff.started(now, cdNum('coolantTemp'));
+            } else if (!on && engineWasOn && driveStartAt) {
+                const mins = (now - driveStartAt) / 60000;
+                if (mins > 0.5) { driveList.push({ start: driveStartAt, mins: Math.round(mins) }); driveList = driveList.slice(-60); driveDirty = true; }
+                driveStartAt = 0;
+                catLightOff.reset();
+            }
+            engineWasOn = on;
+        }
 
         const CDS = 'de.bmw.infotainment.vehicle.CDS';
         const CDS2 = 'de.bmw.infotainment.vehicle.CDS2';
@@ -1963,6 +2040,36 @@ mgu.run({
             lastDiagWakeAt = now;
             diagLog('dme_targets_woken', { ecus: silent, engineRpm: state.rpm.value });
         }
+        // EXHAUST DATA reads, one pair per pollDme cycle while an exhaust view is
+        // open: soot + filter temperature together (the regen watcher needs
+        // both), then the slower-moving ash, load, after-cat gas temp and
+        // exhaust VANOS in rotation.
+        const EXHAUST_READS = [
+            ['opfSoot', 'pfTemp'],
+            ['opfLoad', 'opfAsh'],
+            ['egtCat', 'exVanos'],
+        ];
+        let exhaustReadIndex = 0;
+        async function pollExhaustData(now) {
+            const pair = EXHAUST_READS[exhaustReadIndex++ % EXHAUST_READS.length];
+            for (const name of pair) {
+                const cfg = dme[name] || [];
+                if (!cfg.length) continue;
+                const value = await reader.value(name, cfg);
+                // Hold the last good sample through a transient no-reply, like the
+                // CAR DATA extras: the sheet should not flash a dash each cycle.
+                if (value !== null || !state[name] || state[name].status !== 'live') {
+                    updateMetric(name, value, value, EXHAUST_UNITS[name] || '', 'DME ' + name,
+                        value === null ? 'invalid' : 'live');
+                }
+                if (state.stopped) return;
+            }
+            // Feed the regen watcher and the catalyst warm-up clock; cdNum keeps
+            // the last live sample so a rotated pair still counts together.
+            regenTracker.feed(now, { soot: cdNum('opfSoot'), pfTemp: cdNum('pfTemp'), load: cdNum('opfLoad') });
+            catLightOff.feed(now, cdNum('egtCat'));
+        }
+
         async function pollDme() {
             const now = Date.now();
             if (state.stopped || state.dmeBusy || settings.get('demo') === 'on' ||
@@ -1976,9 +2083,10 @@ mgu.run({
                 (dme.egs || []).length > 0 && !gearboxSignalFresh &&
                 now - lastEgsTryAt >= 15000;
             const activeCarData = page === 5 && carDataView !== 'menu';
-            // Selected CAR DATA sections can read engine-off values too. The
-            // static section menu does not need to keep the diagnostic bus busy.
-            if ((!fresh(state.rpm, now) || state.rpm.value < 500) && !activeCarData && !needsEgsTemp) return;
+            const wantExhaust = page === 1 && (engineConfigView === 'exhaust' || engineConfigView === 'exhaustData');
+            // Selected CAR DATA sections and the exhaust sheet can read engine-off
+            // values too. The static menus do not need to keep the bus busy.
+            if ((!fresh(state.rpm, now) || state.rpm.value < 500) && !activeCarData && !needsEgsTemp && !wantExhaust) return;
             if (now - lastDmeCycle < DME_POLL_MS) return;
             const boostSource = settings.get('boostSource') || 'auto';
             const pageNeedsDmeBoost = page !== 5 || carDataView === 'boost';
@@ -1988,7 +2096,7 @@ mgu.run({
             const extraNames = dmeExtrasByView[carDataView] || [];
             const activeExtras = page === 5 ? dmeExtras.filter((item) => extraNames.indexOf(item.name) >= 0) : [];
             const wantExtras = activeExtras.length > 0;
-            if ((!needsDmeBoost || boostSource === 'fes') && !wantExtras && !needsEgsTemp) return;
+            if ((!needsDmeBoost || boostSource === 'fes') && !wantExtras && !needsEgsTemp && !wantExhaust) return;
             const extraView = page === 5 ? carDataView : null;
             if (extraView !== lastDmeExtraView) {
                 dmeExtraIndex = 0;
@@ -2070,6 +2178,9 @@ mgu.run({
                     // ENGINE INFO also asks for the cylinder misfire counts — one MID a cycle.
                     if (carDataView === 'engineInfo') await pollMisfire(now);
                 }
+                // The EXHAUST DATA sheet reads its filter values through the same
+                // link — one pair a cycle while the exhaust views are open.
+                if (wantExhaust && !state.stopped) await pollExhaustData(now);
             } catch (e) {
                 diagLog('dme_poll_error', { error: shortError(e) });
                 log.warn('DME poll: ' + shortError(e));
@@ -2747,7 +2858,11 @@ mgu.run({
                     busy: dscWrite.busy,
                     status: dscWrite.status, warn: dscWrite.warn,
                 };
-                FlapUi.draw(cv, G, t, valveView, Object.assign({}, valveActions, burbleActions, dscActions),
+                valveView.exhaustData = engineConfigView === 'exhaustData' ? exhaustDataView(Date.now()) : null;
+                FlapUi.draw(cv, G, t, valveView, Object.assign({}, valveActions, burbleActions, dscActions, {
+                    exhaustDataView() { engineConfigView = 'exhaustData'; queueRender(); return render(); },
+                    exhaustBack() { engineConfigView = 'exhaust'; queueRender(); return render(); },
+                }),
                     selectedCarVisual({ bg: FlapUi.CAR_TILE_BG || t.bg }), Date.now(), engineConfigView, sectionActions);
             } else if (page === 2) {
                 RaceModesUi.draw(cv, G, t, {
@@ -2882,7 +2997,7 @@ mgu.run({
             const now = Date.now();
             // Exhaust smoke, burble flames, tyre smoke and the valve-blade tween are
             // time-driven: while one of those views is up, every loop tick is a fresh frame.
-            const ANIMATING_VIEWS = ['exhaust', 'burbles', 'dynamic'];
+            const ANIMATING_VIEWS = ['exhaust', 'burbles', 'dynamic', 'exhaustData'];
             if (page === 1 && ANIMATING_VIEWS.indexOf(engineConfigView) >= 0) renderDirty = true;
             // The renderer maintains its own frame keepalive. Do not rebuild a
             // screen unless app data, navigation, or layout actually changed.
@@ -2951,6 +3066,8 @@ mgu.run({
             if (fuelReserveTimer) { clearTimeout(fuelReserveTimer); fuelReserveTimer = null; }
             clearInterval(misfireSaveTimer);
             misfireSave();
+            clearInterval(exhaustSaveTimer);
+            exhaustSave();
             stopDriveModePoll();
             valveAuto._stop();
             if (readOnlyLink) readOnlyLink.cancel();
@@ -3219,7 +3336,7 @@ mgu.run({
         // renderer and up to 20 on software, everything else keeps its 10 Hz renderer cap.
         if (ctx.loop) mainLoop = ctx.loop('MAIN', 20, render, {
             gpuFps: () => page === 0 ? ENGINE_DATA_FPS
-                : (page === 1 && (engineConfigView === 'exhaust' || engineConfigView === 'burbles' || engineConfigView === 'dynamic') ? 50 : 10),
+                : (page === 1 && (engineConfigView === 'exhaust' || engineConfigView === 'burbles' || engineConfigView === 'dynamic' || engineConfigView === 'exhaustData') ? 50 : 10),
         });
         render().catch((e) => log.warn('first render: ' + shortError(e)));
     },

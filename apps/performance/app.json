@@ -4,7 +4,7 @@
   "backBtnX": 21,
   "sideTitle": false,
   "description": "Live engine monitor, ENGINE CONFIG with exhaust and ROM-gated BM3 burble controls, DYNO RUN estimates, and DRAG RUN timers",
-  "version": "0.6.9",
+  "version": "0.6.91",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "assets": [
     {
@@ -1466,6 +1466,93 @@
           "min": 0,
           "max": 100,
           "note": "OBD service 01 PID 0x04 (same as F404)"
+        }
+      ],
+      "opfSoot": [
+        {
+          "did": "5774",
+          "bytes": 2,
+          "signed": true,
+          "factor": 0.001,
+          "min": 0,
+          "max": 100,
+          "note": "particulate filter soot mass, g"
+        },
+        {
+          "did": "5444",
+          "bytes": 2,
+          "signed": true,
+          "factor": 0.01,
+          "min": 0,
+          "max": 100,
+          "note": "particulate filter soot mass alt, g"
+        }
+      ],
+      "opfAsh": [
+        {
+          "did": "558B",
+          "bytes": 2,
+          "signed": true,
+          "factor": 0.001,
+          "min": 0,
+          "max": 300,
+          "note": "particulate filter ash mass, g"
+        }
+      ],
+      "opfLoad": [
+        {
+          "did": "558C",
+          "bytes": 2,
+          "signed": true,
+          "factor": 0.1,
+          "min": 0,
+          "max": 150,
+          "note": "particulate filter load, %"
+        }
+      ],
+      "pfTemp": [
+        {
+          "did": "579B",
+          "bytes": 2,
+          "signed": true,
+          "factor": 0.1,
+          "offset": -273.14,
+          "min": -40,
+          "max": 1200,
+          "note": "particulate filter temperature, K->C"
+        }
+      ],
+      "egtCat": [
+        {
+          "did": "5896",
+          "bytes": 2,
+          "signed": true,
+          "factor": 0.1,
+          "offset": -273.14,
+          "min": -40,
+          "max": 1200,
+          "note": "exhaust gas temp after catalyst, K->C"
+        },
+        {
+          "did": "582F",
+          "bytes": 2,
+          "signed": true,
+          "factor": 0.1,
+          "offset": -273.14,
+          "min": -40,
+          "max": 1200,
+          "note": "exhaust gas temp after catalyst alt, K->C"
+        }
+      ],
+      "exVanos": [
+        {
+          "did": "452C",
+          "bytes": 2,
+          "signed": true,
+          "factor": 0.1,
+          "min": -90,
+          "max": 90,
+          "note": "exhaust VANOS position, deg"
         }
       ]
     }
