@@ -2018,6 +2018,7 @@ class HudApp {
             case 'driveGear':
             case 'driveStage': {
                 const d = this.car.data();
+                if (tok === 'driveStage' && (d.stage === 'P' || d.stage === 'R' || d.stage === 'N')) return d.stage;
                 if (d.stage !== 'D' || !isNum(d.gear) || d.gear <= 0 || d.gearGuessed) return '';
                 if (tok === 'driveGear') return String(d.gear);
                 return this._program(d) === 'D' ? 'D' : 'M';

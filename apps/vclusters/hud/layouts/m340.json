@@ -82,14 +82,37 @@
    "max": 8000
   },
   {
+   "id": "gear_number",
+   "type": "text",
+   "x": 866,
+   "y": 219,
+   "w": 72,
+   "h": 78,
+   "text": "{{driveGear}}",
+   "font": "sq_speed",
+   "align": "center",
+   "conn": 3,
+   "z": 4,
+   "color": [
+    255,
+    255,
+    255,
+    255
+   ],
+   "own": true,
+   "fullRepaint": true,
+   "fit": [
+    "trip_roboto_value"
+   ]
+  },
+  {
    "id": "gear_stage",
    "type": "text",
-   "x": 892,
+   "x": 910,
    "y": 184,
    "w": 160,
    "h": 165,
    "text": "{{driveStage}}",
-   "fullRepaint": true,
    "font": "sq_gear",
    "align": "center",
    "conn": 3,
@@ -100,34 +123,18 @@
     255,
     255
    ],
-   "own": true
+   "own": true,
+   "fullRepaint": true
   },
   {
-   "id": "rpm_live",
-   "type": "text",
-   "x": 712,
-   "y": 242,
-   "w": 140,
-   "h": 42,
-   "text": "{{rpm}} rpm",
-   "font": "trip_roboto_label",
-   "align": "center",
-   "color": "fg",
-   "conn": 3,
-   "z": 4
-  },
-  {
-   "id": "gear_live_number",
-   "type": "text",
-   "x": 1064,
-   "y": 242,
-   "w": 80,
-   "h": 42,
-   "text": "{{driveGear}}",
-   "font": "trip_roboto_value",
-   "align": "center",
-   "color": "fg",
-   "conn": 3,
+   "id": "gear_bars",
+   "type": "artwork",
+   "asset": "gear_bars",
+   "own": true,
+   "x": 1058,
+   "y": 230,
+   "w": 44,
+   "h": 39,
    "z": 4
   },
   {
