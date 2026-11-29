@@ -2017,8 +2017,7 @@ class HudApp {
             }
             case 'driveStage': {
                 const d = this.car.data();
-                if (d.stage === 'P' || d.stage === 'R' || d.stage === 'N') return d.stage;
-                if (d.stage !== 'D' && (d.stage || !isNum(d.gear) || d.gear <= 0)) return '';
+                if (d.stage !== 'D' || !isNum(d.gear) || d.gear <= 0 || d.gearGuessed) return '';
                 return this._program(d) === 'D' ? 'D' : 'M';
             }
             case 'stage': {          // the selector letter alone: P R N, or D / S / M by the shifter programme

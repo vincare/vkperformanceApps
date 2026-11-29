@@ -233,7 +233,7 @@ class Page {
         if (this.hud) this.drawMenuBack(cv);
 
         const lines = logText(file).split('\n').filter((line) =>
-            /cluster-render|refused|stalled|layer .*error|Cluster failed|pixel memory|FATAL|SDK_ERROR|\bBC:|statusKombiSelection/i.test(line));
+            /cluster-render|refused|stalled|layer .*error|Cluster failed|pixel memory|FATAL|SDK_ERROR|\bBC:|statusKombiSelection|gear selection/i.test(line));
         const rows = [];
         lines.slice(-60).forEach((line) => {
             const wrapped = line.match(/.{1,115}/g);
