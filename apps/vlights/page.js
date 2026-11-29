@@ -1,19 +1,21 @@
 'use strict';
 /**
- * page.js - VLights' own centre-screen page, built with the same OEM menu
- * components the VClusters "Cluster Themes" app uses (apps/vclusters/page.js,
- * instrumentMenu mode): a bottom main menu with the red OEM selection, pages
- * with the title + hairline rule, a small chevron back, the graphite left list
- * (red edge heading, dark rows, red selection), radio options and the focus bar.
- * The tabs and what they do stay VLights' own.
+ * page.js - VLights' own centre-screen page, built on the same OEM menu
+ * components the VClusters "Cluster Themes" app uses (menu_style.js): the
+ * bottom main menu with the red wave-glow marking, full-height graphite
+ * panels, title + angled title rule, checkbox/radio/profileValue rows and
+ * the small chevron back. The tabs and what they do stay VLights' own.
  *
  *   new Page(ctx, core, { tabs: [...] }).start()
  *   core: { get(k), set(k, v), lamps, parked(), demo(), play(name), stop() }
  */
 const G = require('./kit/gauges');
 const themes = require('./kit/themes');
+const menuStyle = require('./menu_style');
 
 const W = 1600, H = 520;
+const MENU_BOTTOM_INSET = 10;
+const SIDEBAR_W = 76;
 const MAIN_MENU = [
     ['welcome', 'Welcome'],
     ['shows', 'Shows'],
@@ -25,14 +27,7 @@ const SHOW = {
     alternate: { name: 'Alternate', desc: 'The cornering lights, side to side', dots: ['cornL', 'cornR'] },
     flash: { name: 'Flash', desc: 'High beam and fog light, over and over', dots: ['high', 'fog'] },
 };
-const F = { font: 'label', literal: true };
-// the OEM menu palette, copied from the VClusters instrument pages
-const O = {
-    text: '#f1f1f2', caption: '#c7cad0', dim: '#8a8f9a',
-    head: '#1a1b22', edge: '#b73446', panel: '#111318', sel: '#301921',
-    optBg: '#1b1e25', optSel: '#381b23', divider: '#343740', focus: '#bb6671',
-    ring: '#bdc1cb', dot: '#dd485c', split: '#30343c', rule: '#484d56', back: '#d5d8df',
-};
+
 // the kit's own chrome (header, bar) in BMW M red, to match the menus
 Object.assign(themes.THEMES.m_tricolour, { sel: '#d31c34', selText: '#ffffff', accent2: '#ec5968', bg: '#050507' });
 
@@ -40,7 +35,8 @@ class Page {
     constructor(ctx, core, cfg) {
         this.ctx = ctx; this.core = core; this.cfg = cfg;
         this.page = null;                 // null: the landing menu; else 'welcome' | 'shows' | 'settings'
-        this.menuSelection = 'welcome';
+        this.viewMenu = null;             // an open option list on the page ('speed', 'demo')
+        this.menuSelection = MAIN_MENU[0][0];
         this.loop = null;
     }
     start() {
@@ -58,11 +54,16 @@ class Page {
         this.render();
     }
     kick() { if (this.loop && this.loop.kick) this.loop.kick(); }
-    backFromMenu() {
-        if (!this.page) return false;
-        this.page = null;
+    focus(key) { if (this.ctx.display) this.ctx.display.focusKey = 'tgt:view:' + key; }
+    openViewMenu(menu, row) {
+        this.viewMenu = menu;
+        if (row) this.focus(row);
         this.kick();
-        return true;
+    }
+    backFromMenu() {
+        if (this.viewMenu) { this.openViewMenu(null, null); return true; }
+        if (this.page) { this.page = null; this.kick(); return true; }
+        return false;
     }
 
     /* ---------- settings ---------- */
@@ -84,172 +85,185 @@ class Page {
         G.frame(cv, this.ctx.theme(), [], -1, [
             this.core.demo() ? { text: 'DEMO', color: '#ffb020' } : null,
             { text: playing ? (playing + ' RUNNING').toUpperCase() : this.get('armed') ? 'ARMED' : 'OFF',
-                color: playing ? '#ec5968' : this.get('armed') ? '#3ddc84' : O.dim },
+                color: playing ? '#ec5968' : this.get('armed') ? '#3ddc84' : '#8a8f9a' },
         ]);
-        if (this.page === 'welcome') this.welcomePage(cv);
-        else if (this.page === 'shows') this.showsPage(cv);
-        else if (this.page === 'settings') this.settingsPage(cv);
+        sidebar(cv, SIDEBAR_W, 0, bottom + 8);
+        const panelBottom = bottom + 8 - MENU_BOTTOM_INSET;
+        if (this.page === 'welcome') this.welcomePage(cv, panelBottom);
+        else if (this.page === 'shows') this.showsPage(cv, panelBottom);
+        else if (this.page === 'settings') this.settingsPage(cv, panelBottom);
         else this.landing(cv, bottom);
         return this.ctx.ui.image('MAIN_GFX', cv);
     }
 
     /* ---------- the landing: hero above the bottom main menu ---------- */
     landing(cv, bottom) {
-        const h = 110, w = W / MAIN_MENU.length, y = bottom + 8 - h;
+        const left = SIDEBAR_W;
+        const h = 110, w = (W - left) / MAIN_MENU.length, y = bottom + 8 - h;
         const focus = this.ctx.display && this.ctx.display.focusKey;
         const active = MAIN_MENU.find(([id]) => focus === 'tgt:menu:' + id);
         const selected = active ? active[0] : this.menuSelection;
-        cv.gradientRect(0, 0, W, y, [[0, '#11131a'], [1, '#050507']]);
-        // the car's front, placed like the vehicle model image in VClusters
         this.carFront(cv, W - 880, Math.round((y - 300) / 2), 760, 280);
-        cv.gradientRect(0, y, W, h, [[0, '#17191f'], [1, '#09090b']]);
+        menuStyle.panel(cv, left, y, W - left, h);
         MAIN_MENU.forEach(([id, title], i) => {
-            const x = i * w, center = x + w / 2;
-            if (selected === id) cv.gradientRect(x, y, w, h, [[0, '#79212c'], [0.45, '#3d111a'], [1, '#09090b']]);
-            icon(cv, id === 'welcome' ? 'star' : id === 'shows' ? 'lamps' : 'cog', center, y + 38, 1.5, O.text);
-            cv.text(title, center, y + 86, 28, O.text, Object.assign({ align: 'center' }, F));
+            const x = left + i * w, center = x + w / 2;
+            menuStyle.row(cv, x, y, w, h, selected === id);
+            icon(cv, id === 'welcome' ? 'star' : id === 'shows' ? 'lamps' : 'cog', center, y + 38, 1.5, menuStyle.text);
+            cv.text(title, center, y + 86, 27, menuStyle.text, Object.assign({ align: 'center' }, menuStyle.font));
             cv.target(x, y, w, h, () => {
                 this.menuSelection = id;
                 this.page = id;
+                this.viewMenu = null;
+                this.focus(id === 'welcome' ? 'play' : id === 'shows' ? 'show:party' : 'armed');
                 this.kick();
-            }, 'menu:' + id, 0);
+            }, 'menu:' + id, 0, true);
         });
-        cv.fillRect(0, y, W, 1, '#8e929b');
+        cv.fillRect(left, y, W - left, 1, '#8e929b');
     }
 
     /* ---------- shared OEM page chrome ---------- */
     drawMenuBack(cv) {
-        cv.line(92, 246, 80, 258, 3, O.back);
-        cv.line(80, 258, 92, 270, 3, O.back);
-        cv.target(67, 229, 35, 58, () => this.backFromMenu(), 'menu-back', 0);
+        const x = SIDEBAR_W + 3, y = 258 + H * 0.08;
+        cv.line(x + 12, y - 12, x, y, 3, '#d5d8df');
+        cv.line(x, y, x + 12, y + 12, 3, '#d5d8df');
+        cv.target(x - 13, y - 29, 35, 58, () => this.backFromMenu(), 'menu-back', 0);
     }
-    title(cv, s, right) {
-        cv.text(s, 112, 88, 36, O.text, F);
-        cv.fillRect(112, 108, right - 112, 1, O.rule);
+    /** A page: title + angled rule, the full-height left panel and its split line. */
+    pageFrame(cv, panelBottom, title) {
+        const left = 106, top = 119, split = 656, right = W - 48;
+        const x = left - 10, width = split - x - 27;
+        menuStyle.panel(cv, x, top, width, panelBottom - top);
+        cv.text(title, left, 73, 36, menuStyle.text, menuStyle.font);
+        menuStyle.titleRule(cv, left, 94, right - left);
+        cv.fillRect(split, top, 1, panelBottom - top, '#30343c');
+        this.drawMenuBack(cv);
+        return { left, top, split, right, x, width };
     }
-    /** The heading cell of a left list: graphite, the red left edge, big label. */
-    heading(cv, x, y, w, s) {
-        cv.fillRect(x, y, w, 60, O.head);
-        cv.fillRect(x, y, 4, 60, O.edge);
-        cv.text(s, x + 20, y + 39, 29, O.text, F);
+    /**
+     * One list row, the VClusters way: the wave-glow marking on the highlighted row,
+     * optional checkbox/radio/profileValue/sub/next-arrow inside.
+     */
+    row(cv, x, y, width, height, id, label, opts, run) {
+        const focus = ((this.ctx.display && this.ctx.display.focusKey) || '').replace(/^tgt:view:/, '');
+        menuStyle.row(cv, x, y, width, height, focus === id);
+        let tx = x + 21;
+        const mid = y + height / 2;
+        if (opts.check !== undefined) {
+            menuStyle.checkbox(cv, x + 21, mid - 11, opts.check);
+            tx += 32;
+        }
+        if (opts.radio !== undefined) {
+            menuStyle.radio(cv, x + 31, mid, opts.radio);
+            tx += 32;
+        }
+        cv.text(label, tx, opts.sub ? y + 28 : mid + 9, 27, menuStyle.text, menuStyle.font);
+        if (opts.sub) cv.text(opts.sub, tx, y + 51, 20, menuStyle.secondary, menuStyle.font);
+        if (opts.value) menuStyle.profileValue(cv, x + width - 146, mid - 17, 123, opts.value);
+        if (opts.next) {
+            const px = x + width - 20, py = opts.sub ? y + height - 12 : mid + 4;
+            const tip = opts.sub ? [px + 7, py - 7] : [px + 7, py - 4];
+            const tail = opts.sub ? [px + 7, py] : [px, py - 8];
+            cv.quad([[px, py], tip, tail, [px, py]], menuStyle.secondary);
+        }
+        cv.target(x, y, width, height, () => {
+            this.focus(id);
+            run();
+            this.kick();
+        }, 'view:' + id, 0, true);
     }
-    /** A flat OEM list row; active = the red selection, focused = the top focus bar. */
-    rowBox(cv, x, y, w, h, active, key) {
-        const focus = this.ctx.display && this.ctx.display.focusKey;
-        cv.fillRect(x, y, w, h, active ? O.sel : O.panel);
-        cv.fillRect(x, y + h - 1, w, 1, O.divider);
-        if (key && focus === 'tgt:' + key) cv.fillRect(x, y, w, 2, O.focus);
+    /** Radio option rows for an open viewMenu; a tap sets the value and returns to the page. */
+    optionRows(cv, x, top, width, key, parentId) {
+        const s = this.item(key), cur = this.get(key);
+        ((s && s.options) || []).forEach(([id, label], i) => {
+            this.row(cv, x, top + i * 53, width, 53, 'option:' + id, label, { radio: id === cur }, () => {
+                this.set(key, id);
+                this.openViewMenu(null, parentId);
+            });
+        });
     }
-    radio(cv, x, y, on) {
-        cv.arc(x, y, 8, 10, 0, 360, O.ring);
-        if (on) cv.circle(x, y, 5, O.dot);
-    }
-    /** The OEM toggle pill, in menu red when on. */
-    toggle(cv, x, y, on) {
-        cv.roundRect(x, y, 66, 32, 16, on ? '#d31c34' : '#ffffff1f');
-        cv.circle(on ? x + 50 : x + 16, y + 16, 12, on ? '#ffffff' : '#c9d1dc');
-    }
-    toggleRow(cv, x, y, w, h, name, key) {
-        const on = this.get(key) === true;
-        this.rowBox(cv, x, y, w, h, false, 'set:' + key);
-        cv.text(name, x + 20, y + h / 2 + 9, 25, O.text, F);
-        this.toggle(cv, x + w - 86, y + h / 2 - 16, on);
-        cv.target(x, y, w, h, () => this.set(key, !on), 'set:' + key, 0);
-        return y + h;
+    /** The right column: a section description plus the live car-front preview. */
+    preview(cv, split, top, right, panelBottom, description, dots, runId) {
+        const previewX = split + 37;
+        cv.text(description, previewX, top + 34, 28, menuStyle.secondary, menuStyle.font);
+        const cw = Math.min(760, right - previewX), cx = previewX + (right - previewX - cw) / 2;
+        this.carFront(cv, cx, top + 62, cw, Math.max(120, panelBottom - top - 62 - 40), runId ? null : dots);
+        if (dots) this.dots(cv, previewX, panelBottom - 18, dots, runId != null);
     }
 
     /* ---------- Welcome ---------- */
-    welcomePage(cv) {
-        const left = 112, top = 134, split = 658, right = W - 48;
-        const listX = left - 10, listW = split - listX - 27;
-        this.drawMenuBack(cv);
-        this.title(cv, 'Welcome show', right);
-        cv.fillRect(split, top, 1, 346, O.split);
-        // the left list: the play control as the heading cell, then the options
+    welcomePage(cv, panelBottom) {
+        const f = this.pageFrame(cv, panelBottom, this.viewMenu === 'speed' ? 'Sweep speed' : 'Welcome show');
         const playing = this.core.lamps.playing;
-        const running = playing === 'welcome';
-        this.heading(cv, listX, top, listW, running ? 'Stop the show' : playing ? 'Stop ' + playing : 'Play now');
-        cv.target(listX, top, listW, 60, () => {
-            playing ? this.core.stop() : this.core.play('welcome');
-        }, 'welcome:play', 0);
-        let y = top + 66;
-        y = this.toggleRow(cv, listX, y, listW, 52, 'Play when the engine starts', 'welcomeOn');
-        // the sweep speed as the OEM radio option list under a slim group label
-        cv.text('SWEEP SPEED', listX + 20, y + 30, 15, O.dim, { font: 'bold', spacing: 2.4, literal: true });
-        y += 38;
-        const s = this.item('showSpeed'), opts = (s && s.options) || [], cur = this.get('showSpeed');
-        opts.forEach(([value, label]) => {
-            const key = 'speed:' + value;
-            this.rowBox(cv, listX, y, listW, 43, value === cur, key);
-            this.radio(cv, listX + 26, y + 21, value === cur);
-            cv.text(label, listX + 52, y + 32, 27, O.text, F);
-            cv.target(listX, y, listW, 43, () => this.set('showSpeed', value), key, 0);
-            y += 43;
-        });
-        // right: caption + the car, its lamps glow while the show runs
-        const rx = split + 37, rw = right - rx;
-        cv.text('A sweep of the lamps when the engine starts.', rx, top + 34, 28, O.caption, F);
-        const cw = Math.min(760, rw), cx = rx + (rw - cw) / 2;
-        this.carFront(cv, cx, top + 63, cw, 280);
-        const note = this.core.lamps.note || (this.core.parked() ? 'Tap Play now to run it on the spot.'
-            : 'Shows run only while the car is parked.');
-        cv.text(note, rx, top + 380, 22, this.core.lamps.noteType === 'warn' ? '#e0a340' : O.dim, F);
+        if (this.viewMenu === 'speed') {
+            this.optionRows(cv, f.x, f.top, f.width, 'showSpeed', 'speed');
+        } else {
+            const running = playing === 'welcome';
+            this.row(cv, f.x, f.top, f.width, 57, 'play', playing ? (running ? 'Stop the show' : 'Stop ' + playing) : 'Play now',
+                { value: playing ? 'STOP' : 'PLAY' }, () => { playing ? this.core.stop() : this.core.play('welcome'); });
+            this.row(cv, f.x, f.top + 57, f.width, 57, 'engine', 'Play when the engine starts',
+                { check: this.get('welcomeOn') === true }, () => this.set('welcomeOn', !this.get('welcomeOn')));
+            this.row(cv, f.x, f.top + 114, f.width, 72, 'speed', 'Sweep speed',
+                { sub: this.optLabel('showSpeed', this.get('showSpeed')), next: true }, () => this.openViewMenu('speed', 'option:' + this.get('showSpeed')));
+        }
+        const focus = ((this.ctx.display && this.ctx.display.focusKey) || '').replace(/^tgt:view:/, '');
+        const descriptions = {
+            play: 'Run the welcome sweep on the spot.',
+            engine: 'Starts the sweep when the engine fires.',
+            speed: 'How quickly the lamps chase each other.',
+        };
+        const desc = this.viewMenu === 'speed' ? descriptions.speed
+            : descriptions[focus] || 'A sweep of the lamps when the engine starts.';
+        this.preview(cv, f.split, f.top, f.right, panelBottom, desc, null);
+        const note = this.core.lamps.note || (this.core.parked() ? '' : 'Shows run only while the car is parked.');
+        if (note) cv.text(note, f.split + 37, panelBottom - 18, 22,
+            this.core.lamps.noteType === 'warn' ? '#e0a340' : menuStyle.secondary, menuStyle.font);
     }
 
     /* ---------- Shows ---------- */
-    showsPage(cv) {
-        const left = 112, top = 134, split = 658, right = W - 48;
-        const listX = left - 10, listW = split - listX - 27;
-        this.drawMenuBack(cv);
-        this.title(cv, 'Parked shows', right);
-        cv.fillRect(split, top, 1, 346, O.split);
-        this.heading(cv, listX, top, listW, this.core.parked() ? 'Tap a show to play' : 'Stop the car to play');
-        const keys = Object.keys(SHOW), playing = this.core.lamps.playing;
+    showsPage(cv, panelBottom) {
+        const f = this.pageFrame(cv, panelBottom, 'Parked shows');
+        const playing = this.core.lamps.playing;
+        const keys = Object.keys(SHOW);
         keys.forEach((id, i) => {
-            const y = top + 66 + i * 43, key = 'show:' + id, on = playing === id;
-            this.rowBox(cv, listX, y, listW, 43, on, key);
-            this.radio(cv, listX + 26, y + 21, on);
-            cv.text(SHOW[id].name, listX + 52, y + 32, 27, O.text, F);
-            cv.target(listX, y, listW, 43, () => { on ? this.core.stop() : this.core.play(id); }, key, 0);
+            this.row(cv, f.x, f.top + i * 72, f.width, 72, 'show:' + id, SHOW[id].name,
+                { sub: SHOW[id].desc, radio: playing === id }, () => {
+                    playing === id ? this.core.stop() : this.core.play(id);
+                });
         });
-        // right: the preview of the running (or hovered, or first) show
-        const focus = this.ctx.display && this.ctx.display.focusKey;
-        const hovered = keys.find((id) => focus === 'tgt:show:' + id);
-        const id = playing || hovered || keys[0], card = SHOW[id];
-        const rx = split + 37, rw = right - rx;
-        cv.text(card.name, rx, top + 34, 28, O.caption, F);
-        cv.text(card.desc, rx, top + 68, 22, O.dim, F);
-        const cw = Math.min(760, rw), cx = rx + (rw - cw) / 2;
-        this.carFront(cv, cx, top + 100, cw, 250, id === playing ? null : card.dots);
-        this.dots(cv, rx, top + 386, card.dots, id === playing);
+        const focus = ((this.ctx.display && this.ctx.display.focusKey) || '').replace(/^tgt:view:show:/, '');
+        const id = playing || (SHOW[focus] ? focus : keys[0]), card = SHOW[id];
+        this.preview(cv, f.split, f.top, f.right, panelBottom,
+            playing === id ? card.name + ' is running.' : card.desc, card.dots, playing === id ? id : null);
     }
 
     /* ---------- Settings ---------- */
-    settingsPage(cv) {
-        const left = 112, top = 126, width = 1070;
-        this.drawMenuBack(cv);
-        this.title(cv, 'Settings', W - 48);
-        let y = this.toggleRow(cv, left, top, width, 54, 'Light shows (master switch)', 'armed');
-        y = this.toggleRow(cv, left, y, width, 54, 'Welcome show on engine start', 'welcomeOn');
-        // the sweep speed, the Modes-page way: a label row with an option box per choice
-        const focus = this.ctx.display && this.ctx.display.focusKey;
-        const s = this.item('showSpeed'), opts = (s && s.options) || [], cur = this.get('showSpeed');
-        cv.fillRect(left, y, width, 58, O.panel);
-        cv.fillRect(left, y + 57, width, 1, O.divider);
-        cv.text('Sweep speed', left + 22, y + 38, 27, O.text, F);
-        opts.forEach(([value, label], j) => {
-            const x = left + 434 + j * 310, w = 284, key = 'speed:' + value, active = value === cur;
-            cv.fillRect(x, y, w, 58, active ? O.optSel : O.optBg);
-            if (focus === 'tgt:' + key) cv.fillRect(x, y, w, 2, O.focus);
-            cv.arc(x + 24, y + 29, 8, 10, 0, 360, O.ring);
-            if (active) cv.circle(x + 24, y + 29, 5, O.dot);
-            cv.text(label, x + 46, y + 38, 25, O.text, F);
-            cv.target(x, y, w, 58, () => this.set('showSpeed', value), key, 0);
-        });
-        y += 58 + 40;
-        cv.text('The shows speak UDS to the body controller, the same writes the', left, y, 22, O.dim, F);
-        cv.text('dealer\'s tester uses. A lamp is lit by the car itself for at most', left, y + 30, 22, O.dim, F);
-        cv.text('150 ms - nothing can stay on if the app stops mid-show.', left, y + 60, 22, O.dim, F);
+    settingsPage(cv, panelBottom) {
+        const titles = { speed: 'Sweep speed', demo: 'Demo data' };
+        const f = this.pageFrame(cv, panelBottom, titles[this.viewMenu] || 'Settings');
+        if (this.viewMenu === 'speed' || this.viewMenu === 'demo') {
+            this.optionRows(cv, f.x, f.top, f.width, this.viewMenu === 'speed' ? 'showSpeed' : 'demo', this.viewMenu);
+        } else {
+            this.row(cv, f.x, f.top, f.width, 57, 'armed', 'Light shows (master switch)',
+                { check: this.get('armed') === true }, () => this.set('armed', !this.get('armed')));
+            this.row(cv, f.x, f.top + 57, f.width, 57, 'engine', 'Welcome show on engine start',
+                { check: this.get('welcomeOn') === true }, () => this.set('welcomeOn', !this.get('welcomeOn')));
+            this.row(cv, f.x, f.top + 114, f.width, 72, 'speed', 'Sweep speed',
+                { sub: this.optLabel('showSpeed', this.get('showSpeed')), next: true }, () => this.openViewMenu('speed', 'option:' + this.get('showSpeed')));
+            this.row(cv, f.x, f.top + 186, f.width, 72, 'demo', 'Demo data',
+                { sub: this.optLabel('demo', this.get('demo')), next: true }, () => this.openViewMenu('demo', 'option:' + this.get('demo')));
+        }
+        const focus = ((this.ctx.display && this.ctx.display.focusKey) || '').replace(/^tgt:view:/, '');
+        const descriptions = {
+            armed: 'The master switch for every light show.',
+            engine: 'Starts the sweep when the engine fires.',
+            speed: 'How quickly the lamps chase each other.',
+            demo: 'Demo data for the app, away from the car.',
+        };
+        const desc = descriptions[this.viewMenu] || descriptions[focus]
+            || 'The shows speak UDS to the body controller.';
+        this.preview(cv, f.split, f.top, f.right, panelBottom, desc, null);
+        cv.text('A lamp is always lit by the car itself, for at most', f.split + 37, panelBottom - 70, 22, menuStyle.secondary, menuStyle.font);
+        cv.text('150 ms - nothing can stay on if the app stops mid-show.', f.split + 37, panelBottom - 40, 22, menuStyle.secondary, menuStyle.font);
     }
 
     /* ---------- shared drawings ---------- */
@@ -279,8 +293,28 @@ class Page {
         lamp(146, 24, 30, 11, on(['indR']), '#e0a340');
         lamp(0, 8, 190, 13, on(['brake']), '#e05555');
         if (playing) cv.text(playing === 'welcome' ? 'WELCOME' : playing.toUpperCase(), cx, y + 34, 15,
-            '#ec5968', Object.assign({ align: 'center', spacing: 3 }, F));
+            '#ec5968', Object.assign({ align: 'center', spacing: 3 }, menuStyle.font));
     }
+}
+
+/** The left sidebar strip, the same one the VClusters instrument menus draw. */
+function sidebar(cv, width, top, bottom) {
+    const height = bottom - top;
+    if (width <= 0 || height <= 0) return;
+    cv.gradientRect(0, top, width, height, [[0, '#16171b'], [0.55, '#121317'], [1, '#101115']]);
+    cv.quad([[1, top + 4], [7, top], [width - 2, top], [width - 8, top + 4]], '#a2a7af');
+    cv.fillRect(8, top + 1, width - 19, 1, '#d2d6dc');
+    const mid = top + height / 2;
+    // a little car glyph where VClusters bakes its sidebar picture
+    const cx = width / 2, cy = mid;
+    cv.strokeRoundRect(cx - 17, cy - 7, 34, 14, 5, 1.5, '#d8dce3');
+    cv.roundRect(cx - 12, cy - 2, 9, 3, 1.5, '#5aa2ff');
+    cv.roundRect(cx + 3, cy - 2, 9, 3, 1.5, '#5aa2ff');
+    const edge = width - 2;
+    cv.quad([[edge - 8, mid - 54], [edge, mid - 47], [edge, mid + 47], [edge - 8, mid + 54]], '#848b96');
+    cv.quad([[edge - 7, mid - 51], [edge - 2, mid - 46], [edge - 2, mid + 46], [edge - 7, mid + 51]], '#c7ccd3');
+    cv.fillRect(edge - 6, mid - 46, 2, 92, '#e7e9ed');
+    cv.fillRect(edge - 5, mid - 10, 2, 20, '#30343b');
 }
 
 /** Line icons for the bottom menu, scaled by k (~1.5), centred on (x, y). */
