@@ -317,10 +317,10 @@ float tempWindow(vec2 p) {
     d = max(d, gaugeEdge(p, vec2(1672.0, 595.0), vec2(1723.0, 447.0)));
     d = max(d, gaugeEdge(p, vec2(1723.0, 447.0), vec2(1775.0, 416.0)));
     d = max(d, gaugeEdge(p, vec2(1775.0, 416.0), vec2(1824.0, 416.0)));
-    d = max(d, gaugeEdge(p, vec2(1824.0, 416.0), vec2(1859.0, 435.0)));
-    d = max(d, gaugeEdge(p, vec2(1859.0, 435.0), vec2(1876.0, 477.0)));
-    d = max(d, gaugeEdge(p, vec2(1876.0, 477.0), vec2(1876.0, 577.0)));
-    d = max(d, gaugeEdge(p, vec2(1876.0, 577.0), vec2(1845.0, 604.0)));
+    d = max(d, gaugeEdge(p, vec2(1824.0, 416.0), vec2(1880.0, 435.0)));
+    d = max(d, gaugeEdge(p, vec2(1880.0, 435.0), vec2(1902.0, 479.0)));
+    d = max(d, gaugeEdge(p, vec2(1902.0, 479.0), vec2(1887.0, 565.0)));
+    d = max(d, gaugeEdge(p, vec2(1887.0, 565.0), vec2(1845.0, 604.0)));
     d = max(d, gaugeEdge(p, vec2(1845.0, 604.0), vec2(1816.0, 617.0)));
     d = max(d, gaugeEdge(p, vec2(1816.0, 617.0), vec2(1761.0, 625.0)));
     d = max(d, gaugeEdge(p, vec2(1761.0, 625.0), vec2(1678.0, 622.0)));

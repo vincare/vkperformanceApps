@@ -233,7 +233,7 @@ class Page {
         if (this.hud) this.drawMenuBack(cv);
 
         const lines = logText(file).split('\n').filter((line) =>
-            /cluster-render|refused|stalled|layer .*error|Cluster failed|pixel memory|FATAL|SDK_ERROR/i.test(line));
+            /cluster-render|refused|stalled|layer .*error|Cluster failed|pixel memory|FATAL|SDK_ERROR|\bBC:|statusKombiSelection/i.test(line));
         const rows = [];
         lines.slice(-60).forEach((line) => {
             const wrapped = line.match(/.{1,115}/g);
@@ -351,7 +351,7 @@ class Page {
             engine: () => [read('coolant') + ' ' + read('u:temp'), read('boost') + ' ' + read('u:boostLc')],
             gmeter: () => [read('gSide') + ' g', read('gFwd') + ' g'],
             bmw: () => [this.optLabel('leftSide', side)],
-            oemNavi: () => [this.optLabel('leftSide', side)],
+            oemNavi: () => ['BMW map feed unavailable'],
         };
         if (!rows[side]) return;
         rows[side]().forEach((line, i) => {

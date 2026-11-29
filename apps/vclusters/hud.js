@@ -766,7 +766,7 @@ class HudApp {
     setting(key) {
         // "mapUp": not saved, the Waze map is showing inside the theme now (the setting on, waze.js says so)
         if (key === 'mapUp') return !!(this.waze && this.waze.up && this.ctx.settings.get('mapInTheme') === true);
-        if (key === 'oemLeftWindow') return ['bmw', 'oemNavi'].includes(this.ctx.settings.get('leftSide'));
+        if (key === 'oemLeftWindow') return this.ctx.settings.get('leftSide') === 'bmw';
         // "ribScale": not saved, the Ribbon's scale numbers to show: thousands on the bar, "c" while the camera dip is on
         if (key === 'ribScale') return String(this._barMax() / 1000) + (this._cameraOn() ? 'c' : '');
         const s = this.ctx.settings.item(key);
@@ -781,14 +781,17 @@ class HudApp {
     // the stalk's BC button -> the right panel's next menu (M setup -> Engine data -> ...).
     // statusActivationInstrumentPackBC is a UInt32 the car bumps per press; 0x7FFFFFFF = none/invalid.
     // Diagnostics on every event until the on-car behaviour is confirmed: raw, previous, new, time.
-    _bcFeed(raw) {
+    _bcFeed(raw, source) {
         const now = Date.now(), prev = this.bcLast;
-        this.log.info('BC: raw=' + raw + ' prev=' + (prev === undefined ? '?' : prev) + ' at ' + now);
-        if (typeof raw !== 'number' || raw === 0x7fffffff || raw === this.bcInvalid) { this.log.info('BC: ignored (invalid ' + raw + ')'); return; }
-        if (prev === undefined) { this.bcLast = raw; this.bcAt = now; this.log.info('BC: seeded ' + raw + ' (no switch at startup)'); return; }
+        if (!Number.isInteger(raw) || raw < 0 || raw >= 0xffffffff || raw === 0x7fffffff) {
+            if (source === 'event') this.log.info('BC: invalid event value ' + raw);
+            return;
+        }
         if (raw === prev) return;                                        // same value again: not a press
-        if (now - (this.bcAt || 0) < 300) { this.log.info('BC: debounced (' + (now - this.bcAt) + 'ms)'); return; }
-        this.bcLast = raw; this.bcAt = now;
+        this.bcLast = raw;
+        this.log.info('BC: ' + source + ' ' + prev + ' -> ' + raw);
+        if (prev === undefined || now - (this.bcAt || 0) < 300) return;
+        this.bcAt = now;
         const item = this.ctx.settings.item('rightSide');
         if (!item || !item.options || !item.options.length) return;
         const opts = ['setup', 'engine', 'trip', 'gmeter'].filter((id) => item.options.some((o) => o[0] === id));
@@ -868,22 +871,24 @@ class HudApp {
         }, this.log, {
             onAvailability: (available) => { if (!available) liveG.lat = liveG.long = null; },
         });
+        const kombi = 'de.bmw.infotainment.KombiIF';
+        this.kombiWatch = this.ctx.signals.watch(kombi, '1', {
+            statusKombiSelection: (v, source) => this._bcFeed(v && v.statusActivationInstrumentPackBC, source),
+            statusRangeTankStatus: (v) => {
+                const f = v && v.fluidLevelFuelTank, r = v && v.range;
+                this.fuelL = isNum(f) && f >= 0 && f < 255 ? f : null;
+                this.rangeKm = isNum(r) && r >= 0 && r < 4095 ? r : null;
+            },
+        }, this.log, {
+            pollMs: 3500,
+            onAvailability: (available) => { if (!available) this.bcLast = undefined; },
+        });
         const extra = {
             'de.bmw.dass.BeltContactSeatOccupancy': {
                 StatusBeltContactSeatOccupying: (v) => { this.rearBelts = v; },
             },
             // BMW's vehicle state, for the switch-off guard (vehicle_state.js)
             'de.bmw.infrastructure.VehicleCondition': { VehicleCondition: (v) => this.vstate.feed(v) },
-            // fuel and range (cauliflowermossgrape's live_data, MIT): litres (255 = none) and km (4095 = none)
-            'de.bmw.infotainment.KombiIF': {
-                statusRangeTankStatus: (v) => {
-                    const f = v && v.fluidLevelFuelTank, r = v && v.range;
-                    this.fuelL = isNum(f) && f >= 0 && f < 255 ? f : null;
-                    this.rangeKm = isNum(r) && r >= 0 && r < 4095 ? r : null;
-                },
-                // the stalk's BC button (read-only): the instrument pack's BC activation counter
-                statusKombiSelection: (v) => this._bcFeed(v && v.statusActivationInstrumentPackBC),
-            },
             // the displayed total odometer (km), for the TRIP DATA panel's "Total"
             'de.bmw.infrastructure.MileageSupreme': {
                 mileageSupreme: (v) => this._odoFeed(v),
@@ -1194,6 +1199,11 @@ class HudApp {
         clearInterval(this.claimTimer);
         clearTimeout(this.statusAskT);
         clearTimeout(this.diagTimer); this.diagTimer = null;
+        if (this.kombiWatch) {
+            Promise.resolve(this.kombiWatch).then((watch) => watch && watch.shutdown && watch.shutdown())
+                .catch((e) => this.log.warn('BC watch shutdown: ' + e));
+            this.kombiWatch = null;
+        }
         this.vstate.stop();
         this.stallTimers.forEach((t) => clearTimeout(t)); this.stallTimers.clear();
         if (this.waze) this._guard('waze stop', () => this.waze.stop());
@@ -2274,6 +2284,10 @@ class HudApp {
             this.widgets.forEach((x) => { if (x.w.menuSide === key) refs.set(x.ci + ':' + x.ref, x); });
             if (changing && alpha === 0) {
                 if (this._swapSideMenu(key, menu, target, refs)) menu.current = target;
+                else {
+                    this._rebuild();
+                    return;
+                }
                 continue;
             }
             refs.forEach((x) => {
