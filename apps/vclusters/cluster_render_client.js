@@ -208,6 +208,7 @@ class ClusterRender extends EventEmitter {
         if (ev.ev === 'hello') {
             this.backend = ev.backend;
             this.targets = ev.targets;
+            this.hostLayers = ev.host_layers === 1 || ev.host_layers === true;
             this.ready = true;
             this.backoff = 0;
             this._pump();
@@ -220,9 +221,21 @@ class ClusterRender extends EventEmitter {
             this.emit('budget', ev.cap_kb_per_s, ev.max_kb_per_s, ev.reason);
         } else if (ev.ev === 'error') {
             this.emit('refused', ev.op, ev.ref, ev.reason);
+        } else if (ev.ev === 'hosting') {
+            this.emit('hosting', ev.target, ev.into, ev.state);
         } else if (ev.ev === 'status') {
             this.emit('status', ev.text);
         }
+    }
+
+    hostMap(rect) {
+        if (!this.ready || !this.hostLayers) return false;
+        if (!rect) this._send({ op: 'unhost', into: 'panel', target: 'map' });
+        else {
+            const [x, y, w, h] = rect;
+            this._send({ op: 'host', into: 'panel', target: 'map', x, y, w, h, shown: 1 });
+        }
+        return true;
     }
 
     _send(obj) { this._write(jsonMessage(obj)); }

@@ -178,12 +178,13 @@ function qrLogSheet(opts) {
             }
             // the text and the buttons on the right
             const tx = x0 + box + 50, tw = 1600 - 40 - tx;
-            r.text('QR log', tx, TOP + 46, 34, t.text, { font: 'bold' });
-            r.text('Page ' + (st.page + 1) + ' of ' + st.list.length, tx, TOP + 92, 26, t.text);
+            const headingOffset = o.titleInHeader ? 46 : 0;
+            if (!o.titleInHeader) r.text('QR log', tx, TOP + 46, 34, t.text, { font: 'bold' });
+            r.text('Page ' + (st.page + 1) + ' of ' + st.list.length, tx, TOP + 92 - headingOffset, 26, t.text);
             const help = ['Scan to copy diagnostic text · no web link.', 'Share each page with support.', 'Newest log lines are on page 1.'];
-            help.forEach((h, i) => r.text(h, tx, TOP + 138 + i * 32, 22, t.dim));
+            help.forEach((h, i) => r.text(h, tx, TOP + 138 + i * 32 - headingOffset, 22, t.dim));
             // the buttons: the controller's one lit (Next until the controller moves it)
-            const by = TOP + 250, bw = Math.floor((tw - 16) / 2), sy = by + 68, ky = sy + 68;
+            const by = TOP + 250 - headingOffset, bw = Math.floor((tw - 16) / 2), sy = by + 68, ky = sy + 68;
             const place = { prev: [tx, by, bw], next: [tx + bw + 16, by, bw], size: [tx, sy, bw], refresh: [tx + bw + 16, sy, bw], back: [tx, ky, tw] };
             BUTTONS.forEach((b, i) => {
                 const [x, y, w] = place[b.id];

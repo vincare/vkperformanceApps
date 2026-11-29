@@ -587,7 +587,7 @@ def build_start_widget(spec, app_id, icon_src, out, pkg_out=None):
     return {'component': comp, 'layout': ui['containers']['500']['components'][str(WIDGET_COMPONENT_ID)]['cells']['Widget']['value']}
 
 
-def build(app_id, language='en', preview_only=False, store_package=False):
+def build(app_id, language='en', preview_only=False, store_package=False, preview_dir=None):
     language = normalize_language(language)
     if not preview_only and not all(os.path.isfile(os.path.join(SDK, name)) for name in ('index.js', 'package.json')):
         raise SystemExit('BMW oap-sdk is missing. Extract it from your own head unit with kit/tools/extract_sdk.js, '
@@ -597,7 +597,7 @@ def build(app_id, language='en', preview_only=False, store_package=False):
     spec = localize_spec(spec, language)
     spec.setdefault('id', app_id)
     ver = spec['version']
-    stage = os.path.join(DIST, app_id)
+    stage = os.path.join(preview_dir or DIST, app_id)
     # The source folder may use display casing; keep the installed identity stable.
     app_id = spec['id']
     shutil.rmtree(stage, ignore_errors=True)
@@ -856,13 +856,20 @@ def main():
     parser.add_argument('--language', type=normalize_language, choices=languages(), default='en',
                         help='UI language; Korean also accepts ko-KR, ko-kr and ko_KR, Spanish es-ES and es_ES')
     parser.add_argument('--preview-only', action='store_true', help='stage an offline preview without BMW SDK or installable archives')
+    parser.add_argument('--preview-port', type=int, help='isolate an offline preview stage by its server port')
     parser.add_argument('--store-package', action='store_true',
                         help='emit only the .tgz consumed by MGU Store (avoids a duplicate .mgu build)')
     parser.add_argument('apps', nargs='*')
     args = parser.parse_args()
+    preview_dir = None
+    if args.preview_port is not None:
+        if not args.preview_only or not 1 <= args.preview_port <= 65535:
+            parser.error('--preview-port requires --preview-only and a port from 1 to 65535')
+        preview_dir = os.path.join(DIST, f'cluster-preview-{args.preview_port}')
     ids = args.apps or sorted(d for d in os.listdir(APPS) if os.path.exists(os.path.join(APPS, d, 'app.json')))
     for i in ids:
-        build(i, args.language, preview_only=args.preview_only, store_package=args.store_package)
+        build(i, args.language, preview_only=args.preview_only, store_package=args.store_package,
+              preview_dir=preview_dir)
 
 
 if __name__ == '__main__':

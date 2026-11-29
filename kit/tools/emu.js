@@ -233,7 +233,7 @@ server.on('upgrade', (req, sock, head) => {
     ws.send({ t: 'hello', apps: listApps(), titles: appTitles(), app: appId, bg: !!BG, touch: Touch.on,
         cluster: CLUSTER_URL,
         // which apps draw through cluster-render: they get the embedded cluster preview under the screen
-        clusterApps: listApps().filter((id) => { try { return !!((JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', id, 'app.json'), 'utf8')).requires || {})['cluster-render']); } catch (e) { return false; } }) });
+        clusterApps: listApps().filter(usesClusterRenderer) });
     if (App.spec) ws.send({ t: 'spec', spec: App.spec, values: App.values });
     ws.send({ t: 'screens', stack: App.stack, closed: App.closed });
     ws.send(App.status);
@@ -615,7 +615,13 @@ function onPage(ws, m) {
         break;
     // another app (the panel's list, or its tile in the page's app picker): opened when it has started
     case 'app': if (listApps().indexOf(m.id) >= 0 && m.id !== appId) { appId = m.id; App.openNext = true; watch(); build(); } break;
-    case 'restart': build(); break;
+    case 'restart':
+        if (CU && usesClusterRenderer(appId)) {
+            http.request(CLUSTER_URL + '/ctl/ensure-running', { method: 'POST' },
+                (r) => r.resume()).on('error', () => {}).end();
+        }
+        build();
+        break;
     // the page's renderer found a malformed message: end the connection as the car's daemon does
     case 'drop': if (R) { appLog('error', 'renderer: bad message (' + String(m.why).slice(0, 200) + '), connection closed'); R.sock.destroy(); } break;
     // what the car's renderer sends the app as ERROR (an upload past its limits, a bad pixmap, ...)
@@ -644,6 +650,13 @@ function appLog(l, s) {
 }
 function setStatus(s, text, id) { App.status = { t: 'status', s, app: id || appId, text: text || '' }; toPages(App.status); console.log('emu: ' + (id || appId) + ' ' + s); }
 const toChild = (m) => { if (App.child && App.child.connected) App.child.send(m); };
+
+function usesClusterRenderer(id) {
+    try {
+        const spec = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', id, 'app.json'), 'utf8'));
+        return !!(spec.requires && spec.requires['cluster-render']);
+    } catch (e) { return false; }
+}
 
 /**
  * Another emulator may build the same app (two instances watch the same apps/<id>), and the builds share dist/<id>:

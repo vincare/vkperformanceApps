@@ -31,6 +31,7 @@ function loadFont(name) {
 function glyphOf(font, ch) {
     const g = font.metrics.glyphs[ch];
     if (g) return g;
+    if (ch === 'Ø' && font.metrics.glyphs.O) return font.averageGlyph || (font.averageGlyph = averageGlyph(font));
     if (!warnedMissing.has(ch)) { warnedMissing.add(ch); console.warn('[hud_text] font has no glyph for ' + JSON.stringify(ch)); }
     return font.metrics.glyphs[' '] || { x: 0, y: 0, w: 0, h: 0, ox: 0, advance: 0 };
 }
@@ -63,7 +64,7 @@ function mask(boxW, boxH, text, opts) {
             for (let x = 0; x < g.w; x++) {
                 const dx = x0 + x;
                 if (dx < 0 || dx >= boxW) continue;
-                const a = font.alpha[srcRow + x];
+                const a = g.pixels ? g.pixels[y * g.w + x] : font.alpha[srcRow + x];
                 if (a > out[dstRow + dx]) out[dstRow + dx] = a; // overlapping cells: keep the stronger ink
             }
         }
@@ -107,7 +108,8 @@ function drawText(boxW, boxH, text, opts) {
 function drawInline(boxW, boxH, runs, align) {
     const out = Buffer.alloc(boxW * boxH * 4);
     const baseline = Math.max(...runs.map(run => loadFont(run.font).metrics.baseline));
-    let x = align === 'right' ? boxW - runs.reduce((sum, run) => sum + measure(run.text, run.font), 0) : 0;
+    const width = runs.reduce((sum, run) => sum + measure(run.text, run.font), 0);
+    let x = align === 'right' ? boxW - width : align === 'center' ? Math.round((boxW - width) / 2) : 0;
     for (const run of runs) {
         const offsetY = baseline - loadFont(run.font).metrics.baseline;
         const coverage = mask(boxW, boxH, run.text, { font: run.font, x, offsetY });
@@ -151,6 +153,28 @@ function tint(m, boxW, boxH, opts) {
         out[o + 3] = Math.round(a * ca * 255);
     }
     return out;
+}
+
+/** Antialiased vector fallback for bitmap atlases without the average symbol. */
+function averageGlyph(font) {
+    const { baseline, glyphs } = font.metrics;
+    const advance = glyphs.O.advance + 3;
+    const w = advance, h = baseline + 2;
+    const cx = w / 2, cy = baseline * 0.63;
+    const rx = w * 0.38, ry = baseline * 0.36;
+    const startX = cx - rx - 0.5, startY = cy + ry + 0.5;
+    const vx = 2 * (rx + 0.5), vy = -2 * (ry + 0.5);
+    const stroke = Math.max(1.2, baseline * 0.07);
+    const pixels = Buffer.alloc(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+        const ring = Math.abs(Math.hypot(dx / rx, dy / ry) - 1) * Math.min(rx, ry);
+        const sx = x + 0.5 - startX, sy = y + 0.5 - startY;
+        const t = Math.max(0, Math.min(1, (sx * vx + sy * vy) / (vx * vx + vy * vy)));
+        const slash = Math.hypot(sx - t * vx, sy - t * vy);
+        pixels[y * w + x] = Math.round(255 * Math.max(0, Math.min(1, stroke / 2 + 0.5 - Math.min(ring, slash))));
+    }
+    return { x: 0, y: 0, w, h, ox: 0, advance, pixels };
 }
 
 module.exports = { drawText, drawInline, mask, tint, measure, loadFont };

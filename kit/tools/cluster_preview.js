@@ -8,7 +8,7 @@
  * pipe), which relays every layer/uniform/frame message to the page over a WebSocket.
  * The page composites the panel (1920x720) in WebGL: image layers as textures, effect
  * layers as GLSL ES 1.00 - the same shader source the app sends to the car's daemon.
- * A save under apps/<id>/ rebuilds dist/<id> and restarts the app.
+ * A save under apps/<id>/ rebuilds the preview's own stage and restarts the app.
  */
 const fs = require('fs');
 const net = require('net');
@@ -23,7 +23,8 @@ const opt = (k, d) => { const i = args.indexOf(k); if (i < 0) return d; const v 
 const PORT = Number(opt('--port', 8078));
 const APP = args[0];
 if (!APP) { console.log('usage: node kit/tools/cluster_preview.js <app> [--port 8078]'); process.exit(1); }
-const PIPE = '\\\\.\\pipe\\cluster-render-preview';
+const PIPE = opt('--pipe', '\\\\.\\pipe\\cluster-render-preview');
+const STAGING = path.join(ROOT, 'dist', 'cluster-preview-' + PORT);
 const JSON_T = 0x4a, FRAME_T = 0x46;
 
 const clients = new Set();          // ws sockets
@@ -459,6 +460,8 @@ const server = http.createServer((req, res) => {
         if (op.startsWith('mode/')) {
             curDrive = op.slice(5);
             if (!driving) sendSig({ t: 'sig', mode: 'manual', v: parked() });   // parked: one frame carries the new mode to FES
+        } else if (op === 'ensure-running') {
+            if (!child && !building) rebuild();
         } else if (op === 'demo/on') { driving = true; manual = false; animT0 = Date.now(); }
         else if (op === 'demo/off') { driving = false; sendSig({ t: 'sig', mode: 'manual', v: parked() }); }
         else if (op === 'manual/on') { manual = true; driving = true; simReset(); }
@@ -515,13 +518,13 @@ server.listen(PORT, '127.0.0.1', () => console.log('cluster preview: http://loca
 let child = null, building = false, wantRestart = false;
 function build() {
     const r = spawnSync(process.platform === 'win32' ? 'python' : 'python3',
-        [path.join(ROOT, 'kit', 'tools', 'build.py'), APP, '--preview-only'], { cwd: ROOT });
+        [path.join(ROOT, 'kit', 'tools', 'build.py'), APP, '--preview-only', '--preview-port', String(PORT)], { cwd: ROOT });
     if (r.status !== 0) { console.error(String(r.stdout) + String(r.stderr)); return false; }
     console.log('[build] ok');
     return true;
 }
 function startApp() {
-    const stage = path.join(ROOT, 'dist', APP);
+    const stage = path.join(STAGING, APP);
     const data = path.join(ROOT, 'preview', 'cluster_preview', APP);
     fs.mkdirSync(data, { recursive: true });
     const env = Object.assign({}, process.env, {
@@ -541,12 +544,15 @@ function startApp() {
             'de.bmw.infotainment.resetlogic.ResetLogic3', // the INDIVIDUAL trip counter + avg speed
         ].join(','),
     });
-    child = fork(path.join(__dirname, 'hu-stub.js'), [stage, data], { cwd: data, env: { ...env, CLUSTER_PREVIEW_DIRECT_SIGNALS: '1' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    const app = child = fork(path.join(__dirname, 'hu-stub.js'), [stage, data], { cwd: data, env: { ...env, CLUSTER_PREVIEW_DIRECT_SIGNALS: '1' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     child.stdout.on('data', (d) => process.stdout.write('[app] ' + d));
     child.stderr.on('data', (d) => process.stdout.write('[app!] ' + d));
     child.on('message', (m) => { if (m && m.t === 'log') console.log('[app:' + m.l + '] ' + m.s); });
     child.on('message', (m) => { if (m && m.t === 'loaded' && !driving) sendSig({ t: 'sig', mode: 'manual', v: parked() }); });
-    child.on('exit', (code, sig) => { console.log('[app] exited code=' + code + ' sig=' + sig); child = null; });
+    app.on('exit', (code, sig) => {
+        console.log('[app] exited code=' + code + ' sig=' + sig);
+        if (child === app) child = null;
+    });
 }
 function rebuild() {
     if (building) { wantRestart = true; return; }
