@@ -1127,6 +1127,11 @@ class HudApp {
             const shown = lines.filter((l) => re.test(l.trim())).length;
             const mine = this._layerRefs().filter((r) => r.ci === ci).length;
             if (!mine || shown < mine) return;
+            if (this.layoutFade) {
+                this._layerRefs().filter((r) => r.ci === ci && !this.layerStates.has(r.key)).forEach((r) => {
+                    this.layerStates.set(r.key, { state: 'shown', reason: null, since: Date.now(), long: false });
+                });
+            }
             this.layerStates.forEach((st, key) => {
                 if (key.indexOf(ci + ':') !== 0 || st.state !== 'stalled') return;
                 clearTimeout(this.stallTimers.get(key)); this.stallTimers.delete(key);
@@ -1496,7 +1501,9 @@ class HudApp {
         if (m === this.driveMode && variant === this.driveVariant) return;
         this.log.info('drive mode ' + MODE_NAME[m] + (variant ? ' ' + variant : '') + ' (' + raw + ')');
         this.driveMode = m; this.driveVariant = variant;
-        if (this._layoutName() !== this.activeName) this._rebuild(); else this._status();
+        const next = this._layoutName();
+        if (next !== this.activeName) this._rebuild(this.activeName === 'off' && next === 'm340' && m === 'sport');
+        else this._status();
     }
 
     _diag(name, v, drop) {
@@ -2136,12 +2143,12 @@ class HudApp {
 
     /* ---------------- layers ---------------- */
 
-    _rebuild() {
-        this._guard('rebuild', () => this._rebuildInner());
+    _rebuild(fadeIn = false, forceOff = false) {
+        this._guard('rebuild', () => this._rebuildInner(fadeIn, forceOff));
         this._status();
     }
 
-    _rebuildInner() {
+    _rebuildInner(fadeIn, forceOff) {
         if (!this.client.ready) return; // the 'ready' handler calls us again
         if (this._vehKeep()) return;
         this._layerRefs().forEach((r) => r.c.drop(r.ref));
@@ -2156,7 +2163,9 @@ class HudApp {
         this.refused = null;
         clearTimeout(this.statusAskT); this.statusAskT = null;
         this.car.setRedline(this.setting('redline'));
-        const name = this._layoutName();
+        const name = forceOff ? 'off' : this._layoutName();
+        const fade = name === 'm340' && (fadeIn === true || this.layoutFade);
+        this.layoutFade = fade ? { deadline: Date.now() + 6000, start: null, expected: 0 } : null;
         this.activeName = name;
         this.holidayAt = this._holidayNow();     // the light string's holiday (garland.js); the minute timer rebuilds when it changes
         this.mapLayout = false;
@@ -2260,11 +2269,13 @@ class HudApp {
             plan = this._plan(shown, maxPx, waste);
         }
         let effects = 0, own = 0, sheets = 0, bytes = 0, px = 0;
+        if (this.layoutFade) this.layoutFade.expected = plan.length;
+        const opacity = this.layoutFade ? 0 : 1;
         plan.forEach((e) => {
-            if (e.kind === 'sheet') { sheets++; bytes += e.w * e.h * 4; px += e.w * e.h * 8; this._guard('sheet ' + e.members[0].id, () => this._createSheet(e)); }
+            if (e.kind === 'sheet') { sheets++; bytes += e.w * e.h * 4; px += e.w * e.h * 8; this._guard('sheet ' + e.members[0].id, () => this._createSheet(e, opacity)); }
             else {
                 if (IMAGE_TYPES[e.w.type]) { own++; px += e.w.w * e.w.h * 8; } else effects++;
-                this._guard('widget ' + e.w.id, () => this._create(e.w, null));
+                this._guard('widget ' + e.w.id, () => this._create(e.w, null, opacity));
             }
         });
         if (this._offset().x || this._offset().y || this._scale() !== 1) this._place();
@@ -2282,6 +2293,27 @@ class HudApp {
         });
         if (px > PIXEL_BYTES) this.log.warn('layout "' + layout.name + '" needs ' + mib(px) + ' of pixel memory; cluster-render has 16 MiB for every app together (each image counts twice)');
         this.statusAskT = setTimeout(() => { this.statusAskT = null; this._guard('status request', () => this.client.status()); }, STATUS_ASK_MS);
+    }
+
+    _tickLayoutFade(now) {
+        const fade = this.layoutFade;
+        const refs = this._layerRefs();
+        const ready = isNum(this.car.data().speed) && fade.expected > 0 && refs.length === fade.expected && refs.every((r) => {
+            const state = this.layerStates.get(r.key);
+            return r.c.ready && state && state.state === 'shown';
+        });
+        if (!ready) {
+            if (fade.start !== null || now >= fade.deadline || this.refused) {
+                this.log.warn('Sport fade: layout not ready; returning to BMW cluster');
+                this._rebuild(false, true);
+            }
+            return;
+        }
+        if (fade.start === null) fade.start = now;
+        const t = Math.min(1, Math.max(0, (now - fade.start) / 360));
+        const opacity = t * t * (3 - 2 * t);
+        refs.forEach((r) => r.c.set(r.ref, { opacity }));
+        if (t === 1) this.layoutFade = null;
     }
 
     _artworkPixels(w, name) {
@@ -2492,14 +2524,14 @@ class HudApp {
                 let fs = w.type === 'swatch' ? calibration.SWATCH : shader;
                 if (w.menuSide) fs = fs.replace(/void\s+main\s*\(/, 'void drawSide(') +
                     '\n uniform float u_sideOpacity; void main() { drawSide(); gl_FragColor.a *= u_sideOpacity; }';
-                ref = c.effect(Object.assign({ fs }, base));
+                ref = c.effect(Object.assign(this.layoutFade ? { fs, opacity } : { fs }, base));
             }
             if (!ref) { this.log.warn('widget "' + w.id + '": layer refused'); return; }
             this.placed.push({ c, ref, x: w.x, y: w.y, w: w.w, h: w.h });
         }
         const x = { w, ref, c, ci: sheet ? sheet.ci : this._connOf(w), sheet: sheet || null, last: null, lastPaint: 0, px: null };
         this.widgets.set(w.id, x);
-        if (w.menuSide && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_sideOpacity', [opacity]);
+        if (w.menuSide && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_sideOpacity', [this.layoutFade ? 1 : opacity]);
         const t = this.theme;
         if (w.type === 'atext') {
             const a = this._atlas(w.font, x.ci);
@@ -2959,7 +2991,8 @@ class HudApp {
         const b = this._boost();
         if (isNum(b) && (!isNum(this.boostPeak) || b > this.boostPeak)) this.boostPeak = b;
         if (!this.client.ready) return;
-        if (this.sideMenus) this._guard('side menus', () => this._tickSideMenus(now));
+        if (this.layoutFade) this._guard('layout fade', () => this._tickLayoutFade(now));
+        else if (this.sideMenus) this._guard('side menus', () => this._tickSideMenus(now));
         // shift light: blink the whole bar at 8 Hz once the rpm reaches the redline
         const rpm = this._raw('rpm');
         const flashing = isNum(rpm) && rpm >= this.setting('redline') - 150;

@@ -166,7 +166,11 @@ function onOp(conn, m) {
             z: m.z || 0, klass: m.class || 'content', visible: m.visible !== 0, opacity: m.opacity === undefined ? 1 : m.opacity,
             uniforms: {}, binds: {}, tex: null, prog: null, iw: m.iw || m.w || 0, ih: m.ih || m.h || 0,
             bpp: m.format === 'r8' ? 1 : 4, time: !!m.time, t0: performance.now() };
-        if (L.kind === 'effect' && m.fs) { L.fs = m.fs; L.vs = m.vs; L.prog = program(m.fs); }
+        if (L.kind === 'effect' && m.fs) {
+            L.fs = m.fs; L.vs = m.vs;
+            L.prog = program(m.fs.replace(/void\\s+main\\s*\\(/, 'void drawEffect(') +
+                '\\nuniform mediump float u_previewOpacity; void main() { drawEffect(); gl_FragColor.a *= u_previewOpacity; }');
+        }
         if (L.kind === 'image' || L.kind === 'asset') L.tex = texture();
         layers.set(ref, L);
     } else if (m.op === 'uniform') {
@@ -253,7 +257,7 @@ function drawLayer(L, dt) {
         }
         const sz = uniform(prog, 'u_size');
         if (sz) gl.uniform2f(sz, L.w, L.h);
-        const op = uniform(prog, 'u_opacity');
+        const op = uniform(prog, 'u_previewOpacity');
         if (op) gl.uniform1f(op, L.opacity);
         for (const name in L.uniforms) {
             const loc = uniform(prog, name), v = L.uniforms[name];
@@ -390,6 +394,7 @@ const pipe = net.createServer((sock) => {
     const conn = ++clientSeq;
     console.log('[pipe] conn ' + conn + ' from ' + (sock.remoteAddress || 'local'));
     let inbuf = Buffer.alloc(0);
+    const awaitingFrame = new Set();
     const sendJson = (o) => sock.write((() => { const b = Buffer.from(JSON.stringify(o)); const m = Buffer.alloc(5 + b.length); m.writeUInt32LE(b.length + 1, 0); m[4] = JSON_T; b.copy(m, 5); return m; })());
     sock.on('data', (d) => {
         inbuf = inbuf.length ? Buffer.concat([inbuf, d]) : d;
@@ -405,8 +410,15 @@ const pipe = net.createServer((sock) => {
                     replay.delete(conn);                               // this conn's replay restarts
                     sendJson({ ev: 'hello', backend: 'pc-preview', targets: 'panel hud' });
                 } else if (ev.op === 'status') sendJson({ ev: 'status', text: 'target panel: slot 0x203 scene 0x10004f8 1920x720\ntarget hud: slot 0x204 scene 0x10004f9 1920x720' });
+                else if (ev.op === 'layer' && ev.kind === 'effect') sendJson({ ev: 'layer', ref: ev.ref, state: 'shown' });
+                else if (ev.op === 'layer' && ev.kind === 'image') awaitingFrame.add(ev.ref);
+                else if (ev.op === 'drop') awaitingFrame.delete(ev.ref);
                 broadcast({ t: 'op', conn, op: ev }, false, conn);
             } else if (type === FRAME_T) {
+                if (body.length >= 4) {
+                    const ref = body.readUInt32LE(0);
+                    if (awaitingFrame.delete(ref)) sendJson({ ev: 'layer', ref, state: 'shown' });
+                }
                 const head = Buffer.alloc(4);
                 head.writeUInt32LE(conn, 0);
                 broadcast(Buffer.concat([head, body]), true, conn);
