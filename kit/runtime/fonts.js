@@ -15,11 +15,18 @@ function family(name) {
     let fam = null;
     try {
         const j = JSON.parse(fs.readFileSync(path.join(DIR, name + '.json'), 'utf8'));
-        fam = j.sizes.map((s) => ({
-            size: s.size, ascent: s.ascent, descent: s.descent, atlasW: s.atlasW, atlasH: s.atlasH,
-            glyphs: s.glyphs, _alpha: s.alpha, alpha: null, family: name, cacheKey: j.cacheKey || '',
-        }));
+        fam = register(name, j);
     } catch (e) { fam = null; }
+    families[name] = fam;
+    return fam;
+}
+
+/** Register a baked atlas shipped inside the app (e.g. vlights' menu_fonts pack). */
+function register(name, spec) {
+    const fam = spec.sizes.map((s) => ({
+        size: s.size, ascent: s.ascent, descent: s.descent, atlasW: s.atlasW, atlasH: s.atlasH,
+        glyphs: s.glyphs, _alpha: s.alpha, alpha: null, family: name, cacheKey: spec.cacheKey || '',
+    }));
     families[name] = fam;
     return fam;
 }
@@ -91,4 +98,4 @@ function measure(f, s) {
     return w;
 }
 
-module.exports = { get, has, measure, piece, PIECE_H };
+module.exports = { register, get, has, measure, piece, PIECE_H };
