@@ -304,9 +304,9 @@ float fuelWindow(vec2 p) {
     d = max(d, gaugeEdge(p, vec2(34.0, 502.0), vec2(38.0, 452.0)));
     d = max(d, gaugeEdge(p, vec2(38.0, 452.0), vec2(47.0, 429.0)));
     d = max(d, gaugeEdge(p, vec2(47.0, 429.0), vec2(51.0, 420.0)));
-    d = max(d, gaugeEdge(p, vec2(51.0, 420.0), vec2(138.0, 421.0)));
-    d = max(d, gaugeEdge(p, vec2(138.0, 421.0), vec2(215.0, 581.0)));
-    d = max(d, gaugeEdge(p, vec2(215.0, 581.0), vec2(211.0, 628.0)));
+    d = max(d, gaugeEdge(p, vec2(51.0, 420.0), vec2(114.0, 421.0)));
+    d = max(d, gaugeEdge(p, vec2(114.0, 421.0), vec2(193.0, 581.0)));
+    d = max(d, gaugeEdge(p, vec2(193.0, 581.0), vec2(211.0, 628.0)));
     d = max(d, gaugeEdge(p, vec2(211.0, 628.0), vec2(140.0, 634.0)));
     d = max(d, gaugeEdge(p, vec2(140.0, 634.0), vec2(74.0, 611.0)));
     d = max(d, gaugeEdge(p, vec2(74.0, 611.0), vec2(43.0, 564.0)));
@@ -315,17 +315,16 @@ float fuelWindow(vec2 p) {
 }
 float tempWindow(vec2 p) {
     float d = -10000.0;
-    d = max(d, gaugeEdge(p, vec2(1672.0, 595.0), vec2(1723.0, 447.0)));
-    d = max(d, gaugeEdge(p, vec2(1723.0, 447.0), vec2(1775.0, 416.0)));
-    d = max(d, gaugeEdge(p, vec2(1775.0, 416.0), vec2(1824.0, 416.0)));
+    d = max(d, gaugeEdge(p, vec2(1698.0, 595.0), vec2(1788.0, 416.0)));
+    d = max(d, gaugeEdge(p, vec2(1788.0, 416.0), vec2(1824.0, 416.0)));
     d = max(d, gaugeEdge(p, vec2(1824.0, 416.0), vec2(1880.0, 435.0)));
     d = max(d, gaugeEdge(p, vec2(1880.0, 435.0), vec2(1902.0, 479.0)));
     d = max(d, gaugeEdge(p, vec2(1902.0, 479.0), vec2(1887.0, 565.0)));
     d = max(d, gaugeEdge(p, vec2(1887.0, 565.0), vec2(1845.0, 604.0)));
     d = max(d, gaugeEdge(p, vec2(1845.0, 604.0), vec2(1816.0, 617.0)));
     d = max(d, gaugeEdge(p, vec2(1816.0, 617.0), vec2(1761.0, 625.0)));
-    d = max(d, gaugeEdge(p, vec2(1761.0, 625.0), vec2(1678.0, 622.0)));
-    d = max(d, gaugeEdge(p, vec2(1678.0, 622.0), vec2(1672.0, 595.0)));
+    d = max(d, gaugeEdge(p, vec2(1761.0, 625.0), vec2(1703.0, 622.0)));
+    d = max(d, gaugeEdge(p, vec2(1703.0, 622.0), vec2(1698.0, 595.0)));
     return smoothstep(-1.5, 1.5, d);
 }
 
