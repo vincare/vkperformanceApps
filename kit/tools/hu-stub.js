@@ -423,7 +423,7 @@ function liveSignals(hu) {
 // README section 7; a copy: must match SCALE in kit/runtime/car.js. app.json "config.scaling" overrides, as in car.js
 const SCALE = {
     rpm: { factor: 0.25, offset: 0 }, speed: { factor: 0.015625, offset: 0 }, accel: { factor: 0.002, offset: -65 },
-    temp: { factor: 1, offset: -48 }, torque: { factor: 0.5, offset: -1023.5 },
+    temp: { factor: 1, offset: -48 }, torque: { factor: 0.5, offset: -1023.5 }, boost: { factor: 0.01, offset: 0 },
 };
 // FrontCCU enum names (a copy: must match PUSH / DEFL in apps/doom/controls.js and TILT in kit/runtime/display.js)
 const PUSH = ['KEINE_BETAETIGUNG', 'DREHGEBER_KURZ_GEDRUECKT', 'DREHGEBER_LANG_GEDRUECKT'];
@@ -528,6 +528,8 @@ function runLive(stage, dataDir) {
         hu.feed('de.bmw.infotainment.vehicle.CDS', 'statusEngineTemperature', { temperatureEngineDrive: raw('temp', v.coolant), temperatureEngineOilDrive: raw('temp', v.oil) });
         hu.feed('de.bmw.infrastructure.VehicleInformation', 'statusGearboxDrive', { statusActualGearDrive: gear, statusActualStageDrive: /^D/.test(v.gear) ? 'D' : v.gear });
         hu.feed('de.bmw.infotainment.drivingexcitement.FES', 'statusActualValueTorque2', { actualValueTorqueCrankshaft: raw('torque', v.torque) });
+        if (v.boost !== undefined)
+            hu.feed('de.bmw.infotainment.drivingexcitement.FES', 'statusSwitchDriveDynamicSport2', { displayBoostPressure: raw('boost', v.boost) });
         if (v.fuelL !== undefined || v.rangeKm !== undefined)
             hu.feed('de.bmw.infotainment.KombiIF', 'statusRangeTankStatus', { fluidLevelFuelTank: v.fuelL, range: v.rangeKm });
         if (v.ambient !== undefined)
@@ -542,11 +544,45 @@ function runLive(stage, dataDir) {
             actualValueTemperatureTyreFLH: Math.round(v.tyreT.FL * 9 / 5 + 32 + 40), actualValueTemperatureTyreFRH: Math.round(v.tyreT.FR * 9 / 5 + 32 + 40),
             actualValueTemperatureTyreRLH: Math.round(v.tyreT.RL * 9 / 5 + 32 + 40), actualValueTemperatureTyreRRH: Math.round(v.tyreT.RR * 9 / 5 + 32 + 40),
         });
+        // M Setup rows per system (1 = Comfort/Efficient, 2 = Sport, 3 = Sport+), enum names as the car sends them
+        if (v.setup) {
+            const cd = (l) => l === 3 ? 'SPORT_PLUS' : l === 2 ? 'SPORT' : 'KOMFORT';
+            const mc = (l) => l === 3 ? 'SPORTPLUS' : l === 2 ? 'SPORT' : 'COMFORT';
+            hu.feed('de.bmw.infotainment.misc.MDrive', 'controlDisplayMSystems', {
+                controlDisplayEngineMode: cd(v.setup.engine), controlDisplayEPASMode: cd(v.setup.steering),
+                controlDisplayElectronicDamperControlMode: cd(v.setup.chassis),
+            });
+            hu.feed('de.bmw.infotainment.misc.MDrive', 'statusMConfigurationMDrive', {
+                statusMConfigurationENGMDrive: mc(v.setup.engine), statusMConfigurationEPSMDrive: mc(v.setup.steering),
+                statusMConfigurationVDCMDrive: mc(v.setup.chassis),
+                statusMConfigurationBRPDMDrive: 'KENNLINIE' + Math.min(3, Math.max(1, v.setup.brake || 1)),
+                statusMConfigurationGRBMDrive: v.setup.gearbox || 'D1', statusMConfigurationDSCMDrive: 'DSC_ON',
+            });
+        }
+        // TRIP DATA sim feed: odometer km + the INDIVIDUAL counter (0.1 km / 0.1 km/h raws)
+        if (v.odo !== undefined)
+            hu.feed('de.bmw.infrastructure.MileageSupreme', 'mileageSupreme', { mileageSupreme: Math.round(v.odo), qualifierMileageSupreme: 'VALID' });
+        if (v.tripDist !== undefined || v.tripAvg !== undefined)
+            hu.feed('de.bmw.infotainment.resetlogic.ResetLogic3', 'bcDataAll', {
+                bcData3: [{
+                    resetOption: 'INDIVIDUAL',
+                    counterDistance: Math.round((v.tripDist || 0) * 10),
+                    speedAverage: Math.round((v.tripAvg || 0) * 10),
+                }],
+            });
     }
     if (!direct) setInterval(() => replay(manual), 50);
 
+    let bcN = 0;
     process.on('message', (m) => {
         if (m.t === 'set') settings.set(m.k, m.v);
+        else if (m.t === 'bc') {   // a stalk BC-button press: the car bumps its activation counter
+            bcN = (bcN + 1) % 0x7fffffff;
+            hu.feed('de.bmw.infotainment.KombiIF', 'statusKombiSelection', {
+                statusActivationInstrumentPackBC: bcN, statusActivationInstrumentPackContent: 0,
+                statusActivationPreselectInstrumentPack: 'KEINE_VORAUSWAHL', statusBrightnessOffsetInstrumentPack: 0,
+            });
+        }
         else if (m.t === 'sig') {
             manual = m.mode === 'manual' ? m.v : null;
             if (m.v && typeof m.v.drive === 'string' && m.v.drive !== hu.simDriveMode) {

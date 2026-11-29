@@ -910,8 +910,10 @@ class Display {
         if (!this.sheet) this.headMax = Math.max(this.headMax || 0, end);
         const sx = this.headEnd = Math.min(HMI.status.x - pl.x, Math.ceil(Math.max(end, this.headMax || 0)));
         if (sx > end) c.fillRect(end, 0, sx - end, FULL.headH - 2, HMI.headBg);
-        // the tab the controller is on (the kit holds it: Display._ccu)
-        const ft = this.focusTab != null && (!this.sheet || this.sheetHead) && (c.tabRects || []).find((q) => q.i === this.focusTab);
+        // the tab the controller is on (the kit holds it: Display._ccu); on the selected tab the
+        // underline already marks it, so the box only shows while the knob hovers another one
+        const ft = this.focusTab != null && this.focusTab !== tb.sel && (!this.sheet || this.sheetHead) &&
+            (c.tabRects || []).find((q) => q.i === this.focusTab);
         if (ft) c.strokeRoundRect(ft.x + 4, ft.y + 10, ft.w - 8, ft.h - 20, 10, 2, t.sel || t.accent);
         // the page button (or row) the controller is on, and one just pressed
         const k = pl.scale, onPage = (key) => !this.sheet && key && (this.pageTargets || []).find((q) => 'tgt:' + q.key === key);
@@ -963,7 +965,7 @@ class Display {
                 // the app's name runs down it sideways (a rasterised, turned image: the canvas can't rotate)
                 c.clip(0, 0, hx, FULL.headH).clear(0).noclip();
                 c.fillRect(0, FULL.headH, hx, HMI.colEnd - pl.y - FULL.headH, '#000000');
-                const img = this.tabInfo && this.tabInfo.sel === 0
+                const img = this.tabInfo && this.tabInfo.sel === 0 && !(this.spec && this.spec.sideTitle === false)
                     ? this._vname(String(this.spec && this.spec.title || '').toUpperCase()) : null;
                 if (img) {
                     const colTop = FULL.headH, colBot = HMI.colEnd - pl.y;

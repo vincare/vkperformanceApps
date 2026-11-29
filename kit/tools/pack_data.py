@@ -14,7 +14,7 @@ Format: b'MGUPACK1', u32 LE index length, the index (raw deflate of JSON
 {"files": {name: [offset, length]}, "split": {name: true}}; split parts are "name#XX"), then the
 data, offsets counted from the end of the index.
 """
-import fnmatch, json, os, struct, sys, zlib
+import fnmatch, json, os, struct, sys, time, zlib
 
 MAGIC = b'MGUPACK1'
 SPLIT = 32 * 1024
@@ -65,12 +65,20 @@ def pack(folder, out):
         blob.append(z)
         off += len(z)
     index = deflate(dump({'files': files, 'split': split}))
-    tmp = out + '.tmp'
+    tmp = out + '.%d.tmp' % os.getpid()   # unique per builder: the cluster preview and the emu build the same packs
     with open(tmp, 'wb') as f:
         f.write(MAGIC + struct.pack('<I', len(index)) + index)
         for z in blob:
             f.write(z)
-    os.replace(tmp, out)
+    # Windows: a reader or AV scan can briefly hold the target; retry the swap for a few seconds
+    for _ in range(50):
+        try:
+            os.replace(tmp, out)
+            break
+        except PermissionError:
+            time.sleep(0.1)
+    else:
+        os.replace(tmp, out)
     return raw_total, os.path.getsize(out), len(entries)
 
 

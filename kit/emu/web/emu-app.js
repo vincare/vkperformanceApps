@@ -106,6 +106,8 @@ function onText(m) {
   switch (m.t) {
   case 'hello':
     S.app = m.app;
+    S.cluster = m.cluster || null;        // a cluster-render preview to embed (cluster apps only)
+    S.clusterApps = m.clusterApps || [];
     $('#touchroute').checked = m.touch !== false;
     $('#app').replaceChildren(...m.apps.map((id) => el('option', { value: id, textContent: id, selected: id === m.app })));
     buildPicker(m.apps, m.titles || {});
@@ -115,6 +117,10 @@ function onText(m) {
   case 'spec': S.spec = m.spec; S.values = m.values || {}; S.app = m.spec.id; $('#app').value = m.spec.id; P.busy = null; picker(); buildSettings(); renderHmi(); $('#version').textContent = m.spec.title + ' ' + m.spec.version;
     // the app's custom back button sits where its display chrome draws it (spec.backBtnX, display.js bx)
     { const bb = $('.hmi-back-app'); if (bb) bb.style.left = 'calc(var(--u) * ' + (m.spec.backBtnX != null ? m.spec.backBtnX : 40) + ')'; }
+    // a cluster-render app (e.g. vclusters) gets the cluster preview embedded under the centre display
+    { const cl = $('#cluster'), want = !!(S.cluster && S.clusterApps.indexOf(m.spec.id) >= 0);
+      if (want && !$('#clusterfr').src) $('#clusterfr').src = '/cluster/';   // same-origin proxy in emu.js: cross-origin iframes are COEP-blocked
+      cl.hidden = !want; layout(); }
     break;
   case 'settings': S.values = m.values; syncSettings(); break;
   case 'status': setStatus(m.s, m.text); break;
@@ -258,6 +264,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'Backspace') send({ t: 'hmi', a: 'back' });
   else if (k === 'h' || k === 'H' || k === 'Home') send({ t: 'hmi', a: 'home' });
   else if (k === 'o' || k === 'O') send({ t: 'hmi', a: 'open' });
+  else if (k === 'b' || k === 'B') { if (!e.repeat) bcPress(); }
   else return;
   e.preventDefault();
 });
@@ -283,6 +290,10 @@ function toast(t, info) { const e = $('#toast'); clearTimeout(toastT); e.hidden 
 $('#app').onchange = (e) => { send({ t: 'app', id: e.target.value }); $('#log').replaceChildren(); };
 $('#restart').onclick = () => send({ t: 'restart' });
 $('#shot').onclick = () => screenshot().catch((e) => { console.warn('screenshot:', e); toast('Screenshot failed: ' + (e.message || e)); });
+// the stalk's BC button: the embedded cluster preview's own app instance gets the press (its /ctl/bc feeds
+// KombiIF statusKombiSelection, exactly as the car's stalk does)
+const bcPress = () => { if (S.cluster) fetch('/cluster/ctl/bc', { method: 'POST' }).catch(() => {}); };
+$('#bcbtn').onclick = bcPress;
 
 /* ---------------- screenshot: the screen as shown, a 1920 x 720 PNG ---------------- */
 // The HMI around the app (the stage's other parts: a copy of their HTML drawn as an SVG image, at 1920 x 720, so
@@ -558,8 +569,13 @@ function layout() {
   const lg = $('#legend'), leg = lg.offsetParent ? lg.offsetHeight + px('rowGap') : 0;
   const aw = m.getBoundingClientRect().width - px('paddingLeft') - px('paddingRight');
   const ah = (d === 'bottom' ? document.body.clientHeight - bottomPanelH(document.body.clientHeight) : m.clientHeight) - px('paddingTop') - px('paddingBottom') - leg;
+  // a shown cluster strip sits under the screen at the same width, both full size; #main scrolls when they outgrow it
+  const cl = $('#cluster'), clOn = cl && !cl.hidden;
   const w = Math.max(120, Math.floor(Math.min(aw, ah * W / H)));
   if (stage.style.width !== w + 'px') stage.style.width = w + 'px';
+  if (clOn) { cl.style.width = w + 'px'; cl.style.height = Math.round(w * H / W + 46) + 'px'; }
+  m.style.overflowY = clOn ? 'auto' : '';
+  m.style.justifyContent = clOn ? 'flex-start' : '';   // centred + overflow would cut the screen's top off the scroll
   spreadLog(d);
 }
 // bottom: the log (the last section) takes the rest of its row, so it spreads over the columns the others leave free

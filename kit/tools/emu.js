@@ -58,6 +58,11 @@ const WEB = path.join(ROOT, 'kit', 'emu', 'web');
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf(k); if (i < 0) return d; const v = args[i + 1]; args.splice(i, 2); return v; };
 const PORT = Number(opt('--port', 8077));
+const CLUSTER_URL = opt('--cluster', null);       // a cluster-render preview page, embedded under the screen for cluster apps
+const CU = (() => { try { return CLUSTER_URL ? new URL(CLUSTER_URL) : null; } catch (e) { return null; } })();
+// a setting the app took (panel form or its own page): the cluster instance keeps the same value
+const clusterSet = (k, v) => { if (CU) http.request(CLUSTER_URL + '/ctl/set/' + encodeURIComponent(String(k)) + '/' + encodeURIComponent(JSON.stringify(v)),
+    { method: 'POST' }, (r) => r.resume()).on('error', () => {}).end(); };
 const BG = (() => { const b = opt('--bg', null); return b ? path.resolve(b) : null; })();
 // touch routing offered by the renderer (the Store's mgu-render: on; --no-touch or the page's switch: a renderer without
 // it, where the kit draws the slim bar over the HMI's own buttons and every tap is the HMI's)
@@ -163,6 +168,31 @@ const server = http.createServer((req, res) => {
         let u;
         try { u = decodeURIComponent(req.url.split('?')[0]); } catch (e) { fail(400); return; }
         if (u.indexOf('\0') >= 0) { fail(400); return; }
+        // the cluster preview, same-origin (the page iframes it: cross-origin embedding is COEP-blocked): /cluster/<p> -> CLUSTER_URL/<p>
+        if (u === '/cluster' || u.indexOf('/cluster/') === 0) {
+            if (!CU) { fail(404); return; }
+            const p0 = req.url.slice('/cluster'.length) || '/';
+            const up = http.request({ host: CU.hostname, port: CU.port || 80, path: p0, method: req.method,
+                headers: Object.assign({}, req.headers, { host: CU.host }) }, (r) => {
+                    const ch = [];
+                    r.on('data', (c) => ch.push(c));
+                    r.on('end', () => {
+                        let body = Buffer.concat(ch);
+                        const h = Object.assign({ 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' }, r.headers);
+                        delete h['content-length']; delete h['transfer-encoding'];
+                        // the preview's page uses host-rooted paths: rebased under /cluster here
+                        if (String(h['content-type']).indexOf('text/html') >= 0) {
+                            body = Buffer.from(body.toString('utf8')
+                                .replace("'/ws'", "'/cluster/ws'").replace("'/ctl/'", "'/cluster/ctl/'")
+                                .replace("'/shot", "'/cluster/shot").replace(/(["'])\/ref\.jpg(["'])/g, '$1/cluster/ref.jpg$2'), 'utf8');
+                        }
+                        res.writeHead(r.statusCode, h); res.end(body);
+                    });
+                });
+            up.on('error', () => fail(502));
+            req.pipe(up);
+            return;
+        }
         // an app's tile icon: /icon/<id>.png, for the ids in apps/ only
         const ic = /^\/icon\/([A-Za-z0-9_-]+)\.png$/.exec(u);
         if (ic && listApps().indexOf(ic[1]) < 0) { fail(404); return; }
@@ -180,13 +210,30 @@ const server = http.createServer((req, res) => {
 server.on('clientError', (e, sock) => { try { sock.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch (x) { sock.destroy(); } });
 server.on('upgrade', (req, sock, head) => {
     sock.on('error', () => {});
+    // the cluster preview's own socket: a raw tunnel to CLUSTER_URL/ws (its frame stream, same-origin to the page)
+    if (req.url.split('?')[0] === '/cluster/ws') {
+        if (!CU || !ours(req)) { sock.destroy(); return; }
+        const up = net.connect(Number(CU.port) || 80, CU.hostname, () => {
+            let raw = 'GET /ws HTTP/1.1\r\nhost: ' + CU.host + '\r\n';
+            for (const k in req.headers) if (k.toLowerCase() !== 'host') raw += k + ': ' + req.headers[k] + '\r\n';
+            up.write(raw + '\r\n');
+            if (head && head.length) up.write(head);
+            up.pipe(sock); sock.pipe(up);
+        });
+        const dead = () => { try { sock.destroy(); } catch (e) {} try { up.destroy(); } catch (e) {} };
+        up.on('error', dead); sock.on('error', dead);
+        return;
+    }
     const key = req.headers['sec-websocket-key'];
     if (req.url.split('?')[0] !== '/ws' || !key || String(req.headers.upgrade).toLowerCase() !== 'websocket' || !ours(req)) { sock.destroy(); return; }
     const acc = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + acc + '\r\n\r\n');
     const ws = new Ws(sock, head);
     pages.add(ws);
-    ws.send({ t: 'hello', apps: listApps(), titles: appTitles(), app: appId, bg: !!BG, touch: Touch.on });
+    ws.send({ t: 'hello', apps: listApps(), titles: appTitles(), app: appId, bg: !!BG, touch: Touch.on,
+        cluster: CLUSTER_URL,
+        // which apps draw through cluster-render: they get the embedded cluster preview under the screen
+        clusterApps: listApps().filter((id) => { try { return !!((JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', id, 'app.json'), 'utf8')).requires || {})['cluster-render']); } catch (e) { return false; } }) });
     if (App.spec) ws.send({ t: 'spec', spec: App.spec, values: App.values });
     ws.send({ t: 'screens', stack: App.stack, closed: App.closed });
     ws.send(App.status);
@@ -549,7 +596,10 @@ function onPage(ws, m) {
         toChild({ t: 'hmi', a: m.a, screen: m.screen && String(m.screen) });
         break;
     case 'click': toChild({ t: 'click', id: String(m.id) }); break;
-    case 'set': toChild({ t: 'set', k: String(m.k), v: m.v }); break;
+    case 'set': toChild({ t: 'set', k: String(m.k), v: m.v });
+        // the embedded cluster preview runs its own app instance: mirror the setting there, as one app does in the car
+        clusterSet(m.k, m.v);
+        break;
     case 'sig':
         Sig.mode = m.mode === 'manual' ? 'manual' : 'demo';
         if (m.v && typeof m.v === 'object') {
@@ -714,7 +764,11 @@ function start(id) {
                 toPages({ t: 'spec', spec: m.spec, values: m.values });
                 setStatus('running', '', id);
                 toChild({ t: 'sig', mode: Sig.mode, v: Sig.v });
-            } else if (m.t === 'settings') { App.values = m.values; toPages(m); }
+            } else if (m.t === 'settings') {
+                // in-page taps change settings without a 'set' message: mirror the diff into the embedded cluster too
+                if (CLUSTER_URL && App.values) for (const k in m.values) if (JSON.stringify(App.values[k]) !== JSON.stringify(m.values[k])) clusterSet(k, m.values[k]);
+                App.values = m.values; toPages(m);
+            }
             else if (m.t === 'screens') {
                 // closed: the app's last screen went (BACK, HOME) - the HMI's app picker shows until it is opened again
                 App.stack = m.stack;

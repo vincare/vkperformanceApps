@@ -26,10 +26,19 @@ CHARSET = ''.join(chr(c) for c in range(32, 127)) + '°–—'
 FAMILIES = {
     'rc_bold': ('RobotoCondensed.ttf', [700], 29),
     'rc_reg':  ('RobotoCondensed.ttf', [400], 24),
+    'rc_bold2': ('RobotoCondensed.ttf', [700], 36),
+    'rc_reg2':  ('RobotoCondensed.ttf', [400], 30),
+    'rc_tiny':  ('RobotoCondensed.ttf', [400], 16),
+    'rc_med':   ('RobotoCondensed.ttf', [500], 24),
+    'rc_med2':  ('RobotoCondensed.ttf', [500], 32),
     'euro_gear':  ('EurostileExtendedBlack.woff', None, 100, 'PRNDSM0123456789 '),
     'euro_speed': ('EurostileExtendedBlack.woff', None, 64, '0123456789 '),
     'sq_gear':    ('Square721BT-BoldExtended.ttf', None, 100, 'PRNDSM0123456789 '),
     'sq_speed':   ('Square721BT-BoldExtended.ttf', None, 64, '0123456789 '),
+    'sq_corner': ('MicrogrammaDBoldExtended.ttf', None, 28, '0123456789/°CF '),
+    'sq_corner_s': ('MicrogrammaDBoldExtended.ttf', None, 21, '0123456789/°CF '),
+    'euro_corner': ('EurostileExtended2Bold.otf', None, 25, '0123456789/°CF '),
+    'euro_corner_s': ('EurostileExtended2Bold.otf', None, 17, '0123456789/°CF '),
 }
 
 

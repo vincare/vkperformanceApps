@@ -62,6 +62,7 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>Cluster preview</title
   <button class="dm" data-m="COMFORT">COMFORT</button>
   <button class="dm" data-m="SPORT">SPORT</button>
   <button class="dm" data-m="SPORT_PLUS">SPORT+</button>
+  <button class="dm" data-m="SPORT_INDIVIDUAL">SPORT INDIV.</button>
   <button id="demo" style="margin-left:24px">&#9654; DEMO DRIVE</button>
   <button id="demostop">&#9632; STOP</button>
   <button id="manual" style="margin-left:24px">MANUAL</button>
@@ -450,6 +451,14 @@ const server = http.createServer((req, res) => {
         else if (op === 'demo/off') { driving = false; sendSig({ t: 'sig', mode: 'manual', v: parked() }); }
         else if (op === 'manual/on') { manual = true; driving = true; simReset(); }
         else if (op === 'manual/off') { manual = false; driving = false; simReset(); sendSig({ t: 'sig', mode: 'manual', v: parked() }); }
+        else if (op.startsWith('left/')) { const v = op.slice(5); if (child && child.connected) try { child.send({ t: 'set', k: 'leftSide', v }); } catch (e) { /* ipc gone */ } }
+        else if (op === 'bc') { if (child && child.connected) try { child.send({ t: 'bc' }); } catch (e) { /* ipc gone */ } }
+        else if (op.startsWith('right/')) { const v = op.slice(6); if (child && child.connected) try { child.send({ t: 'set', k: 'rightSide', v }); } catch (e) { /* ipc gone */ } }
+        else if (op.startsWith('set/')) {   // the MGU emulator mirrors its page's settings here (its --cluster embed)
+            const s = op.slice(4).split('/'), k = decodeURIComponent(s[0]);
+            let v; try { v = JSON.parse(decodeURIComponent(s.slice(1).join('/'))); } catch (e) { v = s.slice(1).join('/'); }
+            if (child && child.connected) try { child.send({ t: 'set', k, v }); } catch (e) { /* ipc gone */ }
+        }
         else if (op.startsWith('gas/')) { const v = Number(op.slice(4)); if (isFinite(v)) SIM.pedal = Math.min(1, Math.max(0, v / 100)); }
         else if (op.startsWith('brake/')) { const v = Number(op.slice(6)); if (isFinite(v)) SIM.brake = Math.min(1, Math.max(0, v / 100)); }
         else if (op.startsWith('tyre/')) {
@@ -467,7 +476,8 @@ const server = http.createServer((req, res) => {
         res.end(REF_IMG);
         return;
     }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    // CORP cross-origin: the MGU emulator's page (COEP require-corp) embeds this one as the cluster view
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'cross-origin-resource-policy': 'cross-origin' });
     res.end(PAGE);
 });
 server.on('upgrade', (req, sock) => {
@@ -514,6 +524,9 @@ function startApp() {
             'de.bmw.infotainment.KombiIF',                // fuel litres + range km
             'de.bmw.infotainment.vehicle.TPMS',           // tyre pressures + temps
             'de.bmw.infrastructure.EnvironmentalInformation',
+            'de.bmw.infotainment.misc.MDrive',          // M Setup rows: engine/chassis/steering/brake/gearbox modes
+            'de.bmw.infrastructure.MileageSupreme',     // total odometer, for TRIP DATA
+            'de.bmw.infotainment.resetlogic.ResetLogic3', // the INDIVIDUAL trip counter + avg speed
         ].join(','),
     });
     child = fork(path.join(__dirname, 'hu-stub.js'), [stage, data], { cwd: data, env: { ...env, CLUSTER_PREVIEW_DIRECT_SIGNALS: '1' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
@@ -602,6 +615,15 @@ const DRIVES = {
     ],
 };
 DRIVES.ECO = DRIVES.COMFORT;
+// each drive mode's M Setup rows (engine / chassis / steering / brake, gearbox drivelogic), as an M car's
+// M Systems / M Configuration wraps report them; INDIVIDUAL is a mix on purpose, like a saved setup
+const SETUP_BY_DRIVE = {
+    COMFORT:          { engine: 1, chassis: 1, steering: 1, brake: 1, gearbox: 'D1' },
+    ECO:              { engine: 1, chassis: 1, steering: 1, brake: 1, gearbox: 'D1' },
+    SPORT:            { engine: 2, chassis: 2, steering: 2, brake: 2, gearbox: 'S2' },
+    SPORT_PLUS:       { engine: 3, chassis: 3, steering: 2, brake: 2, gearbox: 'S3' },
+    SPORT_INDIVIDUAL: { engine: 3, chassis: 1, steering: 2, brake: 1, gearbox: 'S2' },
+};
 let curDrive = 'SPORT';        // the mode buttons change this; every frame carries it so FES is (re)sent
 let driving = true;            // the canned drive runs until STOP parks it
 let animT0 = Date.now();
@@ -625,9 +647,13 @@ function driveFrame(now) {
         gLong: Math.max(-1.2, Math.min(1.2, (b.rpm - a.rpm) / 3000)),
         gLat: Math.sin(now * 0.4) * 0.15,
         coolant, oil, torque: Math.min(680, rpm * 0.09),
+        boost: Math.max(0, Math.min(1.6, (rpm - 850) / 5500 * 1.15)),
         fuelL, rangeKm: Math.round(fuelL * 11.5), ambient: 21.5,
         tyreP: Object.assign({ FL: 29, FR: 29, RL: 35, RR: 33 }, tyreOver), tyreT: { FL: 7, FR: 7, RL: 6, RR: 6 },
         drive: curDrive,
+        setup: SETUP_BY_DRIVE[curDrive],
+        // TRIP DATA: the odometer creeps up ~1 km/min, the INDIVIDUAL trip and its average sit plausible
+        odo: 12483 + Math.floor(now / 60), tripDist: 182.6 + now * speed / 3600, tripAvg: 54.8,
     };
 }
 const parked = () => Object.assign(driveFrame(0), { rpm: 850, speed: 0, torque: 55, gLong: 0, gLat: 0, oil: 104, coolant: 92, fuelL: 50 });
@@ -680,6 +706,7 @@ function simFrame(dt, now) {
     return Object.assign(driveFrame(now), {
         rpm: S.parked ? 850 : S.rpm, speed: S.speed, gear: S.parked ? 'P' : 'D' + S.gear,
         gLong: Math.max(-1.2, Math.min(1.2, acc / 25)), torque: 55 + demand * 620,
+        boost: Math.min(1.6, demand * 1.45),
     });
 }
 function sendSig(v) { if (child && child.connected) try { child.send(v); } catch (e) { /* ipc gone */ } }
