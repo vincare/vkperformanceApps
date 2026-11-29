@@ -314,6 +314,8 @@ const PLACE_KEYS = ['hudX', 'hudY', 'hudScale'];
 // (0.17.4: "Leave BMW's bottom strip clear" is gone. Since 0.17.0 every cluster theme ends above BMW's strip anyway;
 // its squeeze to 662 / 720 only lifted the theme off the bottoms of BMW's own gauges, car photo Nov 14 2026.)
 // settings that only change what a text shows (the next tick paints it), no rebuild
+const BC_WIDGETS = ['setup', 'engine', 'trip', 'gmeter'];
+const BC_ECHO_MS = 90;
 const LIVE_KEYS = ['warnOil', 'warnCoolant', 'warnBoost', 'badge', 'badgeBMW', 'gFlipLat', 'gFlipLong', 'gRange', 'gTrail'];
 // g (after cauliflowermossgrape's G-Force, MIT, idea only): a sample over G_BAD is a bad reading, not a corner;
 // the rest are averaged over G_AVG_MS so kerbs and potholes don't throw the dot about
@@ -382,6 +384,14 @@ const HV_SOC = { ecu: 0x07, did: 'DDBC', bytes: 2, at: 0, factor: 0.1, offset: 0
 // gauge falls back to litres / the "tankLitres" setting.
 const FUEL_OBD = { obd: '2F', bytes: 1, at: 0, factor: 100 / 255, offset: 0, min: 0, max: 100, timeoutMs: 1000 };
 const FUEL_EVERY_MS = 10000, FUEL_RETRY_MS = 300000, FUEL_STALE_MS = 60000;
+// Read-only DME rate sources already catalogued by the companion Live Data app. Units/scales
+// are candidates from that catalog and must still be validated against this exact vehicle.
+const FUEL_RATE = [
+    { ecu: 0x12, did: '5656', bytes: 2, at: 0, factor: 0.00119209 * 3.6, offset: 0, min: 0, max: 150 },
+    { ecu: 0x12, obd: '5E', bytes: 2, at: 0, factor: 0.05, offset: 0, min: 0, max: 150 },
+    { ecu: 0x12, did: '4521', bytes: 2, at: 0, factor: 0.1 / 0.745, offset: 0, min: 0, max: 150 },
+];
+const FUEL_RATE_STALE_MS = 3000;
 const HV_EVERY_MS = 5000, HV_RETRY_MS = 60000, HV_STALE_MS = 20000;
 // BMW's speed scale: even steps to 120 mph (180 km/h), then wider ones to 200 mph (320 km/h)
 const SPEED_SCALE = { us: [0, 20, 40, 60, 80, 100, 120, 160, 200], metric: [0, 30, 60, 90, 120, 150, 180, 250, 320] };
@@ -555,12 +565,19 @@ class HudApp {
         this.needsHv = false;            // a shown widget uses it
         this.fuelObd = null; this.fuelObdAt = 0;  // %, the fuel level from the engine unit (FUEL_OBD)
         this.needsFuel = false;          // a shown widget uses the fuel level
+        this.fuelLph = null; this.fuelLphAt = 0; // read-only DME fuel rate, litres/hour
+        this.needsFuelConsumption = false;
+        this.fuelAverageL100 = null; this.fuelAverageAt = 0; // BMW Bordcomputer average, canonical L/100 km
         this.boostPeak = null;           // bar, the highest boost since the last 0-60 run started ({{boostPeak}})
         this.runs = new Runs(ctx.dataDir, this.log);   // the 0-60 timer (runs.js)
         this.runs.onStart = () => { this.boostPeak = null; };
         this.tripKm = 0;                 // this drive (since the app started with the car): km driven and
         this.tripMs = 0;                 // ms moving, for {{avgSpeed}}
         this.tripT = 0;
+        this.viewProfile = 'road';
+        this.bcSelection = {};
+        this.bcTransition = null;
+        this.bcProbeWatches = [];
         this.driveMode = null;           // 'comfort' | 'sport' | 'eco', once the car has said
         this.driveRaw = null;            // a drive mode value the car sent that we don't know (shown in the status)
         this.driveVariant = null;        // 'plus' (Sport+ / Comfort+ / Eco Pro+), 'individual', or null
@@ -617,13 +634,20 @@ class HudApp {
         this.cue = new ShiftCue(ctx.dataDir, this.log);
         this.slotBumps = {};             // { slot id: sensor id }: a hot temperature shown there for now (smart_temps.js)
         this._setupVehicleData();
+        if (ctx.onSimulatedBc) ctx.onSimulatedBc(() => this._nextBcWidget());
         this.layouts.onChange(() => this._rebuild());
         ctx.settings.onChange((key) => {
             // a theme or layout picked anywhere (the page asks first, the kit's All settings list doesn't): no longer stepping aside
             if (['hudLayout', 'inComfort', 'inSport', 'inEco', 'byMode'].indexOf(key) >= 0 && this.screen.yielded) this.screen.release();
             if (PLACE_KEYS.indexOf(key) >= 0) this._guard('place', () => this._place());
             else if (LIVE_KEYS.indexOf(key) >= 0) this.widgets.forEach((x) => { x.last = null; });
-            else if (this.sideMenus && this.sideMenus[key]) this._status();
+            else if (this.sideMenus && this.sideMenus[key]) {
+                if (key === 'rightSide' && this.client.ready && !this.layoutFade) {
+                    this._guard('right panel', () => this._tickSideMenus(Date.now()));
+                }
+                this._status();
+            }
+            else if (/^(viewProfile|viewLeft|viewCenter|viewSpeed)/.test(key)) { this._wazeWant(); this._status(); }
             else if (key === 'fps60' && this.tickTimer) this._startTicks();
             else if (key !== 'demo') this._rebuild(); else this._status();
         });
@@ -668,13 +692,21 @@ class HudApp {
         this.needsBoost = /boost/.test(j);
         this.needsIntake = /intake/.test(j);
         this.needsHv = /hvSoc/.test(j);
-        this.needsFuel = /fuel/i.test(j);
+        this.needsFuel = /fuelPct|fuel_gauge|fuel level/i.test(j);
+        this.needsFuelConsumption = /fuelConsumption|fuelInstant|fuelAverage|fuel_battery/i.test(j);
     }
     /** A sensor's value now, as its slot shows it ('--' without one). */
     sensorValue(sn) { return sn ? this._token(sn.tok) : '--'; }
     sensorUnit(sn) {
         if (!sn) return '';
-        const us = this.setting('units') === 'us';
+        if (sn.id === 'boost') return this._pressureUnit('boost').toUpperCase();
+        if (sn.id === 'torque') return this._torqueLbFt() ? 'LB-FT' : 'NM';
+        if (sn.id === 'power') return this._powerHP() ? 'HP' : 'KW';
+        if (sn.id.indexOf('tyreP') === 0) return this._pressureUnit('tyre').toUpperCase();
+        if (sn.id.indexOf('tyreT') === 0 || ['oil', 'coolant', 'intake', 'ambient'].indexOf(sn.id) >= 0)
+            return this._temperatureF() ? '°F' : '°C';
+        if (sn.id === 'range') return this._distanceUS() ? 'MI' : 'KM';
+        const us = this._speedUS();
         return sn.unit ? sn.unit(us) : this._token('ampm');
     }
 
@@ -765,9 +797,11 @@ class HudApp {
     }
 
     setting(key) {
+        if (key === 'leftSide' && this.viewProfile === 'sport') return this.setting('viewLeftsport');
+        if (key === 'convertedSpeed') return this.viewProfile === 'sport' && this.setting('viewSpeedsport');
         // "mapUp": not saved, the Waze map is showing inside the theme now (the setting on, waze.js says so)
-        if (key === 'mapUp') return !!(this.waze && this.waze.up && this.ctx.settings.get('mapInTheme') === true);
-        if (key === 'oemLeftWindow') return this.ctx.settings.get('leftSide') === 'bmw';
+        if (key === 'mapUp') return !!(this.mapHostLive && this.waze && this.waze.up && this.viewProfile === 'sport' && this.ctx.settings.get('viewCentersport') === 'waze');
+        if (key === 'oemLeftWindow') return this.setting('leftSide') === 'bmw';
         // "ribScale": not saved, the Ribbon's scale numbers to show: thousands on the bar, "c" while the camera dip is on
         if (key === 'ribScale') return String(this._barMax() / 1000) + (this._cameraOn() ? 'c' : '');
         const s = this.ctx.settings.item(key);
@@ -779,28 +813,129 @@ class HudApp {
         return ok ? v : s.default;
     }
 
-    // the stalk's BC button -> the right panel's next menu (M setup -> Engine data -> ...).
-    // statusActivationInstrumentPackBC is a UInt32 the car bumps per press; 0x7FFFFFFF = none/invalid.
-    // Diagnostics on every event until the on-car behaviour is confirmed: raw, previous, new, time.
-    _bcFeed(raw, source) {
-        const now = Date.now(), prev = this.bcLast;
-        if (!Number.isInteger(raw) || raw < 0 || raw >= 0xffffffff || raw === 0x7fffffff) {
-            if (source === 'event') this.log.info('BC: invalid event value ' + raw);
+    _speedUS() {
+        const unit = this.setting('speedUnits');
+        return unit === 'mph' || (unit !== 'kmh' && this.setting('units') === 'us');
+    }
+    _distanceUS() {
+        const unit = this.setting('distanceUnits');
+        return unit === 'mi' || (unit !== 'km' && this.setting('units') === 'us');
+    }
+    _temperatureF() {
+        const unit = this.setting('tempUnits');
+        return unit === 'f' || (unit !== 'c' && this._speedUS());
+    }
+    _pressureUnit(kind) {
+        const key = kind === 'tyre' ? 'tyrePressureUnits' : 'boostUnits';
+        const selected = this.setting(key);
+        if (selected === 'bar' || selected === 'psi' || selected === 'kpa') return selected;
+        if (selected === 'speed') return this._speedUS() ? 'psi' : 'bar';
+        const legacy = this.setting('pressureUnits');
+        if (legacy === 'bar' || legacy === 'psi') return legacy;
+        return this._speedUS() ? 'psi' : 'bar';
+    }
+    _powerHP() {
+        const unit = this.setting('powerUnits');
+        return unit === 'hp' || (unit !== 'kw' && this._speedUS());
+    }
+    _torqueLbFt() {
+        const unit = this.setting('torqueUnits');
+        return unit === 'lbft' || (unit !== 'nm' && this._speedUS());
+    }
+    // Shared physical-value conversions used by live tokens and the contextual Units preview.
+    unitValue(kind, value) {
+        if (!isNum(value)) return value;
+        if (kind === 'speed') return value * (this._speedUS() ? 0.621371 : 1);
+        if (kind === 'distance') return value * (this._distanceUS() ? 0.621371 : 1);
+        if (kind === 'temperature') return this._temperatureF() ? value * 9 / 5 + 32 : value;
+        if (kind === 'boost' || kind === 'tyrePressure') {
+            const unit = this._pressureUnit(kind === 'tyrePressure' ? 'tyre' : 'boost');
+            return value * (unit === 'psi' ? 14.5038 : unit === 'kpa' ? 100 : 1);
+        }
+        if (kind === 'power') return value * (this._powerHP() ? 1.341 : 1);
+        if (kind === 'torque') return value * (this._torqueLbFt() ? 0.737562 : 1);
+        if (kind === 'fuelVolume') return value / this._fuelVolumeUnit().litres;
+        if (kind === 'fuelConsumption') {
+            const unit = this.setting('fuelConsumptionUnits') || (this._speedUS() ? 'mpgUS' : 'l100');
+            return unit === 'mpgUS' ? (value > 0 ? 235.214583 / value : 999)
+                : unit === 'mpgUK' ? (value > 0 ? 282.481 / value : 999)
+                    : unit === 'kmL' ? (value > 0 ? 100 / value : 99.9) : value;
+        }
+        return value;
+    }
+    unitLabel(kind) {
+        if (kind === 'speed') return this._speedUS() ? 'mph' : 'km/h';
+        if (kind === 'distance') return this._distanceUS() ? 'mi' : 'km';
+        if (kind === 'temperature') return this._temperatureF() ? '°F' : '°C';
+        if (kind === 'boost' || kind === 'tyrePressure') return this._pressureUnit(kind === 'tyrePressure' ? 'tyre' : 'boost');
+        if (kind === 'power') return this._powerHP() ? 'hp' : 'kW';
+        if (kind === 'torque') return this._torqueLbFt() ? 'lb-ft' : 'Nm';
+        if (kind === 'fuelVolume') return this._fuelVolumeUnit().label;
+        if (kind === 'fuelConsumption') {
+            const unit = this.setting('fuelConsumptionUnits') || (this._speedUS() ? 'mpgUS' : 'l100');
+            return unit === 'mpgUS' ? 'mpg (US)' : unit === 'mpgUK' ? 'mpg (UK)' : unit === 'kmL' ? 'km/L' : 'L/100 km';
+        }
+        return '';
+    }
+
+    unitScaleTicks(kind) {
+        if (kind === 'temperature') return this._temperatureF() ? [160, 210, 270] : [70, 100, 130];
+        if (kind === 'boost') return ({
+            bar: [0, 1, 2], psi: [0, 15, 30], kpa: [0, 100, 200],
+        })[this._pressureUnit('boost')];
+        return (kind === 'torque' ? [0, 320, 640] : [0, 200, 400])
+            .map(value => Math.round(this.unitValue(kind, value)));
+    }
+
+    unitScaleFraction(kind, raw) {
+        const value = this.unitValue(kind, raw);
+        const [start, middle, end] = this.unitScaleTicks(kind);
+        const fraction = value < middle ? (value - start) / (middle - start) / 2
+            : 0.5 + (value - middle) / (end - middle) / 2;
+        return Math.max(0, Math.min(1, fraction));
+    }
+
+    // Candidate signals are read-only evidence until their behaviour is confirmed on a car.
+    _bcCandidate(name, value, source, state) {
+        let raw;
+        try { raw = JSON.stringify(value); } catch (_) { raw = String(value); }
+        if (raw === undefined) raw = String(value);
+        if (raw === state.last) return;
+        const prior = state.last;
+        state.last = raw;
+        this.log.info('BC: candidate ' + name + ' ' + source + ' ' +
+            (prior === undefined ? '(initial)' : prior) + ' -> ' + raw.slice(0, 220));
+    }
+
+    // Getter replies establish a baseline only. Delayed replies can otherwise replay
+    // a selection that the notifier has already delivered.
+    _bcFeed(selection, source, now = Date.now()) {
+        const previous = this.bcSelection;
+        const changed = [];
+        for (const [field, max] of [['bc', 0x7ffffffe], ['content', 0xfffe]]) {
+            const value = selection[field];
+            if (!Number.isInteger(value) || value < 0 || value > max) continue;
+            if (source !== 'event' && previous[field] !== undefined) continue;
+            if (previous[field] !== undefined && previous[field] !== value) changed.push(field);
+            previous[field] = value;
+        }
+        if (source !== 'event' || !changed.length || this.viewProfile !== 'sport') return;
+        const last = this.bcTransition;
+        // A selection can arrive in two notifications, one per field. Merge the
+        // companion update once; another change in an already seen field advances.
+        if (last && now - last.at < BC_ECHO_MS && changed.every((field) => !last.fields.includes(field))) {
+            last.fields.push(...changed);
             return;
         }
-        if (raw === prev) return;                                        // same value again: not a press
-        this.bcLast = raw;
-        this.log.info('BC: ' + source + ' ' + prev + ' -> ' + raw);
-        if (prev === undefined) { this.log.info('BC: initial valid value recorded'); return; }
-        if (now - (this.bcAt || 0) < 300) { this.log.info('BC: ignored inside debounce window'); return; }
-        this.bcAt = now;
-        const item = this.ctx.settings.item('rightSide');
-        if (!item || !item.options || !item.options.length) return;
-        const opts = ['setup', 'engine', 'trip', 'gmeter'].filter((id) => item.options.some((o) => o[0] === id));
-        if (!opts.length) return;
-        const cur = this.setting('rightSide');
-        const next = opts[(opts.indexOf(cur) + 1) % opts.length] || opts[0];
-        this.log.info('BC: right panel ' + cur + ' -> ' + next);
+        this.bcTransition = { at: now, fields: changed };
+        this._nextBcWidget();
+    }
+
+    _nextBcWidget() {
+        if (this.viewProfile !== 'sport') return;
+        const current = this.setting('rightSide');
+        const next = BC_WIDGETS[(BC_WIDGETS.indexOf(current) + 1) % BC_WIDGETS.length];
+        this.log.info('BC: SPORT right panel ' + current + ' -> ' + next);
         this.ctx.settings.set('rightSide', next);
     }
 
@@ -820,6 +955,67 @@ class HudApp {
         const d = ind && ind.counterDistance, s = ind && ind.speedAverage;
         this.trip.dist = isNum(d) && d >= 0 && d < 0xffffffff ? d / 10 : null;
         this.trip.speed = isNum(s) && s >= 0 && s < 4095 ? s / 10 : null;
+    }
+
+    _fuelAverageFeed(v) {
+        const raw = v && v.consumptionAverage1BC1;
+        const unit = v && v.statusUnitOfMeasurementConsumptionBC;
+        if (!isNum(raw) || raw < 0 || raw >= 4095 || raw === 65535) { this.fuelAverageL100 = null; return; }
+        const value = raw * 0.1;
+        const unitId = typeof unit === 'number' ? unit : ({ VERBRAUCH_IN_L_S_100KM: 1, VERBRAUCH_IN_MPG_UK: 2,
+            VERBRAUCH_IN_MPG_US: 3, VERBRAUCH_IN_KM_S_L: 4 }[unit]);
+        const canonical = unitId === 1 ? value : unitId === 2 ? (value > 0 ? 282.481 / value : null)
+            : unitId === 3 ? (value > 0 ? 235.215 / value : null)
+                : unitId === 4 ? (value > 0 ? 100 / value : null) : null;
+        this.fuelAverageL100 = isNum(canonical) && canonical >= 0 && canonical <= 100 ? canonical : null;
+        this.fuelAverageAt = Date.now();
+    }
+
+    _fuelAverageRaw() {
+        return isNum(this.fuelAverageL100) && Date.now() - this.fuelAverageAt <= 5000
+            ? this.fuelAverageL100 : null;
+    }
+
+    _fuelInstantL100() {
+        if (!isNum(this.fuelLph) || Date.now() - this.fuelLphAt > FUEL_RATE_STALE_MS) return null;
+        const { demo, speed } = this.car.data();
+        if (demo || !isNum(speed) || speed < 5) return null;
+        return Math.max(0, this.fuelLph / speed * 100);
+    }
+
+    _fuelVolumeUnit() {
+        const unit = this.setting('fuelVolumeUnits') || (this.setting('units') === 'us' ? 'gallons' : 'litres');
+        if (unit === 'gallons') return { litres: 3.785411784, label: 'US gal' };
+        if (unit === 'gallonsUK') return { litres: 4.54609, label: 'UK gal' };
+        return { litres: 1, label: 'L' };
+    }
+
+    formatFuelVolume(litres) {
+        return (isNum(litres) ? this.unitValue('fuelVolume', litres).toFixed(1) : '--') + ' ' + this.unitLabel('fuelVolume');
+    }
+
+    fuelScaleTicks() {
+        const unit = this.unitLabel('fuelConsumption');
+        return unit === 'L/100 km' ? [0, 15, 30] : unit === 'km/L' ? [0, 5, 10] : [0, 20, 40];
+    }
+
+    fuelScaleFraction(l100) {
+        if (!isNum(l100)) return null;
+        const max = this.fuelScaleTicks()[2];
+        const value = this.unitValue('fuelConsumption', l100);
+        return Math.max(0, Math.min(1, value / max));
+    }
+
+    formatFuelConsumption(l100) {
+        if (l100 === 0 && this.unitLabel('fuelConsumption') !== 'L/100 km') return '--';
+        const value = this.unitValue('fuelConsumption', l100);
+        return isNum(value) ? value.toFixed(1) : '--';
+    }
+
+    formatInstantFuel(l100) {
+        const unit = this.unitLabel('fuelConsumption');
+        const label = unit === 'L/100 km' ? 'l/100km' : unit === 'km/L' ? 'km/l' : unit;
+        return this.formatFuelConsumption(l100) + ' ' + label;
     }
 
     probeVehicleModel(onChange) {
@@ -891,16 +1087,19 @@ class HudApp {
             onAvailability: (available) => { if (!available) liveG.lat = liveG.long = null; },
         });
         const kombi = 'de.bmw.infotainment.KombiIF';
-        this.log.info('BC: watching KombiIF.statusKombiSelection');
-        let bcAvailable, bcGetter;
+        this.log.info('BC: observing read-only candidate signals; no on-car confirmation yet');
+        let bcAvailable;
+        const selectionLog = {}, configLog = {};
         this.kombiWatch = this.ctx.signals.watch(kombi, '1', {
             statusKombiSelection: (v, source) => {
                 const raw = v && v.statusActivationInstrumentPackBC;
                 const content = v && v.statusActivationInstrumentPackContent;
-                const summary = 'activation=' + raw + ', content=' + content;
-                if (source === 'event' || summary !== bcGetter) this.log.info('BC: ' + source + ' ' + summary);
-                if (source === 'getter') bcGetter = summary;
-                this._bcFeed(raw, source);
+                this._bcCandidate('KombiIF.statusKombiSelection', v, source, selectionLog);
+                this._bcFeed({ bc: raw, content }, source);
+            },
+            statusBordcomputerAverage: (v) => this._fuelAverageFeed(v),
+            statusConfigurationKombi5: (v, source) => {
+                this._bcCandidate('KombiIF.statusConfigurationKombi5', v, source, configLog);
             },
             statusRangeTankStatus: (v) => {
                 const f = v && v.fluidLevelFuelTank, r = v && v.range;
@@ -908,13 +1107,35 @@ class HudApp {
                 this.rangeKm = isNum(r) && r >= 0 && r < 4095 ? r : null;
             },
         }, this.log, {
-            pollMs: 3500,
+            pollMs: 700,
             onAvailability: (available) => {
-                if (available !== bcAvailable) this.log.info('BC: KombiIF ' + (available ? 'available' : 'unavailable'));
-                bcAvailable = available;
-                if (!available) { this.bcLast = undefined; bcGetter = undefined; }
+                if (available !== bcAvailable) {
+                    this.log.info('BC: KombiIF ' + (available ? 'available' : 'unavailable'));
+                    this.bcSelection = {};
+                    this.bcTransition = null;
+                    bcAvailable = available;
+                }
+                if (!available) { this.fuelAverageL100 = null; this.fuelAverageAt = 0; this.fuelL = null; }
             },
         });
+        const watchCandidate = (name, iface, instance, field, options) => {
+            const state = {};
+            const promise = this.ctx.signals.watch(iface, instance, {
+                [field]: (v, source) => this._bcCandidate(name, v, source, state),
+            }, this.log, Object.assign({}, options, {
+                onAvailability: (available) => {
+                    state.last = undefined;
+                    this.log.info('BC: candidate ' + name + ' ' + (available ? 'available' : 'unavailable'));
+                },
+            }));
+            this.bcProbeWatches.push(promise);
+        };
+        watchCandidate('HMIContext.currentICWidget',
+            'de.bmw.infotainment.hmi.hmicontext.HMIContext', 'HMI_CID', 'currentICWidget');
+        watchCandidate('HMIContext2.currentICWidget',
+            'de.bmw.infotainment.hmi.hmicontext2.HMIContext2', '1', 'currentICWidget');
+        watchCandidate('Light.IndicatorSteeringColumnComplete.operationColumnStalks',
+            'de.bmw.body.Light', '1', 'IndicatorSteeringColumnComplete');
         const extra = {
             'de.bmw.dass.BeltContactSeatOccupancy': {
                 StatusBeltContactSeatOccupying: (v) => { this.rearBelts = v; },
@@ -1008,6 +1229,10 @@ class HudApp {
                     this._diag('HMI', v);
                     const raw = v && v.actualValueModeDrivingExperience;
                     const m = driveModeOf(raw), variant = m ? driveVariantOf(raw) : null;
+                    if (typeof raw === 'string' && /^(ROAD|TRACK)$/i.test(raw.trim())) {
+                        this._driveMode('comfort', null, raw);
+                        return;
+                    }
                     if (!m) {
                         // a value we don't know (M cars: Efficient / Sport / Sport+, issue #8): logged and shown on the
                         // Settings tab's status line, so a driver can tell us what the car sends
@@ -1029,7 +1254,7 @@ class HudApp {
             playerMetadata: (v) => this._mediaFeed('meta', v),
             trackProgress: (v) => this._mediaFeed('progress', v),
         };
-        this.car = new Car(this.ctx, ['rpm', 'speed', 'temps', 'accel', 'gear', 'torque'], extra);
+        this.car = new Car(this.ctx, ['rpm', 'speed', 'temps', 'accel', 'gear', 'torque'], extra, this.ctx.simulator === true);
         // "Play demo": this.car becomes the show's stand-in (the car's own data unless the show plays)
         this.demo = new DemoShow(this.car, this._demoHooks(), this.log);
         this.car = this.demo.car;
@@ -1063,7 +1288,22 @@ class HudApp {
     _wireClientEvents(c, ci) {
         const tag = ci ? ' [connection ' + (ci + 1) + ']' : '';
         c.on('ready', () => { this.log.info('cluster-render ready' + tag + ' (backend=' + c.backend + ')'); if (ci === 0) this._rebuild(); else this._status(); });
-        c.on('disconnected', () => { this.log.warn('cluster-render disconnected' + tag + ', client will retry'); this._status(); });
+        if (ci === 0) c.on('refused', (op) => {
+            if (op !== 'host') return;
+            this.mapHostLive = false;
+            if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
+        });
+        if (ci === 0) c.on('hosting', (target, into, state) => {
+            if (target !== 'map' || into !== 'panel') return;
+            this.mapHostLive = !!this.mapHostRect && state === 'live';
+            if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
+        });
+        c.on('disconnected', () => {
+            if (ci === 0) {
+                this.mapHostRect = null;
+                this.mapHostLive = false;
+            }
+            this.log.warn('cluster-render disconnected' + tag + ', client will retry'); this._status(); });
         c.on('layer', (ref, state, reason) => {
             const key = ci + ':' + ref;
             const old = this.layerStates.get(key);
@@ -1161,9 +1401,23 @@ class HudApp {
         this.screen.start();
     }
 
-    /** Waze's map on the panel only while the setting is on and the theme shown has a map window. */
+    /** Route Waze to the native cluster or the M-TRACK window for the active driving profile. */
     _wazeWant() {
-        if (this.waze) this.waze.want(this.started && this.setting('mapInTheme') === true && this.mapLayout);
+        if (!this.waze) return;
+        const sport = this.viewProfile === 'sport';
+        const selected = this.setting(sport ? 'viewCentersport' : 'viewCenterroad');
+        const available = this.started && !this.vstate.hold() && !this.claimBy && !(this.screen && this.screen.yielded);
+        const hosting = sport && available && selected === 'waze' && this.mapLayout &&
+            this.client.ready && this.client.hostLayers && this.activeName === 'm340';
+        const rect = hosting ? this.mapWindow : null;
+        if (rect !== this.mapHostRect) {
+            this.mapHostRect = rect;
+            this.mapHostLive = false;
+            if (this.client.ready && (rect || this.client.hostLayers)) this.client.hostMap(rect);
+        }
+        this.waze.want(!available || (sport && selected === 'waze' && !hosting) ? null
+            : selected === 'waze' ? (sport ? 'panel' : 'map') : 'off');
+        if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
     }
 
     /** Boost, intake, fuel % and hybrid battery from the car's units (config.dme), over the read-only link. */
@@ -1171,7 +1425,8 @@ class HudApp {
         const dme = this.config.dme;
         const hasBoost = !!(dme && Array.isArray(dme.boost) && dme.boost.length);
         const hasIntake = !!(dme && Array.isArray(dme.intake) && dme.intake.length);
-        let rd = null, busy = false, baro = 101.3, baroAt = 0, intakeAsk = 0, hvAsk = 0, hvMiss = 0, fuelAsk = 0, fuelMiss = 0;
+        let rd = null, busy = false, baro = 101.3, baroAt = 0, intakeAsk = 0, hvAsk = 0, hvMiss = 0,
+            fuelAsk = 0, fuelMiss = 0, fuelRateAsk = 0;
         try {
             // the kit's read-only link: anything but a read (22 / OBD 01) is refused before it leaves the head unit.
             // silentAfter Infinity: never skip a unit that stopped answering; the retry timers below pace that.
@@ -1187,9 +1442,18 @@ class HudApp {
             const wantIntake = hasIntake && this.needsIntake && now - intakeAsk >= 2000;   // a temperature: every 2 s is plenty
             const wantHv = this.needsHv && now - hvAsk >= (hvMiss >= 3 ? HV_RETRY_MS : HV_EVERY_MS);
             const wantFuel = this.needsFuel && now - fuelAsk >= (fuelMiss >= 3 ? FUEL_RETRY_MS : FUEL_EVERY_MS);
-            if (busy || this.car.data().demo || (!wantBoost && !wantIntake && !wantHv && !wantFuel)) return;
+            const wantFuelRate = this.needsFuelConsumption && now - fuelRateAsk >= 1000;
+            if (busy || this.car.data().demo || (!wantBoost && !wantIntake && !wantHv && !wantFuel && !wantFuelRate)) return;
             busy = true;
             (async () => {
+                if (wantFuelRate) {
+                    fuelRateAsk = now;
+                    const lph = await rd.value('fuelRate', FUEL_RATE);
+                    if (isNum(lph) && lph >= 0 && lph <= 150) {
+                        this.fuelLph = lph;
+                        this.fuelLphAt = Date.now();
+                    }
+                }
                 if (wantFuel) {
                     fuelAsk = now;
                     const v = await rd.read(FUEL_OBD);
@@ -1223,7 +1487,7 @@ class HudApp {
                 }
                 const m = await rd.value('boost', dme.boost);
                 if (isNum(m)) { this.boostDme = (m - baro) / 100; this.boostDmeAt = Date.now(); }
-            })().catch((e) => this.log.info('engine unit boost: ' + (e && e.message || e))).then(() => { busy = false; });
+            })().catch((e) => this.log.info('engine unit data: ' + (e && e.message || e))).then(() => { busy = false; });
         }), 400);
     }
 
@@ -1241,6 +1505,10 @@ class HudApp {
                 .catch((e) => this.log.warn('BC watch shutdown: ' + e));
             this.kombiWatch = null;
         }
+        this.bcProbeWatches.splice(0).forEach((pending) => {
+            Promise.resolve(pending).then((watch) => watch && watch.shutdown && watch.shutdown())
+                .catch((e) => this.log.warn('BC candidate watch shutdown: ' + e));
+        });
         this.vstate.stop();
         this.stallTimers.forEach((t) => clearTimeout(t)); this.stallTimers.clear();
         if (this.waze) this._guard('waze stop', () => this.waze.stop());
@@ -1337,11 +1605,7 @@ class HudApp {
     }
     /** The layout the driver picked for now, before anything that makes us step aside. */
     _chosenName() {
-        if (this.setting('byMode') === true && this.driveMode && MODE_KEY[this.driveMode]) {
-            const v = this.setting(MODE_KEY[this.driveMode]);
-            if (v) return v;
-        }
-        return this.setting('hudLayout');
+        return this.viewProfile === 'sport' ? 'm340' : 'off';
     }
 
     /**
@@ -1482,7 +1746,7 @@ class HudApp {
 
     _status() {
         // the Waze map's state rides along while that setting is on (and redraws the page's Map tab when it changes)
-        const s = this.statusText() + (this.waze && this.setting('mapInTheme') === true ? '; Waze: ' + this.waze.info().text : '');
+        const s = this.statusText() + (this.waze && this.waze.target && this.waze.target !== 'off' ? '; Waze: ' + this.waze.info().text : '');
         const d = this.modeDiagLines().join('\n');
         if (s === this.lastStatus && d === this.lastDiag) return;
         this.lastStatus = s; this.lastDiag = d;
@@ -1501,6 +1765,9 @@ class HudApp {
         if (m === this.driveMode && variant === this.driveVariant) return;
         this.log.info('drive mode ' + MODE_NAME[m] + (variant ? ' ' + variant : '') + ' (' + raw + ')');
         this.driveMode = m; this.driveVariant = variant;
+        this.viewProfile = m === 'sport' ? 'sport' : 'road';
+        this.bcSelection = {};
+        this.bcTransition = null;
         const next = this._layoutName();
         if (next !== this.activeName) this._rebuild(this.activeName === 'off' && next === 'm340' && m === 'sport');
         else this._status();
@@ -1613,7 +1880,7 @@ class HudApp {
         return this._demoModes().length || this._chosenName() !== 'off' ? null : 'off';
     }
     /** Start the show (about a minute; at: ms into it, the bench's screenshots); false when it can't run now. */
-    playDemo(at) { return !this.demoBlocked() && this.demo.start(at); }
+    playDemo(at) { return this.ctx.simulator === true && !this.demoBlocked() && this.demo.start(at); }
     stopDemo() { this.demo.stop('Stop pressed'); }
     demoPlaying() { return this.demo.playing(); }
     /** ms of the show left, 0 when it doesn't play. */
@@ -1866,6 +2133,7 @@ class HudApp {
     }
 
     _raw(name) {
+        if (name === 'fuelScale') return this.fuelScaleFraction(this._fuelAverageRaw());
         if (name === 'boost') return this._boost();
         if (name === 'crankPowerKw') {
             const { torque, rpm } = this.car.data();
@@ -1925,7 +2193,7 @@ class HudApp {
         if (kind === 'rpm') { const r = this._raw('rpm'); return isNum(r) ? Math.round(r / 1000) : null; }
         const v = this._raw('speed');
         if (!isNum(v)) return null;
-        const us = this.setting('units') === 'us';
+        const us = this._speedUS();
         return Math.round(scaleFrac(us ? v * 0.621371 : v, SPEED_SCALE[us ? 'us' : 'metric']) * 8);
     }
 
@@ -1944,8 +2212,12 @@ class HudApp {
 
     /** {{token}} -> display text. */
     _token(tok) {
-        const us = this.setting('units') === 'us';
+        const us = this._speedUS(), miles = this._distanceUS(), fahrenheit = this._temperatureF();
+        const boostUnit = this._pressureUnit('boost'), tyreUnit = this._pressureUnit('tyre');
+        const hp = this._powerHP(), lbft = this._torqueLbFt();
         const fix = (v, n) => (isNum(v) ? v.toFixed(n) : '--');
+        const scale = /^scale:(temperature|boost|torque|power):([012])$/.exec(tok);
+        if (scale) return String(this.unitScaleTicks(scale[1])[Number(scale[2])]);
         if (tok.indexOf('slot') === 0 && tok.indexOf(':') > 0) {
             const kind = tok.slice(0, tok.indexOf(':')), sn = this.slotSensor(this.activeName, tok.slice(kind.length + 1), this.layoutSlots);
             if (kind === 'slot') return this.sensorValue(sn);
@@ -1956,19 +2228,19 @@ class HudApp {
             if (kind === 'slotUnit') return this.sensorUnit(sn);
             if (kind === 'slotSuffix') return sn && sn.suffix ? sn.suffix : '';
         }
-        if (tok.indexOf('tyreP:') === 0) { const v = this._tyre('p', tok.slice(6)); return isNum(v) ? (us ? fix(v * 14.5038, 0) : fix(v, 1)) : '--'; }
-        if (tok.indexOf('tyreT:') === 0) { const v = this._tyre('t', tok.slice(6)); return isNum(v) ? String(Math.round(us ? v * 9 / 5 + 32 : v)) : '--'; }
+        if (tok.indexOf('tyreP:') === 0) { const v = this._tyre('p', tok.slice(6)), n = this.unitValue('tyrePressure', v); return isNum(n) ? fix(n, tyreUnit === 'bar' ? 1 : 0) : '--'; }
+        if (tok.indexOf('tyreT:') === 0) { const v = this._tyre('t', tok.slice(6)); return isNum(v) ? String(Math.round(this.unitValue('temperature', v))) : '--'; }
         switch (tok) {
-            case 'u:pressure': return us ? 'psi' : 'bar';
-            case 'intake': { const v = this._raw('intake'); return fix(isNum(v) ? (us ? v * 9 / 5 + 32 : v) : v, 0); }
-            case 'boostPeak': { const v = this.boostPeak; return us ? fix(isNum(v) ? v * 14.5038 : v, 1) : fix(v, 2); }
+            case 'u:pressure': return tyreUnit;
+            case 'intake': { const v = this._raw('intake'); return fix(this.unitValue('temperature', v), 0); }
+            case 'boostPeak': { const v = this.boostPeak; return fix(this.unitValue('boost', v), boostUnit === 'bar' ? 2 : boostUnit === 'psi' ? 1 : 0); }
             case 'run': { const v = this.runs.shown(Date.now()); return isNum(v) ? v.toFixed(this.runs.state === 'run' ? 1 : 2) : '0.00'; }
             case 'runBest': { const v = this.runs.best[us ? 'us' : 'metric']; return v > 0 ? v.toFixed(2) : '-.--'; }
             case 'runState': return this.runs.word();
             case 'runLabel': return us ? '0-60 MPH' : '0-100 KM/H';
             case 'warm': { const o = this._raw('oil'); return isNum(o) ? (o < 80 ? 'WARMING UP' : 'ENGINE WARM') : ''; }
             case 'badge': return badges.text(this.setting('badge'), this.setting('badgeBMW') === true);
-            case 'speed': { const v = this._raw('speed'); return fix(isNum(v) ? (us ? v * 0.621371 : v) : v, 0); }
+            case 'speed': { const v = this._raw('speed'); return fix(this.unitValue('speed', v), 0); }
             case 'u:speed': return us ? 'MPH' : 'KM/H';
             case 'mediaTitle': return this._mediaOn() ? this.media.title : '';
             case 'mediaArtist': return this._mediaOn() ? this.media.artist : '';
@@ -1977,54 +2249,61 @@ class HudApp {
             case 'speed2': { const v = this._raw('speed'); return fix(isNum(v) ? (us ? v : v * 0.621371) : v, 0); }   // the other unit
             case 'u:speed2Lc': return us ? 'km/h' : 'mph';
             case 'u:speed2': return us ? 'KM/H' : 'MPH';
-            case 'oil': case 'coolant': { const v = this._raw(tok); return fix(isNum(v) ? (us ? v * 9 / 5 + 32 : v) : v, 0); }
-            case 'boost': { const v = this._raw('boost'); return us ? fix(isNum(v) ? v * 14.5038 : v, 1) : fix(v, 2); }
-            case 'u:boost': return us ? 'PSI' : 'BAR';
-            case 'u:boostLc': return us ? 'psi' : 'bar';
+            case 'oil': case 'coolant': { const v = this._raw(tok); return fix(this.unitValue('temperature', v), 0); }
+            case 'boost': { const v = this._raw('boost'); return fix(this.unitValue('boost', v), boostUnit === 'bar' ? 2 : boostUnit === 'psi' ? 1 : 0); }
+            case 'fuelInstantLine': return this.formatInstantFuel(this._fuelInstantL100());
+            case 'fuelAverage': return this.formatFuelConsumption(this._fuelAverageRaw());
+            case 'fuelRemaining': return this.formatFuelVolume(this.fuelL);
+            case 'fuelTick0': case 'fuelTick1': case 'fuelTick2': return String(this.fuelScaleTicks()[Number(tok.slice(-1))]);
+            case 'u:boost': return boostUnit.toUpperCase();
+            case 'u:boostLc': return boostUnit;
+            case 'u:boostDisplay': return boostUnit === 'kpa' ? 'kPa' : boostUnit;
+            case 'engineBoostUnit': return isNum(this._raw('boost')) ? (boostUnit === 'kpa' ? 'kPa' : boostUnit) : '--';
+            case 'engineTempUnit': return isNum(this._raw('coolant')) ? (fahrenheit ? '°F' : '°C') : '--';
+            case 'u:torque': return this.unitLabel('torque');
+            case 'u:power': return this.unitLabel('power');
             case 'holiday': return this.theme.greeting || '';
             case 'greeting': {                  // the HUD's holiday greeting (hud_holiday.js), only while the car stands
                 const sp = this.car.data().speed;
                 return this.theme.hudGreeting && isNum(sp) && sp < 3 ? this.theme.hudGreeting : '';
             }
-            case 'u:temp': return us ? '°F' : '°C';
+            case 'u:temp': return fahrenheit ? '°F' : '°C';
             case 'u:speedLc': return us ? 'mph' : 'km/h';
-            case 'u:distLc': return us ? 'mi' : 'km';
-            case 'u:dist': return us ? 'MI' : 'KM';
-            case 'odo': { const v = this.trip.odo; return isNum(v) ? String(Math.round(us ? v * 0.621371 : v)) : '--'; }
-            case 'tripDist': { const v = this.trip.dist; return isNum(v) ? fix(us ? v * 0.621371 : v, 1) : '--'; }
-            case 'tripSpeed': { const v = this.trip.speed; return isNum(v) ? fix(us ? v * 0.621371 : v, 1) : '--'; }
-            case 'avgSpeed': { const v = this._avgSpeed(); return fix(isNum(v) ? (us ? v * 0.621371 : v) : v, 0); }
-            case 'range': { const v = this._raw('range'); return fix(isNum(v) ? (us ? v * 0.621371 : v) : v, 0); }
-            case 'statusRange': return fix(isNum(this.rangeKm) ? this.rangeKm * (us ? 0.621371 : 1) : null, 0);
+            case 'u:distLc': return miles ? 'mi' : 'km';
+            case 'u:dist': return miles ? 'MI' : 'KM';
+            case 'odo': { const v = this.trip.odo; return isNum(v) ? String(Math.round(this.unitValue('distance', v))) : '--'; }
+            case 'tripDist': { const v = this.trip.dist; return isNum(v) ? fix(this.unitValue('distance', v), 1) : '--'; }
+            case 'tripSpeed': { const v = this.trip.speed; return isNum(v) ? fix(this.unitValue('speed', v), 1) : '--'; }
+            case 'avgSpeed': { const v = this._avgSpeed(); return fix(this.unitValue('speed', v), 0); }
+            case 'range': { const v = this._raw('range'); return fix(this.unitValue('distance', v), 0); }
+            case 'statusRange': return fix(this.unitValue('distance', this.rangeKm), 0);
             case 'statusTemp':
             case 'u:statusTemp': {
-                const unit = this.setting('tempUnits');
-                const fahrenheit = unit === 'f' || (unit !== 'c' && us);
                 if (tok === 'u:statusTemp') return fahrenheit ? '°F' : '°C';
                 if (!isNum(this.ambient)) return '--';
-                const value = fahrenheit ? this.ambient * 1.8 + 32 : this.ambient;
+                const value = this.unitValue('temperature', this.ambient);
                 return (value > 0 ? '+' : '') + value.toFixed(1);
             }
             case 'ambient': {
                 const v = this._raw('ambient');
                 if (!isNum(v)) return '--';
-                const n = Math.round(us ? v * 9 / 5 + 32 : v);
+                const n = Math.round(this.unitValue('temperature', v));
                 return (n > 0 ? '+' : '') + n;
             }
-            case 'u:torque': return us ? 'lb-ft' : 'Nm';
+            case 'u:torque': return lbft ? 'lb-ft' : 'Nm';
             case 'power': {          // kW from the crank torque and rpm; hp in US units
                 const d = this.car.data(), rpm = this._raw('rpm');
                 if (!isNum(d.torque) || !isNum(rpm)) return '--';
                 const kw = Math.max(0, d.torque) * rpm / 9549;
-                return String(Math.round(us ? kw * 1.341 : kw));
+                return String(Math.round(this.unitValue('power', kw)));
             }
             case 'hvSoc': { const v = this._raw('hvSoc'); return isNum(v) ? String(Math.round(v)) : '--'; }
             case 'fuelPct': { const v = this._raw('fuel'); return isNum(v) ? String(Math.round(v * 100)) : '--'; }
-            case 'ambientN': { const v = this._raw('ambient'); return isNum(v) ? String(Math.round(us ? v * 9 / 5 + 32 : v)) : '--'; }
-            case 'torque': { const v = this._raw('torque'); return fix(isNum(v) ? (us ? v * 0.737562 : v) : v, 0); }
+            case 'ambientN': { const v = this._raw('ambient'); return isNum(v) ? String(Math.round(this.unitValue('temperature', v))) : '--'; }
+            case 'torque': { const v = this._raw('torque'); return fix(this.unitValue('torque', v), 0); }
             case 'torquePct': case 'powerPct': { const v = this._raw(tok); return isNum(v) ? String(Math.min(100, Math.round(v))) : '--'; }
-            case 'boostHi': return us ? '20' : '1.4';
-            case 'boostMid': return us ? '10' : '0.7';
+            case 'boostHi': { const v = boostUnit === 'psi' ? 20.3 : boostUnit === 'kpa' ? 140 : 1.4; return String(Math.round(v)); }
+            case 'boostMid': { const v = boostUnit === 'psi' ? 10.2 : boostUnit === 'kpa' ? 70 : 0.7; return boostUnit === 'bar' ? v.toFixed(1) : String(Math.round(v)); }
             case 'ampmLc': return this._token('ampm').toLowerCase();
             case 'gLat': case 'gLong': { const v = this._raw(tok); return isNum(v) ? Math.abs(v).toFixed(2) : '--'; }
             case 'gSide': case 'gFwd': {
@@ -2084,14 +2363,12 @@ class HudApp {
             case 'time': case 'ampm': {
                 const now = this._now();
                 const h = now.getHours(), m = now.getMinutes();
-                if (tok === 'ampm') return this.setting('clock') === '12h' ? (h < 12 ? 'AM' : 'PM') : '';
-                if (this.setting('clock') === '24h') return pad2(h) + ':' + pad2(m);
-                return ((h % 12) || 12) + ':' + pad2(m);
+                return tok === 'ampm' ? '' : pad2(h) + ':' + pad2(m);
             }
             default:
                 if (tok.indexOf('spd:') === 0) { const v = SPEED_SCALE[us ? 'us' : 'metric'][Number(tok.slice(4))]; return v === undefined ? '' : String(v); }   // speed scale labels
-                if (tok.indexOf('temp:') === 0) { const c = Number(tok.slice(5)); return isNum(c) ? String(us ? Math.round((c * 9 / 5 + 32) / 10) * 10 : Math.round(c)) : '--'; }   // gauge labels: °F to the 10
-                if (tok.indexOf('setup:') === 0) { const s = this._setup(), e = s && s[tok.slice(6)]; const t = e && e.t !== undefined ? e.t : e; return s ? (t || '') : '--'; }
+                if (tok.indexOf('temp:') === 0) { const c = Number(tok.slice(5)); return isNum(c) ? String(fahrenheit ? Math.round((c * 9 / 5 + 32) / 10) * 10 : Math.round(c)) : '--'; }   // gauge labels: °F to the 10
+                if (tok.indexOf('setup:') === 0) { const s = this._setup(), e = s && s[tok.slice(6)]; const t = e && e.t !== undefined ? e.t : e; return t || '--'; }
                 if (tok.indexOf('signal:') === 0) { const v = this._raw(tok.slice(7)); return isNum(v) ? (Math.round(v * 10) / 10).toString() : '--'; }
                 return '{{' + tok + '}}';
         }
@@ -2169,6 +2446,8 @@ class HudApp {
         this.activeName = name;
         this.holidayAt = this._holidayNow();     // the light string's holiday (garland.js); the minute timer rebuilds when it changes
         this.mapLayout = false;
+        this.mapLive = false;
+        this.mapWindow = null;
         this.mapShown = this.setting('mapUp');
         if (name === 'off') {
             this._wazeWant();
@@ -2184,7 +2463,9 @@ class HudApp {
             return;
         }
         this.problem = null;
-        this.mapLayout = layout.widgets.some((w) => w.holeWhen === 'mapUp');
+        const mapCover = layout.widgets.find((w) => w.holeWhen === 'mapUp');
+        this.mapWindow = mapCover && mapCover.hole;
+        this.mapLayout = !!mapCover;
         // "mapLive" holds only while nothing else changes with the map (a widget toggled on mapUp needs the rebuild)
         this.mapLive = layout.mapLive === true && !layout.widgets.some((w) => typeof w.toggle === 'string' && w.toggle.indexOf('mapUp') >= 0);
         this._wazeWant();
@@ -2325,18 +2606,34 @@ class HudApp {
     }
 
     _sideBackdrop(x) {
-        if (!this.setting('oemLeftWindow')) return x.normalBackdrop;
-        if (!x.bmwBackdrop) {
+        const oem = this.setting('oemLeftWindow');
+        if (oem && !x.bmwBackdrop) {
             const { w } = x;
             const bmw = this._artworkPixels(w, w.bmwAsset);
             const halfRow = Math.floor(w.w / 2) * 4, stride = w.w * 4;
             x.bmwBackdrop = Buffer.from(x.normalBackdrop);
             for (let y = 0; y < w.h; y++) bmw.copy(x.bmwBackdrop, y * stride, y * stride, y * stride + halfRow);
         }
-        return x.bmwBackdrop;
+        const base = oem ? x.bmwBackdrop : x.normalBackdrop;
+        if (!this.mapWindow || !this.setting('mapUp')) return base;
+        if (x.mapBase !== base) {
+            const [left, top, width, height] = this.mapWindow;
+            const { w } = x;
+            x.mapBase = base;
+            x.mapBackdrop = Buffer.from(base);
+            for (let y = top; y < top + height; y++) {
+                const start = ((y - w.y) * w.w + left - w.x) * 4;
+                x.mapBackdrop.fill(0, start, start + width * 4);
+                // Keep contrast behind the live gear display.
+                if (y >= 275 && y <= 369) {
+                    for (let i = start + 3; i < start + width * 4; i += 4) x.mapBackdrop[i] = 166;
+                }
+            }
+        }
+        return x.mapBackdrop;
     }
 
-    /** Fade each menu independently, swapping its layers at zero opacity. */
+    /** Replace the right panel immediately. The left panel keeps its own fade. */
     _tickSideMenus(now) {
         for (const [key, menu] of Object.entries(this.sideMenus)) {
             const target = this.setting(key);
@@ -2344,12 +2641,13 @@ class HudApp {
             const dt = Math.max(0, now - menu.at);
             menu.at = now;
             if (!changing && menu.alpha === 1) continue;
-            const alpha = changing ? Math.max(0, menu.alpha - dt / 100) : Math.min(1, menu.alpha + dt / 140);
+            const right = key === 'rightSide';
+            const alpha = right ? 1 : changing ? Math.max(0, menu.alpha - dt / 100) : Math.min(1, menu.alpha + dt / 140);
             menu.alpha = alpha;
             const refs = new Map();
             this.widgets.forEach((x) => { if (x.w.menuSide === key) refs.set(x.ci + ':' + x.ref, x); });
-            if (changing && alpha === 0) {
-                if (this._swapSideMenu(key, menu, target, refs)) {
+            if (changing && (right || alpha === 0)) {
+                if (this._swapSideMenu(key, menu, refs, alpha)) {
                     menu.current = target;
                     if (key === 'rightSide') this.log.info('BC: right panel layers switched to ' + target);
                 }
@@ -2367,14 +2665,14 @@ class HudApp {
         }
     }
 
-    _swapSideMenu(key, menu, target, refs) {
+    _swapSideMenu(key, menu, refs, opacity) {
         const next = menu.widgets.filter((w) => this._toggleOn(w.toggle));
         const counts = Array(MAX_CONN).fill(0);
         this._layerRefs().forEach((r) => { if (!refs.has(r.key)) counts[r.ci]++; });
         const area = this.size[0] * this.size[1] / SHEET_AREA_FRAC;
         let plan = this._plan(next, area, 4);
         const spare = counts.reduce((sum, n) => sum + Math.max(0, LAYER_BUDGET - n), 0);
-        if (plan.length > spare) plan = this._plan(next.map((w) => Object.assign({}, w, { conn: 0 })), area, Infinity);
+        if (plan.length > spare) plan = this._plan(next.map((w) => Object.assign({}, w, { conn: 0 })), Infinity, Infinity);
         if (plan.length > spare) return false;
         for (const e of plan) {
             const conn = counts[e.conn] < LAYER_BUDGET ? e.conn : counts.findIndex((n) => n < LAYER_BUDGET);
@@ -2398,9 +2696,10 @@ class HudApp {
             if (cover) cover.c.uniform(cover.ref, 'u_hole3', this._hole(cover.w, 'hole3'));
         }
         plan.forEach((e) => {
-            if (e.kind === 'sheet') this._createSheet(e, 0);
-            else this._create(e.w, null, 0);
+            if (e.kind === 'sheet') this._createSheet(e, opacity);
+            else this._create(e.w, null, opacity);
         });
+        if (!next.every((w) => this.widgets.has(w.id))) return false;
         if (this._offset().x || this._offset().y || this._scale() !== 1) this._place();
         this.shown = Array.from(this.widgets.values(), (x) => x.w);
         this._setNeeds(this.shown);
@@ -2592,7 +2891,7 @@ class HudApp {
             c.uniform(ref, 'u_cum', cum, { type: 'float' });
             c.uniform(ref, 'u_n', [Math.min(32, w.path.length)]);
             c.uniform(ref, 'u_scale', [w.scale[0], w.scale[1], 0, acc]);
-            const us = this.setting('units') === 'us';
+            const us = this._speedUS();
             c.uniform(ref, 'u_ticks', us ? [10, 2, 8, 2] : [11, 3, 8, 2]);   // a mark every 10 mph / 10 km/h; every 500 rpm
             const [redFrom, orange] = this._redMarks(MVIEW_RPM);
             c.uniform(ref, 'u_redFrom', [redFrom]);
@@ -2765,6 +3064,7 @@ class HudApp {
             c.uniform(ref, 'u_ticks', [w.ticks ? 1 : 0]);
             c.uniform(ref, 'u_rail', [w.rail === false ? 0 : 1]);
             c.uniform(ref, 'u_sportMarker', [w.sportMarker ? 1 : 0]);
+            c.uniform(ref, 'u_lightMarker', [w.lightMarker ? 1 : 0]);
         } else if (w.type === 'revbar') {
             c.uniform(ref, 'u_size', [w.w, w.h]);
             c.uniform(ref, 'u_top', [w.top || 8]);
@@ -2962,6 +3262,7 @@ class HudApp {
     /** "showWhen": "media" / "!media" (the music panel or what shows instead), "mapUp" / "!mapUp": empty otherwise. */
     _shownNow(w) {
         const sw = w.showWhen;
+        if (sw === 'convertedSpeed') return this.setting('convertedSpeed') === true && isNum(this._raw('speed'));
         if (sw === 'media') return this._mediaOn();
         if (sw === '!media') return !this._mediaOn();
         if (sw === 'mapUp') return this.setting('mapUp') === true;
@@ -2976,6 +3277,8 @@ class HudApp {
     _mapLive() {
         this.mapShown = this.setting('mapUp');
         this.widgets.forEach((x) => { if (!x.sheet && x.c && x.w.holeWhen === 'mapUp') x.c.uniform(x.ref, 'u_hole', this._hole(x.w)); });
+        const backdrop = this.widgets.get('m340_photo');
+        if (backdrop) this._blitDiff(backdrop, this._sideBackdrop(backdrop));
         this._status();
     }
 
@@ -2985,7 +3288,7 @@ class HudApp {
         this._cueTick(now);
         if (now - (this.bumpAt || 0) >= 1000) { this.bumpAt = now; smartTemps.bumpTick(this); }
         // the 0-60 timer only on the car's own data (the demo drive would set a best time)
-        if (!this.car.data().demo) this.runs.update(this.car.data().speed, now, this.setting('units') === 'us' ? 'us' : 'metric');
+        if (!this.car.data().demo) this.runs.update(this.car.data().speed, now, this._speedUS() ? 'us' : 'metric');
         this._trip(now);
         this._gTick(now);
         const b = this._boost();
@@ -3090,7 +3393,17 @@ class HudApp {
                 font: run.font,
                 color: color(this.theme, run.color),
             }));
-            const key = inline ? JSON.stringify([s, role, ...inline.map(run => run.text)]) : s + '|' + role;
+            let fuelAverageX = null;
+            if (w.id === 'fuel_average') {
+                const avg = this.fuelScaleFraction(this._fuelAverageRaw());
+                const center = avg !== null
+                    ? w.w * (64 + 199 * avg) / 290
+                    : w.w / 2;
+                const textW = textRaster.measure(s, w.font, w.spacing);
+                fuelAverageX = Math.max(0, Math.min(w.w - textW, Math.round(center - textW / 2)));
+            }
+            const key = inline ? JSON.stringify([s, role, ...inline.map(run => run.text)])
+                : s + '|' + role + (fuelAverageX === null ? '' : '|x' + fuelAverageX);
             if (!force && key === x.last) return;
             x.last = key; x.lastPaint = now;
             if (inline) {
@@ -3115,7 +3428,8 @@ class HudApp {
                 font = f;
             }
             const buf = textRaster.drawText(w.w, w.h, s, {
-                font, offsetY, color: color(this.theme, role), align: w.align, spacing: w.spacing,
+                font, offsetY, color: color(this.theme, role), align: fuelAverageX === null ? w.align : 'left',
+                x: fuelAverageX === null ? 0 : fuelAverageX, spacing: w.spacing,
                 color2: w.color2 && role !== 'hot' ? color(this.theme, w.color2) : null,
                 glow: w.glow ? this.theme.glow : 0,
             });
@@ -3256,7 +3570,7 @@ class HudApp {
             if (w.signal2) x.c.uniform(x.ref, 'u_value2', [q2]);
             if (w.peak) x.c.uniform(x.ref, 'u_peak', [pk > q ? pk : -1]);
         } else if (w.type === 'sdash') {
-            const us = this.setting('units') === 'us';
+            const us = this._speedUS();
             const sp = this._raw('speed'), rpm = this._raw('rpm'), fuel = this._raw('fuel'), oil = this._raw('oil');
             const q = (v) => Math.round(Math.min(1, Math.max(0, v)) * 500) / 500;
             const vals = [
@@ -3302,7 +3616,7 @@ class HudApp {
             x.c.uniform(x.ref, 'u_vinyl', x.vinyl.concat([on]));
             x.c.uniform(x.ref, 'u_prog', x.prog.concat([pv]));
         } else if (w.type === 'mview') {
-            const us = this.setting('units') === 'us';
+            const us = this._speedUS();
             const sp = this._raw('speed'), rpm = this._raw('rpm'), fuel = this._raw('fuel'), oil = this._raw('oil');
             const q = (v) => Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000;
             const vals = [q(isNum(sp) ? (us ? sp * 0.621371 : sp) / MVIEW_SPEED[us ? 'us' : 'metric'] : 0),
@@ -3357,14 +3671,29 @@ class HudApp {
             let v = this._raw(w.signal);
             if (isNum(v) && w.conv === 'f') v = v * 1.8 + 32;              // deg C -> deg F
             if (isNum(v) && w.conv === 'psi') v = v * 14.5037738;         // bar -> psi (relative boost, as FES reports it)
-            const lvl = isNum(v) ? Math.min(1, Math.max(0, (v - (w.min || 0)) / ((w.max || 1) - (w.min || 0)))) : 0;
+            const lvl = !isNum(v) ? 0 : w.scaleUnit ? this.unitScaleFraction(w.scaleUnit, v)
+                : Math.min(1, Math.max(0, (v - (w.min || 0)) / ((w.max || 1) - (w.min || 0))));
             // the fill glides between SOME/IP frames like the rev needle does (a ~90 ms exp filter),
             // instead of stepping at the event's own rate
             const dt = x.smT ? Math.min(250, now - x.smT) : 0;
             x.smT = now;
             x.sm = x.sm === undefined || force ? lvl : x.sm + (lvl - x.sm) * (1 - Math.exp(-dt / 90));
             if (Math.abs(x.sm - lvl) < 0.0006) x.sm = lvl;                // settle on the reading itself
-            const key = w.sportMarker && !isNum(v) ? -1 : Math.round(x.sm * 400);
+            if (w.lightMarker) {
+                const average = isNum(v) ? lvl : -1;
+                const target = this.fuelScaleFraction(this._fuelInstantL100());
+                x.instant = target === null || !isNum(x.instant) || force ? target
+                    : x.instant + (target - x.instant) * (1 - Math.exp(-dt / 90));
+                const instant = x.instant === null ? -1 : Math.round(x.instant * 400) / 400;
+                const key = average + '|' + instant;
+                if (!force && key === x.last) return;
+                x.last = key;
+                x.c.uniform(x.ref, 'u_level', [average]);
+                x.c.uniform(x.ref, 'u_fuelInstant', [instant]);
+                return;
+            }
+            const hideIndicator = !isNum(v) && (w.sportMarker || w.toggle === 'rightSide=engine');
+            const key = hideIndicator ? -1 : Math.round(x.sm * 400);
             if (!force && key === x.last) return;
             x.last = key;
             x.c.uniform(x.ref, 'u_level', [key < 0 ? -1 : x.sm]);

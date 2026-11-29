@@ -115,6 +115,7 @@ function onText(m) {
     $('#log').replaceChildren();
     break;
   case 'spec': S.spec = m.spec; S.values = m.values || {}; S.app = m.spec.id; $('#app').value = m.spec.id; P.busy = null; picker(); buildSettings(); renderHmi(); $('#version').textContent = m.spec.title + ' ' + m.spec.version;
+    stage.classList.toggle('hide-hmi-back', m.spec.hideBackBtn === true);
     // the app's custom back button sits where its display chrome draws it (spec.backBtnX, display.js bx)
     { const bb = $('.hmi-back-app'); if (bb) bb.style.left = 'calc(var(--u) * ' + (m.spec.backBtnX != null ? m.spec.backBtnX : 40) + ')'; }
     // a cluster-render app (e.g. vclusters) gets the cluster preview embedded under the centre display
@@ -290,8 +291,7 @@ function toast(t, info) { const e = $('#toast'); clearTimeout(toastT); e.hidden 
 $('#app').onchange = (e) => { send({ t: 'app', id: e.target.value }); $('#log').replaceChildren(); };
 $('#restart').onclick = () => send({ t: 'restart' });
 $('#shot').onclick = () => screenshot().catch((e) => { console.warn('screenshot:', e); toast('Screenshot failed: ' + (e.message || e)); });
-// the stalk's BC button: the embedded cluster preview's own app instance gets the press (its /ctl/bc feeds
-// KombiIF statusKombiSelection, exactly as the car's stalk does)
+// Send one explicit press to the embedded cluster preview's app instance.
 const bcPress = () => { if (S.cluster) fetch('/cluster/ctl/bc', { method: 'POST' }).catch(() => {}); };
 $('#bcbtn').onclick = bcPress;
 

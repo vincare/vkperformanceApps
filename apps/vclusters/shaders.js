@@ -494,6 +494,8 @@ uniform float u_split;    // 1 = the boost rail's centre gap
 uniform float u_ticks;    // 1 = slanted strokes under the rail at t 0 / .5 / 1
 uniform float u_rail;     // 1 = draw the rail; 0 = fill + indicator only
 uniform float u_sportMarker; // red pointer aligned to consumption_scale.svg
+uniform float u_lightMarker; // bright slanted pointer aligned to the fuel-consumption scale
+uniform float u_fuelInstant;
 
 void main() {
     if (u_sportMarker > 0.5) {
@@ -504,6 +506,27 @@ void main() {
         float a = (1.0 - smoothstep(1.6, 2.8, d)) *
             smoothstep(y - 9.0, y - 8.0, p.y) * (1.0 - smoothstep(y + 5.0, y + 6.0, p.y));
         gl_FragColor = vec4(0.80, 0.07, 0.11, u_level < 0.0 ? 0.0 : a);
+        return;
+    }
+    if (u_lightMarker > 0.5) {
+        // Align the pale indicator with the 0 / 15 / 30 labels under the OEM fuel scale.
+        vec2 p = v_uv * vec2(290.0, 33.0);
+        float x = mix(64.0, 263.0, u_level);
+        float y = mix(15.0, 13.0, u_level);
+        float d = abs(p.x - x - (p.y - y) * 0.85);
+        float a = (1.0 - smoothstep(1.6, 2.8, d)) *
+            smoothstep(y - 9.0, y - 8.0, p.y) * (1.0 - smoothstep(y + 5.0, y + 6.0, p.y));
+        float instantX = mix(64.0, 263.0, u_fuelInstant);
+        float instantD = abs(p.x - instantX - (p.y - 14.0) * 0.85);
+        float instant = (1.0 - smoothstep(0.5, 1.6, instantD)) *
+            smoothstep(6.0, 7.0, p.y) * (1.0 - smoothstep(18.0, 19.0, p.y));
+        if (u_fuelInstant < 0.0) instant = 0.0;
+        if (u_level < 0.0) a = 0.0;
+        gl_FragColor = vec4(mix(vec3(0.58, 0.63, 0.70), vec3(0.91, 0.93, 0.97), a), max(a, instant));
+        return;
+    }
+    if (u_level < 0.0) {
+        gl_FragColor = vec4(0.0);
         return;
     }
     vec2 s = v_uv * vec2(270.0, 24.0);

@@ -90,8 +90,9 @@ class GearGuess {
 }
 
 class Car {
-    constructor(ctx, groups, extra) {
+    constructor(ctx, groups, extra, allowDemo = true) {
         this.ctx = ctx; this.log = ctx.log;
+        this.allowDemo = allowDemo;
         const over = (ctx.spec.config && ctx.spec.config.scaling) || {};
         this.S = Object.assign({}, SCALE, over);
         this.live = {}; this.lastCar = 0; this.listeners = [];
@@ -175,6 +176,7 @@ class Car {
     carPresent() { return this.lastCar > 0 || this.subs.some((s) => s.available); }
 
     _wantDemo() {
+        if (!this.allowDemo) return false;
         const m = this.ctx.settings.get('demo');
         return m === 'on' || (m !== 'off' && !this.carPresent() && Date.now() - this.t0 > 5000);
     }

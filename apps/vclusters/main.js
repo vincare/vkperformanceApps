@@ -18,7 +18,12 @@ const Page = require('./page');
  * count as a crash on the car). */
 function startHud(ctx) {
     try {
-        if (ctx.settings.get('leftSide') !== 'none') ctx.settings.set('leftSide', 'none');
+        const settings = ctx.settings;
+        const legacyLeft = settings.get('leftSide');
+        const defaultLeft = settings.item('leftSide').options.some(([id]) => id === legacyLeft) ? legacyLeft : 'none';
+        // Preserve the previous shared selection on first use of each independent profile.
+        if (settings.get('viewLeftsport') == null) settings.set('viewLeftsport', defaultLeft);
+        if (settings.get('viewProfile') === 'track') settings.set('viewProfile', 'road');
         const hud = new HudApp(ctx);
         hud.start();
         process.on('exit', () => { try { hud.stop(); } catch (e) { /* exiting anyway */ } });
@@ -42,7 +47,7 @@ mgu.run({
             instrumentMenu: true,
             look: { name: 'Theme', style: 'hero', tags: { m: 'M3 / M4 G80 / G82' } },
             tabs: ['look', 'left', 'readouts', 'badge', 'map', 'alerts', 'gmeter', 'settings'],
-            settings: ['units', 'tempUnits', 'pressureUnits', 'clock', 'timeZone', 'tankLitres', 'redline', 'shiftBefore', 'coldGuard', 'showBoost', 'nightDim', 'cameraNotch', 'keepStrip', 'autoStart', 'holiday', 'demo'],
+            settings: ['units', 'tempUnits', 'pressureUnits', 'timeZone', 'tankLitres', 'redline', 'shiftBefore', 'coldGuard', 'showBoost', 'nightDim', 'cameraNotch', 'keepStrip', 'autoStart', 'holiday', 'demo'],
             // the drive mode check's candidates this app's app.json listens to (issue #8; shared/hud.js modeDiagLines)
             modeCheck: ['HMI', 'MDrive', 'Engine', 'Sport2'],
         }).start();

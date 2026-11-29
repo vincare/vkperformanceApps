@@ -497,7 +497,8 @@ class Display {
         if (this.own()) {
             const pl = this.place, sx = x * pl.scale + pl.ox, sy = y * pl.scale + pl.oy;
             const bar = sy >= pl.h - this.barH() ? this.buttons().find((b) => sx >= b.x - this.barOff - pl.x && sx < b.x - this.barOff - pl.x + b.w) : null;
-            const backBtn = !bar && (this.customBackBtn || this.hideBackBtn) && sx >= 0 && sx < 140 && sy >= this.headH() && sy < HMI.colEnd - pl.y;
+            const pageBack = this.hideBackBtn && !this.sheet && (this.pageTargets || []).some((target) => target.key === 'instrument-back' && inside(target));
+            const backBtn = !bar && !pageBack && (this.customBackBtn || this.hideBackBtn) && sx >= 0 && sx < 140 && sy >= this.headH() && sy < HMI.colEnd - pl.y;
             if (backBtn) {
                 if (phase === 1) this.ownDown = 'backBtn';
                 else if (phase === 3 && this.ownDown === 'backBtn') { this.ownDown = null; if (this.customBackBtn) this._back(); }
@@ -578,9 +579,12 @@ class Display {
         if (this.own()) {
             // header (tabs), page and the slim bar: the back column and the status corner stay the HMI's (unless customBackBtn claims the back area below the home cell)
             const rects = [{ x: hx, y: 0, w: he - hx, h: this.headH() }, { x: hx, y: this.headH(), w: W - hx, h: pl.h - this.headH() }];
-            // the back column (the claim must cover _touch's whole backBtn hit area, sx<140, not just the HMI's column —
-            // a tap on the unclaimed strip hides the app (CLOSED) instead of stepping back)
-            if ((this.customBackBtn || this.hideBackBtn) && hx > 0) rects.push({ x: 0, y: this.headH(), w: Math.max(hx, Math.min(140, W)), h: HMI.colEnd - pl.y - this.headH() });
+            if ((this.customBackBtn || this.hideBackBtn) && hx > 0) {
+                // A hidden Back column still belongs to the app below the Home cell, all the way to
+                // the bottom. An unclaimed tap there makes the input gate close the app.
+                const top = this.headH(), bottom = this.hideBackBtn ? pl.h : HMI.colEnd - pl.y;
+                if (bottom > top) rects.push({ x: 0, y: top, w: Math.max(hx, Math.min(140, W)), h: bottom - top });
+            }
             this.gpu.claim(rects.map(logical));
             return;
         }
@@ -730,6 +734,8 @@ class Display {
     }
 
     /** The surface to draw a frame on (reused). */
+    sidebarWidth() { return this.place ? Math.max(0, HMI.left - this.place.x) : 0; }
+
     canvas(w, h) {
         const scale = this.active() ? this.place.scale : 1;
         const key = w + 'x' + h + '@' + scale;
@@ -902,13 +908,14 @@ class Display {
         const hx = HMI.left - pl.x;
         const radioReserve = HMI.status.h > 0 ? 70 : 0;
         const headerWidth = Math.max(0, HMI.status.x - pl.x - hx - radioReserve);
-        const end = G.header(c, Object.assign({}, t, { bg: HMI.headBg }), hx, 0, headerWidth, FULL.headH,
+        const customHeader = typeof this.drawHeader === 'function';
+        const end = customHeader ? hx : G.header(c, Object.assign({}, t, { bg: HMI.headBg }), hx, 0, headerWidth, FULL.headH,
             this.screen.title !== undefined && this.screen.title !== null ? this.screen.title : this.spec.title,
             tb.tabs, tb.sel, tb.badges, true, true);
         // the HMI's own title is in the strip under the header: a narrower header (a sheet: no tabs) stays
         // as wide as the app's widest, so none of that title shows beside it
         if (!this.sheet) this.headMax = Math.max(this.headMax || 0, end);
-        const sx = this.headEnd = Math.min(HMI.status.x - pl.x, Math.ceil(Math.max(end, this.headMax || 0)));
+        const sx = this.headEnd = customHeader ? hx : Math.min(HMI.status.x - pl.x, Math.ceil(Math.max(end, this.headMax || 0)));
         if (sx > end) c.fillRect(end, 0, sx - end, FULL.headH - 2, HMI.headBg);
         // the tab the controller is on (the kit holds it: Display._ccu); on the selected tab the
         // underline already marks it, so the box only shows while the knob hovers another one
@@ -962,8 +969,9 @@ class Display {
                 // no back button at all: keep the home cell see-through, black out the column below it;
                 // the app's name runs down it sideways (a rasterised, turned image: the canvas can't rotate)
                 c.clip(0, 0, hx, FULL.headH).clear(0).noclip();
-                c.fillRect(0, FULL.headH, hx, HMI.colEnd - pl.y - FULL.headH, '#000000');
-                const img = this.tabInfo && this.tabInfo.sel === 0 && !(this.spec && this.spec.sideTitle === false)
+                if (this.drawSidebar && !(customHeader && this.sheet)) this.drawSidebar(c, hx, FULL.headH, H);
+                else c.fillRect(0, FULL.headH, hx, HMI.colEnd - pl.y - FULL.headH, '#000000');
+                const img = !this.drawSidebar && this.tabInfo && this.tabInfo.sel === 0 && !(this.spec && this.spec.sideTitle === false)
                     ? this._vname(String(this.spec && this.spec.title || '').toUpperCase()) : null;
                 if (img) {
                     const colTop = FULL.headH, colBot = HMI.colEnd - pl.y;
@@ -974,6 +982,13 @@ class Display {
             } else {
                 c.clip(0, 0, hx, HMI.colEnd - pl.y).clear(0).noclip();
             }
+        }
+        if (this.drawBackIndicator && !this.sheet) this.drawBackIndicator(c, pl);
+        if (customHeader) {
+            c.tabRects = [];
+            this.headEnd = this.drawHeader(c, {
+                left: hx, width: W, height: FULL.headH, titleLimit: hx + headerWidth,
+            }, this.sheet);
         }
         drawCredit(c, W - 18, FULL.headH + 17);
         r.xf(1, 0, 0).append(c).xf();

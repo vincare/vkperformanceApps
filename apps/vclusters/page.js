@@ -26,15 +26,43 @@ const visible = require('./visible');
 const badges = require('./badges');
 const tz = require('./tz');
 const path = require('path');
+const instrumentArt = require('./instrument_preview');
+const menuStyle = require('./menu_style');
+const sidebar = require('./sidebar');
 const { logText, qrLogSheet } = require('./kit/qrlog');
 
 const W = 1600, H = 520;
+const INNER_LEFT = 55;
+const MENU_BOTTOM_INSET = 10;
+const VIEW_TITLES = {
+    configure: 'View in instrument cluster',
+    profile: 'Configuration for',
+    left: 'Widget Selection Left',
+    center: 'Central display area',
+};
 const MAIN_MENU = [
     ['instrument-cluster', 'Instrument cluster'],
     ['units', 'Units'],
     ['modes', 'Modes'],
     ['settings', 'Settings'],
 ];
+const UNIT_GROUPS = [
+    { id: 'driving', title: 'Driving data', keys: ['speedUnits', 'distanceUnits'], preview: null },
+    { id: 'engine', title: 'Engine data', keys: ['tempUnits', 'boostUnits', 'powerUnits', 'torqueUnits'], preview: 'engine' },
+    { id: 'tyres', title: 'Tyre data', keys: ['tyrePressureUnits'], preview: 'tyre' },
+    { id: 'general', title: 'General', keys: ['fuelConsumptionUnits', 'fuelVolumeUnits'], preview: 'general' },
+];
+const UNIT_ITEMS = {
+    speedUnits: { title: 'Speed', options: [['kmh', 'km/h'], ['mph', 'mph']] },
+    distanceUnits: { title: 'Distance', options: [['km', 'km'], ['mi', 'mi']] },
+    tempUnits: { title: 'Temperature', options: [['speed', 'Match speed'], ['c', '°C'], ['f', '°F']] },
+    boostUnits: { title: 'Boost pressure', options: [['speed', 'Match speed'], ['bar', 'bar'], ['psi', 'psi'], ['kpa', 'kPa']] },
+    powerUnits: { title: 'Power', options: [['hp', 'hp'], ['kw', 'kW']] },
+    torqueUnits: { title: 'Torque', options: [['nm', 'Nm'], ['lbft', 'lb-ft']] },
+    tyrePressureUnits: { title: 'Tyre pressure', options: [['speed', 'Match speed'], ['bar', 'bar'], ['psi', 'psi'], ['kpa', 'kPa']] },
+    fuelConsumptionUnits: { title: 'Fuel consumption', options: [['l100', 'L/100 km'], ['mpgUS', 'mpg (US)'], ['mpgUK', 'mpg (UK)'], ['kmL', 'km/L']] },
+    fuelVolumeUnits: { title: 'Fuel volume', options: [['litres', 'L'], ['gallons', 'US gal'], ['gallonsUK', 'UK gal']] },
+};
 const A = G.withAlpha;
 const C = {
     bg: '#05070a', glow: '#0d1a2e', text: '#eef2f8', dim: '#8a96a8', label: '#6f7b8f', line: '#ffffff12',
@@ -74,11 +102,14 @@ class Page {
         this.series = null;              // Badge: the series shown (null: the picked model's)
         this.confirm = null;             // { title, lines, yes, run } while a question is open over the page
         this.instrumentOpen = false;
-        this.configureOpen = false;
+        this.viewMenu = null;
         this.menuSelection = MAIN_MENU[0][0];
         this.placeholderPage = null;
         this.diagnosticsPage = 0;
         this.diagnosticsFilter = null;
+        this.unitsCategory = null;
+        this.unitsSetting = null;
+        this.unitsReturnKey = null;
     }
 
     start() {
@@ -87,7 +118,11 @@ class Page {
             ctx.display.hideBar = true;
             ctx.display.customBackBtn = false;
             ctx.display.hideBackBtn = true;
-            ctx.display.onBack = () => this.backFromMenu();
+            ctx.display.onBack = () => {
+                if (ctx.display.sheet) ctx.display.closeSheet();
+                else this.backFromMenu();
+                return true;
+            };
             if (this.hud && this.hud.probeVehicleModel) this.hud.probeVehicleModel(() => this.kick());
         }
         this.loop = ctx.loop('MAIN', 10, () => this.render());
@@ -112,9 +147,12 @@ class Page {
         const s = this.item(k), v = this.get(k);
         if (!s) return '';
         if (s.type === 'bool') return v ? 'On' : 'Off';
-        if (s.type === 'number' && WARN_KEYS.indexOf(k) >= 0) return warnText(k, v, this.get('units') === 'us');
+        if (s.type === 'number' && WARN_KEYS.indexOf(k) >= 0) return warnText(k, v, {
+            fahrenheit: this.hud ? this.hud._temperatureF() : this.get('tempUnits') === 'f' || (this.get('tempUnits') !== 'c' && this.get('units') === 'us'),
+            pressure: this.hud ? this.hud._pressureUnit('boost') : this.get('boostUnits') === 'psi' || this.get('pressureUnits') === 'psi' ? 'psi' : this.get('boostUnits') === 'kpa' ? 'kpa' : 'bar',
+        });
         if (k === 'timeZone') return tzText(v);
-        if (k === 'tankLitres') return fmtInt(v) + ' L';
+        if (k === 'tankLitres') return fmtInt(this.hud.unitValue('fuelVolume', v)) + ' ' + this.hud.unitLabel('fuelVolume');
         if (s.type === 'number') return k === 'shiftBefore' ? (v ? fmtInt(v) + ' rpm before' : 'At the redline') : fmtInt(v) + ' rpm';
         return this.optLabel(k, v);
     }
@@ -158,30 +196,63 @@ class Page {
     }
 
     /* ---------- drawing ---------- */
+    pageTitle() {
+        if (!this.hud) return 'Settings';
+        if (this.instrumentOpen) return VIEW_TITLES[this.viewMenu] || MAIN_MENU[0][1];
+        if (this.placeholderPage === 'Units') {
+            const setting = UNIT_ITEMS[this.unitsSetting];
+            const group = UNIT_GROUPS.find((item) => item.id === this.unitsCategory);
+            return setting ? setting.title : group ? group.title : this.placeholderPage;
+        }
+        return this.placeholderPage || 'MViews';
+    }
+
+    instrumentHeader(cv) {
+        const title = this.pageTitle();
+        const display = this.ctx.display;
+        if (display) display.drawHeader = (chrome, geometry, sheet) =>
+            menuStyle.header(chrome, geometry, sheet && sheet.title || title);
+        if (!cv.chrome && this.nativeTitle !== title) {
+            this.nativeTitle = title;
+            this.ctx.ui.text('MAIN_TITLE', title);
+        }
+    }
+
     render() {
         const cv = this.ctx.canvas(W, H);
         if (this.cfg.instrumentMenu) cv.hideTargetMark = true;
         cv.clear(this.cfg.instrumentMenu ? '#000000' : C.bg);
         const bottom = G.pageBottom(cv);
         if (!this.cfg.instrumentMenu) cv.gradientRect(0, 0, W, bottom + 8, [[0, C.glow], [0.55, '#070a10'], [1, C.bg]]);
+        if (this.cfg.instrumentMenu) {
+            this.instrumentHeader(cv);
+            const mainPage = !!this.hud && !this.instrumentOpen && !this.placeholderPage && !this.confirm;
+            if (this.ctx.display) {
+                this.ctx.display.drawSidebar = mainPage ? sidebar.draw : null;
+                this.ctx.display.drawBackIndicator = null;
+            }
+            if (mainPage && !this.nativeSidebarWidth(cv)) sidebar.draw(cv, sidebar.WIDTH, 0, bottom + 8);
+            const target = cv.target;
+            if (this.confirm) cv.target = function () { return this; };
+            // The navigation screen is separate. Its bottom bar keeps its own bounds.
+            const top = cv.chrome ? 38 : 6;
+            const panelBottom = bottom + 8 - MENU_BOTTOM_INSET;
+            if (!this.hud || this.placeholderPage === 'Settings') this.diagnostics(cv, top, panelBottom);
+            else if (this.instrumentOpen) this.instrumentSettings(cv, top, panelBottom);
+            else if (this.placeholderPage === 'Units') this.unitsPage(cv, top, panelBottom);
+            else if (this.placeholderPage === 'Modes') this.modesPage(cv, top, panelBottom);
+            else if (this.placeholderPage) this.emptyMenuPage(cv, top, panelBottom);
+            else this.instrumentMenu(cv, bottom);
+            cv.target = target;
+            if (this.confirm) this.drawConfirm(cv, bottom);
+            return this.ctx.ui.image('MAIN_GFX', cv);
+        }
         const on = this.hud && this.hud.activeName && this.hud.activeName !== 'off';
         const dd = this.hud && this.hud.car && this.hud.car.data(), demo = dd && dd.demo;
         G.frame(cv, this.theme(), [], -1, [
             demo ? { text: dd.demoShow ? 'DEMO' : 'DEMO DATA', color: '#ffb020' } : null,
             { text: on ? 'ON THE ' + this.cfg.what.toUpperCase() : this.cfg.what.toUpperCase() + ' OFF', color: on ? '#3ddc84' : C.dim },
         ]);
-        if (this.cfg.instrumentMenu) {
-            const target = cv.target;
-            if (this.confirm) cv.target = function () { return this; };
-            if (!this.hud || this.placeholderPage === 'Settings') this.diagnostics(cv);
-            else if (this.instrumentOpen) this.instrumentSettings(cv);
-            else if (this.placeholderPage === 'Modes') this.modesPage(cv);
-            else if (this.placeholderPage) this.emptyMenuPage(cv);
-            else this.instrumentMenu(cv, bottom);
-            cv.target = target;
-            if (this.confirm) this.drawConfirm(cv, bottom);
-            return this.ctx.ui.image('MAIN_GFX', cv);
-        }
         // the page under an open list takes no taps: the list (and a tap beside it to close) does
         const target = cv.target;
         if (this.picker || this.confirm) cv.target = function () { return this; };
@@ -196,49 +267,151 @@ class Page {
     }
     theme() { return this.ctx.theme(); }
 
+    nativeSidebarWidth(cv) {
+        const display = this.ctx.display;
+        return cv.chrome && display && cv.place ? display.sidebarWidth() : 0;
+    }
+
     instrumentMenu(cv, bottom) {
-        const h = 110, w = W / MAIN_MENU.length, y = bottom + 8 - h;
+        const rail = this.nativeSidebarWidth(cv);
+        const left = rail ? Math.max(0, (rail - cv.place.ox) / cv.place.scale) : sidebar.WIDTH;
+        // Full-screen layouts can expose extra room below the page's base 520 px.
+        // Extend the nav cells into that room so no black strip remains below them.
+        const extra = Math.max(0, cv.extra || 0);
+        const h = 110 + extra;
+        const w = (W - left) / MAIN_MENU.length, y = bottom + 8 - 110;
         const focus = this.ctx.display && this.ctx.display.focusKey;
         const active = MAIN_MENU.find(([id]) => focus === 'tgt:menu:' + id);
         const selected = active ? active[0] : this.menuSelection;
-        cv.gradientRect(0, 0, W, y, [[0, '#11131a'], [1, '#050507']]);
-        const model = this.hud && this.hud.vehicleModelImage;
-        if (model) {
-            const scale = Math.min(720 / model.w, (y - 70) / model.h);
-            if (scale > 0) {
-                const width = Math.round(model.w * scale), height = Math.round(model.h * scale);
-                cv.image(model.id, W - 65 - width, Math.round((y + 60 - height) / 2), width, height);
-            }
-        }
-        cv.gradientRect(0, y, W, h, [[0, '#17191f'], [1, '#09090b']]);
+        this.drawHomeFeature(cv, left, y, selected);
+        menuStyle.panel(cv, left, y, W - left, h);
         MAIN_MENU.forEach(([id, title], i) => {
-            const x = i * w, center = x + w / 2;
-            if (selected === id) cv.gradientRect(x, y, w, h, [[0, '#79212c'], [0.45, '#3d111a'], [1, '#09090b']]);
+            const x = left + i * w, center = x + w / 2;
+            menuStyle.row(cv, x, y, w, h, selected === id);
             const icon = previews.get('nav-' + id, 'small');
             if (icon) cv.image(icon.id, center - 38, y + 17, 76, 42);
-            cv.text(title, center, y + 86, 28, '#f1f1f2', { align: 'center', font: 'label', literal: true });
+            cv.text(title, center, y + 86, 27, menuStyle.text, Object.assign({ align: 'center' }, menuStyle.font));
             cv.target(x, y, w, h, () => {
                 this.menuSelection = id;
                 if (id === 'instrument-cluster') this.instrumentOpen = true;
-                else this.placeholderPage = title;
+                else {
+                    this.placeholderPage = title;
+                    if (id === 'units') {
+                        this.unitsCategory = null; this.unitsSetting = null; this.unitsReturnKey = null;
+                        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:cat:driving';
+                    }
+                }
                 this.diagnosticsPage = 0;
                 this.kick();
-            }, 'menu:' + id, 0);
+            }, 'menu:' + id, 0, true);
         });
-        cv.fillRect(0, y, W, 1, '#8e929b');
+        cv.fillRect(left, y, W - left, 1, '#8e929b');
     }
 
-    emptyMenuPage(cv) {
-        cv.text(this.placeholderPage, 112, 88, 36, '#f1f1f2', { font: 'label', literal: true });
+    drawHomeFeature(cv, left, navTop, selected) {
+        const size = Math.min(312, navTop - 54);
+        if (size <= 2) return;
+        const right = W - 56;
+        const x = right - size;
+        const y = (navTop - size) / 2;
+        const car = previews.get('home-car', 'big');
+        if (car) {
+            // Keep the car and square in one responsive composition. The car is
+            // intentionally placed behind the square, matching the OEM menu overlap.
+            const width = size * 2.05;
+            const height = width * car.h / car.w;
+            const visibleRight = x + size * 0.36;
+            const carX = visibleRight - width * 0.9166;
+            const carY = y + (size - height) / 2 - size * 0.025;
+
+            // The PNG's lowest visible tire pixels sit at ~92% of its height.
+            // Align the soft floor to that contact line; draw both ground and
+            // shadows first so the original, untouched car is always in front.
+            const roadY = carY + height * 0.92;
+            const floorX = carX - width * 0.22;
+            const floorW = width * 1.28;
+            const floorTop = roadY;
+            const floorH = size * 0.17;
+            const rows = 64, segments = 64;
+            for (let row = 0; row < rows; row++) {
+                const t = (row + 0.5) / rows;
+                const vertical = Math.sin(Math.PI * t);
+                const spread = 0.72 + 0.28 * t;
+                const rowW = floorW * spread;
+                const rowX = floorX + (floorW - rowW) / 2;
+                for (let seg = 0; seg < segments; seg++) {
+                    const u = (seg + 0.5) / segments;
+                    const edge = Math.min(1, u * 5, (1 - u) * 5);
+                    const feather = edge * edge * (3 - 2 * edge);
+                    const alpha = Math.round(24 * vertical * feather).toString(16).padStart(2, '0');
+                    if (alpha !== '00') cv.fillRect(rowX + rowW * seg / segments,
+                        floorTop + floorH * row / rows, rowW / segments + 0.4, floorH / rows + 0.2,
+                        '#667080' + alpha);
+                }
+            }
+
+            // Soft tire contact shadows sit on the floor, behind the untouched car PNG.
+            const shadow = (cx, cy, rx, ry, peak) => {
+                const sy = 24, sx = 48;
+                for (let iy = 0; iy < sy; iy++) {
+                    const v = ((iy + 0.5) / sy) * 2 - 1;
+                    const span = Math.sqrt(Math.max(0, 1 - v * v));
+                    for (let ix = 0; ix < sx; ix++) {
+                        const u = (ix + 0.5) / sx;
+                        const side = Math.min(1, u * 4, (1 - u) * 4);
+                        const fade = side * side * (3 - 2 * side) * span;
+                        const alpha = Math.round(peak * fade * 255).toString(16).padStart(2, '0');
+                        if (alpha !== '00') cv.fillRect(cx - rx * span + rx * span * 2 * ix / sx,
+                            cy + ry * v, rx * span * 2 / sx + 0.4, ry * 2 / sy + 0.3,
+                            '#030405' + alpha);
+                    }
+                }
+            };
+            shadow(carX + width * 0.53, roadY + size * 0.010, width * 0.095, size * 0.010, 0.34);
+            shadow(carX + width * 0.77, roadY + size * 0.009, width * 0.075, size * 0.009, 0.28);
+            shadow(carX + width * 0.64, roadY + size * 0.022, width * 0.30, size * 0.022, 0.16);
+            cv.image(car.id, carX, carY, width, height);
+        }
+
+        // The cast shadow ends at the outside of the frame and falls onto the car.
+        const shadowW = Math.round(size * 0.20);
+        const shadowRows = 32;
+        for (let row = 0; row < shadowRows; row++) {
+            const top = y + Math.round(size * row / shadowRows);
+            const bottom = y + Math.round(size * (row + 1) / shadowRows);
+            const v = (row + 0.5) / shadowRows;
+            const edge = Math.min(1, v * 8, (1 - v) * 8);
+            const taper = edge * edge * (3 - 2 * edge);
+            for (let col = 0; col < shadowW; col++) {
+                const towardFrame = (col + 0.5) / shadowW;
+                const alpha = Math.round(170 * towardFrame * towardFrame * taper);
+                if (alpha) cv.fillRect(x - shadowW + col, top, 1, bottom - top,
+                    '#000000' + alpha.toString(16).padStart(2, '0'));
+            }
+        }
+
+        cv.fillRect(x, y, size, size, '#33343a');
+        cv.fillRect(x + 1, y + 1, size - 2, size - 2, '#050507');
+        const detail = selected === 'instrument-cluster' ? previews.get('home-cluster-detail', 'big') : null;
+        const preview = detail || previews.get('nav-' + selected, 'small');
+        if (!preview) return;
+        const limit = detail ? size - 2 : size * 0.32;
+        const scale = Math.min(limit / preview.w, limit / preview.h);
+        const w = preview.w * scale, h = preview.h * scale;
+        cv.image(preview.id, x + (size - w) / 2, y + (size - h) / 2, w, h);
+    }
+
+    emptyMenuPage(cv, top, panelBottom) {
+        menuStyle.panel(cv, INNER_LEFT - 6, top, 629 - (INNER_LEFT - 6), panelBottom - top);
         this.drawMenuBack(cv);
     }
 
-    diagnostics(cv) {
-        const x = 112, file = path.join(this.ctx.dataDir || '.', 'vclusters.log');
-        const font = { font: 'label', literal: true };
-        cv.text('Settings / Diagnostics', x, 88, 36, '#f1f1f2', font);
+    diagnostics(cv, top, panelBottom) {
+        const x = INNER_LEFT, file = path.join(this.ctx.dataDir || '.', 'vclusters.log');
+        const font = menuStyle.font;
+        menuStyle.panel(cv, x - 16, top, W - x - 32, panelBottom - top);
         cv.text('VClusters ' + this.ctx.spec.version + '  |  ' +
-            (this.hud ? this.hud.statusText() : 'Cluster failed to start'), x, 125, 22, '#c5c5c5', font);
+            (this.hud ? this.hud.statusText() : 'Cluster failed to start'), x, top + 32, 22, '#c5c5c5', font);
         if (this.hud) this.drawMenuBack(cv);
 
         const modelLog = /BMW vehicle (model|preview)|BMW current vehicle model|VehicleModelProvider/i;
@@ -259,18 +432,19 @@ class Page {
         const visible = rows.slice(Math.max(0, end - pageSize), end);
         if (!visible.length) visible.push(filter === 'bc' ? 'No BC messages recorded yet.'
             : filter === 'model' ? 'No BMW model messages recorded yet.' : 'No diagnostic messages recorded yet.');
-        visible.forEach((line, i) => cv.text(line, x, 176 + i * 29, 21, '#f1f1f2', font));
+        visible.forEach((line, i) => cv.text(line, x, top + 74 + i * 29, 21, '#f1f1f2', font));
 
+        const buttonY = top + 296;
         const button = (left, title, id, run) => {
-            cv.fillRect(left, 398, 160, 48, '#24272d');
-            cv.text(title, left + 14, 429, 23, '#f1f1f2', font);
-            cv.target(left, 398, 160, 48, run, id, 0);
+            menuStyle.row(cv, left, buttonY, 160, 48, this.ctx.display && this.ctx.display.focusKey === 'tgt:' + id);
+            cv.text(title, left + 14, buttonY + 31, 23, '#f1f1f2', font);
+            cv.target(left, buttonY, 160, 48, run, id, 0, true);
         };
         if (page + 1 < pages) button(x, 'Older', 'logs-older', () => { this.diagnosticsPage = page + 1; this.kick(); });
         if (page > 0) button(x + 175, 'Newer', 'logs-newer', () => { this.diagnosticsPage = page - 1; this.kick(); });
         if (this.ctx.display && this.ctx.display.canSheet()) {
             button(x + 350, 'QR log', 'logs-qr', () => {
-                this.ctx.display.openSheet(qrLogSheet({ file, app: 'vclusters', version: this.ctx.spec.version }));
+                this.ctx.display.openSheet(qrLogSheet({ file, app: 'vclusters', version: this.ctx.spec.version, titleInHeader: true }));
             });
         }
         [['model', 'BMW model'], ['bc', 'BC button']].forEach(([id, label], i) => {
@@ -282,113 +456,265 @@ class Page {
         });
     }
 
-    modesPage(cv) {
-        const left = 112, top = 126, width = 1070;
-        cv.text('Modes', left, 88, 36, '#f1f1f2', { font: 'label', literal: true });
-        cv.fillRect(left, 108, W - left - 48, 1, '#484d56');
+    modesPage(cv, top, panelBottom) {
+        const left = INNER_LEFT, width = 1182 - left;
         this.drawMenuBack(cv);
-        this.toggleRow(cv, left, top, width, 'Change with the drive mode', 'byMode', 54);
-        const focus = this.ctx.display && this.ctx.display.focusKey;
-        MODES.forEach(([key, label], i) => {
-            const y = top + 72 + i * 73;
-            cv.fillRect(left, y, width, 58, '#111318');
-            cv.text(label, left + 22, y + 38, 27, '#f1f1f2', { font: 'label', literal: true });
-            const selected = this.get(key);
-            const options = (this.item(key) || {}).options || [];
-            options.forEach(([value], j) => {
-                const x = left + 434 + j * 310, w = 284;
-                const id = 'modes:' + key + ':' + value;
-                const active = value === selected;
-                cv.fillRect(x, y, w, 58, active ? '#381b23' : '#1b1e25');
-                if (focus === 'tgt:' + id) cv.fillRect(x, y, w, 2, '#bb6671');
-                cv.arc(x + 24, y + 29, 8, 10, 0, 360, '#bdc1cb');
-                if (active) cv.circle(x + 24, y + 29, 5, '#dd485c');
-                cv.text(this.layoutName(value), x + 46, y + 38, 25, '#f1f1f2', { font: 'label', literal: true });
-                cv.target(x, y, w, 58, () => {
-                    if (value !== this.get(key)) this.chooseLayout(key, value);
-                }, id, 0);
-            });
+        menuStyle.panel(cv, left, top, width, panelBottom - top);
+        const profile = this.hud.viewProfile;
+        [['road', 'ROAD', 'Original instrument cluster'], ['sport', 'SPORT', 'M-TRACK']].forEach(([id, label, design], i) => {
+            const y = top + i * 58;
+            menuStyle.row(cv, left, y, width, 58, id === profile);
+            cv.text(label, left + 22, y + 38, 27, menuStyle.text, menuStyle.font);
+            cv.text(design, left + 434, y + 38, 25, menuStyle.secondary, menuStyle.font);
         });
     }
 
     drawMenuBack(cv) {
-        cv.line(92, 246, 80, 258, 3, '#d5d8df');
-        cv.line(80, 258, 92, 270, 3, '#d5d8df');
-        cv.target(67, 229, 35, 58, () => this.backFromMenu(), 'instrument-back', 0);
-    }
-
-    instrumentSettings(cv) {
-        const left = 112, top = 134, split = 658, right = W - 48;
-        const listX = left - 10, listW = split - listX - 27;
-        const options = (this.item('leftSide') || {}).options || [];
-        const selected = this.get('leftSide');
-        const focus = this.ctx.display && this.ctx.display.focusKey;
-        const rowH = 43, firstRow = top + 66;
-        this.drawMenuBack(cv);
-        cv.text('Instrument cluster', left, 88, 36, '#f1f1f2', { font: 'label', literal: true });
-        cv.fillRect(left, 108, right - left, 1, '#484d56');
-        cv.fillRect(split, top, 1, 346, '#30343c');
-        this.instrumentPreview(cv, split + 37, top);
-        cv.fillRect(listX, top, listW, 60, '#1a1b22');
-        cv.fillRect(listX, top, 4, 60, '#b73446');
-        const heading = this.configureOpen ? 'Widget Selection Left' : 'Configure View';
-        cv.text(heading, listX + 20, top + 39, 29, '#f1f1f2', { font: 'label', literal: true });
-        if (!this.configureOpen) {
-            cv.target(listX, top, listW, 60, () => { this.configureOpen = true; this.kick(); }, 'instrument-configure', 0);
-            return;
+        const y = 258 + H * 0.08;
+        const place = cv.chrome && cv.place;
+        const screenX = place ? 24 + place.w * 0.025 : 0;
+        const x = place ? (screenX - place.ox) / place.scale : 14 + W * 0.025;
+        if (place && this.ctx.display) {
+            this.ctx.display.drawBackIndicator = (chrome, current) => {
+                const cy = y * current.scale + current.oy;
+                chrome.line(screenX + 12, cy - 12, screenX, cy, 3, '#d5d8df');
+                chrome.line(screenX, cy, screenX + 12, cy + 12, 3, '#d5d8df');
+            };
+        } else {
+            cv.line(x + 12, y - 12, x, y, 3, '#d5d8df');
+            cv.line(x, y, x + 12, y + 12, 3, '#d5d8df');
         }
-        options.forEach(([id, label], i) => {
-            const y = firstRow + i * rowH, key = 'instrument-left:' + id;
-            const active = id === selected, focused = focus === 'tgt:' + key;
-            cv.fillRect(listX, y, listW, rowH, active ? '#301921' : '#111318');
-            cv.fillRect(listX, y + rowH - 1, listW, 1, '#343740');
-            if (focused) cv.fillRect(listX, y, listW, 2, '#bb6671');
-            cv.arc(listX + 26, y + rowH / 2, 8, 10, 0, 360, '#bdc1cb');
-            if (active) cv.circle(listX + 26, y + rowH / 2, 5, '#dd485c');
-            cv.text(label, listX + 52, y + 32, 27, '#f1f1f2', { font: 'label', literal: true });
-            cv.target(listX, y, listW, rowH, () => this.set('leftSide', id), key, 0);
-        });
+        cv.target(x - 13, y - 29, 35, 58, () => this.backFromMenu(), 'instrument-back', 0);
     }
 
-    instrumentPreview(cv, x, y) {
-        cv.text('Indicators for driving with driver assistance.', x, y + 34, 28, '#c7cad0', { font: 'label', literal: true });
-        const left = previews.get('instrument-panels', 'left');
-        const right = previews.get('instrument-panels', 'right');
-        if (!left || !right) return;
-        const areaW = W - 48 - x, sourceW = left.w + right.w;
-        const scale = Math.min(areaW / sourceW, 276 / left.h);
-        const px = x + (areaW - sourceW * scale) / 2, py = y + 63;
-        cv.image(left.id, px, py, left.w * scale, left.h * scale);
-        cv.image(right.id, px + left.w * scale, py, right.w * scale, right.h * scale);
-        this.instrumentWidgetPreview(cv, px + sourceW * scale * 0.216, py + left.h * scale * 0.30);
+    openViewMenu(menu, row) {
+        this.viewMenu = menu;
+        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:view:' + row;
+        this.kick();
     }
 
-    instrumentWidgetPreview(cv, x, y) {
-        const side = this.get('leftSide');
-        if (side === 'none' || !this.hud._token) return;
-        const read = (token) => this.hud._token(token);
-        const tyre = (a, b) => ['tyreP:', 'tyreT:'].map((prefix) => read(prefix + a) + ' / ' + read(prefix + b)).join('   ·   ');
-        const rows = {
-            tyre: () => [tyre('FL', 'FR'), tyre('RL', 'RR')],
-            engine: () => [read('coolant') + ' ' + read('u:temp'), read('boost') + ' ' + read('u:boostLc')],
-            gmeter: () => [read('gSide') + ' g', read('gFwd') + ' g'],
-            bmw: () => [this.optLabel('leftSide', side)],
-            oemNavi: () => ['BMW map feed unavailable'],
+    instrumentSettings(cv, top, panelBottom) {
+        const left = INNER_LEFT, split = 626, right = W - 48;
+        const x = left - 10, width = split - x - 27;
+        const menu = this.viewMenu;
+        const profile = this.get('viewProfile');
+        const sport = profile === 'sport';
+        const leftKey = sport ? 'viewLeftsport' : 'leftSide';
+        const speedKey = 'viewSpeed' + profile;
+        const centerKey = 'viewCenter' + profile;
+        const selectedLeft = this.ctx.settings.get(leftKey);
+        const center = this.get(centerKey);
+        const focus = ((this.ctx.display && this.ctx.display.focusKey) || '').replace(/^tgt:view:/, '');
+        const names = VIEW_TITLES;
+        const row = (id, y, height, label, opts, run) => {
+            const highlighted = focus === id || (!menu && id === 'configure');
+            menuStyle.row(cv, x, y, width, height, highlighted);
+            let tx = x + 21;
+            const mid = y + height / 2;
+            if (opts.check !== undefined) {
+                menuStyle.checkbox(cv, x + 21, mid - 11, opts.check);
+                tx += 32;
+            }
+            if (opts.radio !== undefined) {
+                menuStyle.radio(cv, x + 31, mid, opts.radio);
+                tx += 32;
+            }
+            cv.text(label, tx, opts.sub ? y + 28 : mid + 9, 27, menuStyle.text, menuStyle.font);
+            if (opts.sub) cv.text(opts.sub, tx, y + 51, 20, menuStyle.secondary, menuStyle.font);
+            if (opts.value) menuStyle.profileValue(cv, x + width - 146, mid - 17, 123, opts.value);
+            if (opts.next) {
+                const px = x + width - 20, py = opts.sub ? y + height - 12 : mid + 4;
+                const tip = opts.sub ? [px + 7, py - 7] : [px + 7, py - 4];
+                const tail = opts.sub ? [px + 7, py] : [px, py - 8];
+                cv.quad([[px, py], tip, tail, [px, py]], menuStyle.secondary);
+            }
+            cv.target(x, y, width, height, () => {
+                if (this.ctx.display) this.ctx.display.focusKey = 'tgt:view:' + id;
+                run();
+                this.kick();
+            }, 'view:' + id, 0, true);
         };
-        if (!rows[side]) return;
-        rows[side]().forEach((line, i) => {
-            cv.text(line, x, y + i * 22, 18, '#ecedf0', { font: 'label', align: 'center', literal: true });
-        });
+        const panelHeight = panelBottom - top;
+        menuStyle.panel(cv, x, top, width, panelHeight);
+        cv.fillRect(split, top, 1, panelHeight, '#30343c');
+
+        if (!menu) {
+            row('configure', top, 60, 'Configure View', {}, () => this.openViewMenu('configure', 'profile'));
+        } else if (menu === 'configure') {
+            row('profile', top, 57, names.profile, { value: profile.toUpperCase() }, () => this.openViewMenu('profile', 'option:' + profile));
+            if (sport) {
+                row('speed', top + 57, 57, 'Converted speed', { check: this.get(speedKey) }, () => this.set(speedKey, !this.get(speedKey)));
+                row('left', top + 114, 72, names.left, { sub: this.optLabel(leftKey, selectedLeft), next: true }, () => this.openViewMenu('left', 'option:' + selectedLeft));
+            }
+            row('center', top + (sport ? 186 : 57), 72, names.center,
+                { sub: this.optLabel(centerKey, center), next: true }, () => this.openViewMenu('center', 'option:' + center));
+        } else {
+            const [key, selected] = menu === 'profile' ? ['viewProfile', profile] : menu === 'left' ? [leftKey, selectedLeft] : [centerKey, center];
+            this.item(key).options.forEach(([id, label], i) => {
+                row('option:' + id, top + i * 53, 53, label, { radio: id === selected }, () => {
+                    this.set(key, id);
+                    if (menu === 'profile') this.openViewMenu('configure', 'profile');
+                });
+            });
+        }
+        this.drawMenuBack(cv);
+
+        const section = menu === 'configure' ? focus : menu;
+        const option = focus.startsWith('option:') ? focus.slice(7) : null;
+        const theme = section === 'profile' && option ? option : profile;
+        const previewSport = theme === 'sport';
+        const side = previewSport ? (section === 'left' && option ? option : this.ctx.settings.get('viewLeftsport')) : null;
+        const central = section === 'center' ? option || center : this.get(previewSport ? 'viewCentersport' : 'viewCenterroad');
+        const descriptions = {
+            profile: (option || profile) === 'sport' ? 'SPORT uses the VClusters M-TRACK design.' : 'ROAD uses the original instrument cluster.',
+            speed: 'Show speed in the other unit of measurement.',
+            left: 'Choose what appears in the left display area.',
+            center: central === 'off' ? 'Turn off the Waze map.'
+                : central === 'waze' ? (sport ? 'Show Waze in the center of M-TRACK.' : 'Choose Map view in the original BMW cluster.')
+                    : 'BMW visualization is unavailable in VClusters.',
+        };
+        const description = section === 'left' && side === 'oemNavi' ? 'BMW map feed is unavailable in VClusters.'
+            : descriptions[section] || 'Indicators for driving with driver assistance.';
+        const previewX = split + 37;
+        cv.text(description, previewX, top + 34, 28, menuStyle.secondary, menuStyle.font);
+        const previewTop = top + 62;
+        instrumentArt.draw(cv, this.hud, previewX, previewTop, right - previewX, panelBottom - previewTop - 8,
+            previewSport && this.get('viewSpeedsport'), side, previewSport, central === 'waze',
+            section === 'left' && side === 'fuelConsumption' ? 'fuelConsumption' : undefined);
     }
 
     backFromMenu() {
         if (this.confirm) this.confirm = null;
+        else if (this.placeholderPage === 'Units' && this.unitsSetting) {
+            this.unitsSetting = null;
+            if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:item:' + this.unitsCategory + ':' + this.unitsReturnKey;
+        }
+        else if (this.placeholderPage === 'Units' && this.unitsCategory) {
+            const category = this.unitsCategory;
+            this.unitsCategory = null;
+            this.unitsReturnKey = null;
+            if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:cat:' + category;
+        }
+        else if (this.placeholderPage === 'Units') {
+            this.placeholderPage = null;
+            if (this.ctx.display) this.ctx.display.focusKey = 'tgt:menu:units';
+        }
         else if (this.placeholderPage) this.placeholderPage = null;
         else if (!this.instrumentOpen) return false;
-        else if (this.configureOpen) this.configureOpen = false;
+        else if (this.viewMenu && this.viewMenu !== 'configure') {
+            this.openViewMenu('configure', this.viewMenu);
+            return true;
+        } else if (this.viewMenu) {
+            this.openViewMenu(null, 'configure');
+            return true;
+        }
         else this.instrumentOpen = false;
         this.kick();
         return true;
+    }
+
+    unitValue(key) {
+        const value = this.get(key);
+        if (value !== null && value !== undefined) return value;
+        const us = this.get('units') === 'us';
+        if (key === 'speedUnits') return us ? 'mph' : 'kmh';
+        if (key === 'distanceUnits') return us ? 'mi' : 'km';
+        if (key === 'tempUnits') return 'speed';
+        if (key === 'boostUnits' || key === 'tyrePressureUnits') {
+            const pressure = this.get('pressureUnits');
+            return pressure === 'bar' || pressure === 'psi' ? pressure : 'speed';
+        }
+        if (key === 'powerUnits') return this.hud.unitLabel('power') === 'hp' ? 'hp' : 'kw';
+        if (key === 'torqueUnits') return this.hud.unitLabel('torque') === 'lb-ft' ? 'lbft' : 'nm';
+        if (key === 'fuelConsumptionUnits') return this.hud.unitLabel('fuelConsumption') === 'mpg (US)' ? 'mpgUS' : 'l100';
+        if (key === 'fuelVolumeUnits') return this.hud.unitLabel('fuelVolume') === 'US gal' ? 'gallons' : 'litres';
+        return value;
+    }
+
+    unitsPage(cv, top, panelBottom) {
+        const left = INNER_LEFT - 10, split = 626, right = W - 48;
+        const x = left, width = split - x - 27, panelHeight = panelBottom - top;
+        const focus = this.ctx.display && this.ctx.display.focusKey || '';
+        const group = UNIT_GROUPS.find((item) => item.id === this.unitsCategory);
+        const setting = this.unitsSetting && UNIT_ITEMS[this.unitsSetting];
+        menuStyle.panel(cv, x, top, width, panelHeight);
+        cv.fillRect(split, top, 1, panelHeight, '#30343c');
+
+        const row = (id, y, h, label, sub, next, checked, run) => {
+            const key = 'tgt:units:' + id;
+            menuStyle.row(cv, x, y, width, h, focus === key || (!focus && id === 'category:' + (group && group.id)));
+            let tx = x + 21;
+            const mid = y + h / 2;
+            if (checked !== undefined) {
+                menuStyle.radio(cv, x + 31, mid, checked);
+                tx += 32;
+            }
+            cv.text(label, tx, sub ? y + 28 : mid + 9, 27, menuStyle.text, menuStyle.font);
+            if (sub) cv.text(sub, tx, y + 51, 20, menuStyle.secondary, menuStyle.font);
+            if (next) {
+                const px = x + width - 20, py = y + h - 12;
+                cv.quad([[px, py], [px + 7, py - 7], [px + 7, py], [px, py]], menuStyle.secondary);
+            }
+            cv.target(x, y, width, h, () => {
+                if (this.ctx.display) this.ctx.display.focusKey = key;
+                run();
+                this.kick();
+            }, 'units:' + id, 0, true);
+        };
+
+        let description = 'Choose a unit category for the M-TRACK display.';
+        let previewSide = null, previewSpeed = false;
+        if (!group) {
+            UNIT_GROUPS.forEach((item, i) => row('cat:' + item.id, top + i * 58, 58, item.title,
+                item.keys.length + (item.keys.length === 1 ? ' setting' : ' settings'), true, undefined, () => {
+                    this.unitsCategory = item.id; this.unitsSetting = null;
+                    this.unitsReturnKey = null;
+                    if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:item:' + item.id + ':' + item.keys[0];
+                }));
+        } else if (setting) {
+            const resolved = this.unitValue(this.unitsSetting);
+            setting.options.forEach(([value, label], i) => row('option:' + this.unitsSetting + ':' + value,
+                top + i * 53, 53, label, null, false, resolved === value, () => {
+                    this.set(this.unitsSetting, value);
+                    this.unitsReturnKey = this.unitsSetting;
+                    this.unitsSetting = null;
+                    if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:item:' + this.unitsCategory + ':' + this.unitsReturnKey;
+                }));
+            description = ({ speedUnits: 'Select the unit for speed displays.', distanceUnits: 'Select the unit for distance displays.',
+                tempUnits: 'Select the unit for temperature displays.', boostUnits: 'Select the unit for turbocharger boost pressure.',
+                powerUnits: 'Select the unit for engine power.', torqueUnits: 'Select the unit for engine torque.',
+                tyrePressureUnits: 'Select the unit for tyre pressure.', fuelConsumptionUnits: 'Select the unit for fuel consumption.',
+                fuelVolumeUnits: 'Select the unit for remaining fuel.' })[this.unitsSetting] || 'Select a display unit.';
+            previewSide = group.preview;
+            previewSpeed = this.unitsSetting === 'speedUnits';
+        } else {
+            group.keys.forEach((key, i) => {
+                const item = UNIT_ITEMS[key], value = this.unitValue(key);
+                const selected = item.options.find((option) => option[0] === value);
+                const summary = selected ? selected[1] : String(value);
+                row('item:' + group.id + ':' + key, top + i * 72, 72, item.title, summary, true, undefined, () => {
+                    this.unitsReturnKey = key;
+                    this.unitsSetting = key;
+                    const selectedValue = this.unitValue(key);
+                    if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:option:' + key + ':' + selectedValue;
+                });
+            });
+            const focused = focus.match(/^tgt:units:item:[^:]+:(.+)$/);
+            const activeKey = focused && group.keys.indexOf(focused[1]) >= 0 ? focused[1] : group.keys[0];
+            const descriptions = { speedUnits: 'Speed shown in the central display.', distanceUnits: 'Distance values shown in trip data.',
+                tempUnits: 'Temperature units used across the vehicle display.', boostUnits: 'Turbocharger boost pressure units.',
+                powerUnits: 'Engine power units.', torqueUnits: 'Engine torque units.', tyrePressureUnits: 'Tyre pressure and temperature data.',
+                fuelConsumptionUnits: 'Fuel consumption display.', fuelVolumeUnits: 'Remaining fuel volume.' };
+            description = descriptions[activeKey] || 'Choose a unit category for the M-TRACK display.';
+            previewSide = group.preview;
+            previewSpeed = group.id === 'driving';
+        }
+
+        this.drawMenuBack(cv);
+        const previewX = split + 37, previewTop = top + 62;
+        cv.text(description, previewX, top + 34, 28, menuStyle.secondary, menuStyle.font);
+        instrumentArt.draw(cv, this.hud, previewX, previewTop, right - previewX,
+            panelBottom - previewTop - 8, previewSpeed, previewSide, true, false, group && group.id);
     }
 
     /**
@@ -445,7 +771,7 @@ class Page {
         if (id === 'alerts') { const n = WARN_KEYS.filter((k) => this.get(k) > 0).length; return n ? n + ' warning' + (n > 1 ? 's' : '') + ' on' : 'warnings off'; }
         if (id === 'gmeter') return this.optLabel('gRange', this.get('gRange')) + ' · trail ' + this.optLabel('gTrail', this.get('gTrail')).toLowerCase();
         if (id === 'colours') return this.valueText('hudTheme').replace(/ \(.*\)$/, '');
-        if (id === 'settings') return (this.get('units') === 'metric' ? 'km/h' : 'mph') + ' · ' + fmtInt(this.get('redline')) + ' rpm';
+        if (id === 'settings') return (this.unitValue('speedUnits') === 'kmh' ? 'km/h' : 'mph') + ' · ' + fmtInt(this.get('redline')) + ' rpm';
         return '';
     }
 
@@ -771,7 +1097,7 @@ class Page {
         if (this.item('smartTemps')) {
             label(cv, x, y, 'Temperatures');
             y = this.toggleRow(cv, x, y + 14, w, 'Only when they matter', 'smartTemps');
-            note(cv, x, y + 22, ['Oil and coolant show only while cold,', 'warming up or hot. Outside: blue at ' + (this.get('units') === 'us' ? '37 °F.' : '3 °C.')]);
+            note(cv, x, y + 22, ['Oil and coolant show only while cold,', 'warming up or hot. Outside: blue at ' + (this.hud._temperatureF() ? '37 °F.' : '3 °C.')]);
             y += 84;
         }
         if (this.item('navDirections')) {
@@ -968,19 +1294,28 @@ class Page {
         const q = this.confirm, close = () => { this.confirm = null; this.kick(); };
         cv.fillRect(0, 36, W, bottom + 20, '#000000b0');
         const w = 720, h = 96 + q.lines.length * 30 + 84, x = (W - w) / 2, y = Math.max(52, (bottom + 44 - h) / 2);
-        cv.card(x, y, w, h, 18, [[0, '#18233a'], [1, '#0c111b']]);
-        cv.strokeRoundRect(x, y, w, h, 18, 1, A(C.blueHi, 0.3));
-        cv.text(q.title, x + 32, y + 56, 28, '#ffffff', { font: 'bold', literal: true });
-        q.lines.forEach((s, i) => cv.text(s, x + 32, y + 98 + i * 30, 19, C.text, { literal: true }));
+        const themed = this.cfg.instrumentMenu;
+        if (themed) menuStyle.panel(cv, x, y, w, h);
+        else {
+            cv.card(x, y, w, h, 18, [[0, '#18233a'], [1, '#0c111b']]);
+            cv.strokeRoundRect(x, y, w, h, 18, 1, A(C.blueHi, 0.3));
+        }
+        const face = themed ? menuStyle.font : { font: 'bold', literal: true };
+        const ink = themed ? menuStyle.text : C.text;
+        cv.text(q.title, x + 32, y + 56, 28, ink, face);
+        q.lines.forEach((s, i) => cv.text(s, x + 32, y + 98 + i * 30, 19, ink, themed ? face : { literal: true }));
         const bh = 52, by = y + h - bh - 24;
-        const yw = cv.textWidth(q.yes, 18, { font: 'bold', literal: true }) + 56, yx = x + w - 32 - yw;
-        cv.roundRect(yx, by, yw, bh, bh / 2, C.blue);
-        cv.text(q.yes, yx + yw / 2, by + 33, 18, '#ffffff', { align: 'center', font: 'bold', literal: true });
-        cv.target(yx, by, yw, bh, () => { this.confirm = null; q.run(); this.kick(); }, 'confirm:yes', bh / 2);
+        const yw = cv.textWidth(q.yes, 18, face) + 56, yx = x + w - 32 - yw;
+        const focus = this.ctx.display && this.ctx.display.focusKey;
+        if (themed) menuStyle.row(cv, yx, by, yw, bh, focus !== 'tgt:confirm:no');
+        else cv.roundRect(yx, by, yw, bh, bh / 2, C.blue);
+        cv.text(q.yes, yx + yw / 2, by + 33, 18, '#ffffff', Object.assign({ align: 'center' }, face));
+        cv.target(yx, by, yw, bh, () => { this.confirm = null; q.run(); this.kick(); }, 'confirm:yes', themed ? 0 : bh / 2, themed);
         const nw = 150, nx = yx - 16 - nw;
-        cv.roundRect(nx, by, nw, bh, bh / 2, '#ffffff14');
-        cv.text('Cancel', nx + nw / 2, by + 33, 18, C.text, { align: 'center', font: 'bold', literal: true });
-        cv.target(nx, by, nw, bh, close, 'confirm:no', bh / 2);
+        if (themed) menuStyle.row(cv, nx, by, nw, bh, focus === 'tgt:confirm:no');
+        else cv.roundRect(nx, by, nw, bh, bh / 2, '#ffffff14');
+        cv.text('Cancel', nx + nw / 2, by + 33, 18, C.text, Object.assign({ align: 'center' }, face));
+        cv.target(nx, by, nw, bh, close, 'confirm:no', themed ? 0 : bh / 2, themed);
         cv.target(0, 36, W, bottom, close, 'confirm:close');
     }
 }
@@ -989,10 +1324,13 @@ class Page {
 const LOOK_KEYS = ['hudLayout', 'inComfort', 'inSport', 'inEco'];
 const WARN_KEYS = ['warnOil', 'warnCoolant', 'warnBoost'];
 /** A warning limit as the page shows it, in the display units: "266 °F", "1.2 bar", "Off". */
-function warnText(k, v, us) {
+function warnText(k, v, units) {
     if (!(v > 0)) return 'Off';
-    if (k === 'warnBoost') return us ? Math.round(v * 14.5038) + ' psi' : v.toFixed(1) + ' bar';
-    return us ? Math.round(v * 9 / 5 + 32) + ' °F' : v + ' °C';
+    if (k === 'warnBoost') {
+        const u = units.pressure;
+        return u === 'psi' ? Math.round(v * 14.5038) + ' psi' : u === 'kpa' ? Math.round(v * 100) + ' kPa' : v.toFixed(1) + ' bar';
+    }
+    return units.fahrenheit ? Math.round(v * 9 / 5 + 32) + ' °F' : v + ' °C';
 }
 /** a "timeZone" setting value as the row shows it (shared/tz.js) */
 function tzText(v) { return tz.name(v); }

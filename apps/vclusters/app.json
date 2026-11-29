@@ -1,8 +1,10 @@
 {
   "id": "vclusters",
+  "hideBackBtn": true,
+  "sideTitle": false,
   "title": "VClusters",
   "description": "VClusters: a BMW M3/M4 G80/G82-inspired digital instrument cluster with twin 0–8 rev blades, central gear and speed, M setup rows, side gauges, and the existing live vehicle data.",
-  "version": "1.1.27",
+  "version": "1.1.30",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "loggingId": "VCL1",
   "autostart": true,
@@ -57,8 +59,25 @@
     },
     "de.bmw.infotainment.KombiIF": {
       "statusRangeTankStatus": "rs",
+      "statusBordcomputerAverage": "rs",
       "statusKombiSelection": "rs",
-      "_optional": "statusKombiSelection.statusActivationInstrumentPackBC: the stalk's BC button (read-only), cycles the right panel"
+      "statusConfigurationKombi5": "rs",
+      "_optional": "Read-only BC candidates: statusKombiSelection.statusActivationInstrumentPackBC and statusActivationInstrumentPackContent, plus statusConfigurationKombi5.statusActivationInstrumentPackContent2. Changes are diagnostic evidence only until confirmed on a vehicle."
+    },
+    "de.bmw.infotainment.hmi.hmicontext.HMIContext": {
+      "_instances": "HMI_CID",
+      "currentICWidget": "rs",
+      "_optional": "Read-only BC candidate observation; not used to switch widgets."
+    },
+    "de.bmw.infotainment.hmi.hmicontext2.HMIContext2": {
+      "_instances": "1",
+      "currentICWidget": "rs",
+      "_optional": "Read-only BC candidate observation; not used to switch widgets."
+    },
+    "de.bmw.body.Light": {
+      "_instances": "1",
+      "IndicatorSteeringColumnComplete": "s",
+      "_optional": "Read-only observation of operationColumnStalks as a BC candidate; not used to switch widgets."
     },
     "de.bmw.infrastructure.MileageSupreme": {
       "mileageSupreme": "rs",
@@ -100,7 +119,7 @@
     {
       "name": "MAIN",
       "kind": "canvas",
-      "title": "Cluster Themes",
+      "title": "MViews",
       "buttons": [
         [
           "BTN_SETTINGS",
@@ -112,6 +131,7 @@
   "settings": [
     {
       "key": "hudLayout",
+      "hidden": true,
       "label": "Theme (when not by drive mode)",
       "type": "choice",
       "default": "m340",
@@ -128,6 +148,7 @@
     },
     {
       "key": "byMode",
+      "hidden": true,
       "label": "Change with SPORT / COMFORT / ECO PRO",
       "type": "bool",
       "default": true
@@ -165,6 +186,105 @@
       ]
     },
     {
+      "key": "viewProfile",
+      "label": "Configuration for",
+      "type": "choice",
+      "default": "road",
+      "options": [
+        [
+          "road",
+          "ROAD"
+        ],
+        [
+          "sport",
+          "SPORT"
+        ]
+      ],
+      "hidden": true
+    },
+    {
+      "key": "viewCenterroad",
+      "label": "Central display area",
+      "type": "choice",
+      "default": "off",
+      "options": [
+        [
+          "off",
+          "Off"
+        ],
+        [
+          "waze",
+          "Waze map"
+        ]
+      ],
+      "hidden": true
+    },
+    {
+      "key": "viewLeftsport",
+      "label": "Widget Selection Left",
+      "type": "choice",
+      "default": null,
+      "options": [
+        [
+          "none",
+          "No Display"
+        ],
+        [
+          "tyre",
+          "Tyre data"
+        ],
+        [
+          "engine",
+          "Engine data"
+        ],
+        [
+          "fuelConsumption",
+          "Fuel consumption"
+        ],
+        [
+          "gmeter",
+          "G-meter"
+        ],
+        [
+          "bmw",
+          "BMW's own"
+        ],
+        [
+          "oemNavi",
+          "OEM-Navi Map"
+        ]
+      ],
+      "hidden": true
+    },
+    {
+      "key": "viewSpeedsport",
+      "label": "Converted speed",
+      "type": "bool",
+      "default": false,
+      "hidden": true
+    },
+    {
+      "key": "viewCentersport",
+      "label": "Central display area",
+      "type": "choice",
+      "default": "off",
+      "options": [
+        [
+          "off",
+          "Off"
+        ],
+        [
+          "waze",
+          "Waze map"
+        ],
+        [
+          "map",
+          "Map view"
+        ]
+      ],
+      "hidden": true
+    },
+    {
       "key": "rightSide",
       "label": "Right side",
       "type": "choice",
@@ -194,6 +314,7 @@
     },
     {
       "key": "inComfort",
+      "hidden": true,
       "label": "In Comfort",
       "type": "choice",
       "default": "m340",
@@ -210,6 +331,7 @@
     },
     {
       "key": "inSport",
+      "hidden": true,
       "label": "In Sport",
       "type": "choice",
       "default": "m340",
@@ -226,6 +348,7 @@
     },
     {
       "key": "inEco",
+      "hidden": true,
       "label": "In Eco Pro",
       "type": "choice",
       "default": "m340",
@@ -286,6 +409,7 @@
     },
     {
       "key": "mapInTheme",
+      "hidden": true,
       "label": "Show Waze map inside the theme",
       "type": "bool",
       "default": false
@@ -305,6 +429,20 @@
           "km/h, В°C, bar"
         ]
       ]
+    },
+    {
+      "key": "speedUnits",
+      "label": "Speed",
+      "type": "choice",
+      "default": null,
+      "options": [["kmh", "km/h"], ["mph", "mph"]]
+    },
+    {
+      "key": "distanceUnits",
+      "label": "Distance",
+      "type": "choice",
+      "default": null,
+      "options": [["km", "km"], ["mi", "mi"]]
     },
     {
       "key": "tempUnits",
@@ -347,20 +485,46 @@
       ]
     },
     {
-      "key": "clock",
-      "label": "Clock",
+      "key": "boostUnits",
+      "label": "Boost pressure",
       "type": "choice",
-      "default": "12h",
-      "options": [
-        [
-          "12h",
-          "12-hour"
-        ],
-        [
-          "24h",
-          "24-hour"
-        ]
-      ]
+      "default": null,
+      "options": [["speed", "Match speed"], ["bar", "bar"], ["psi", "psi"], ["kpa", "kPa"]]
+    },
+    {
+      "key": "tyrePressureUnits",
+      "label": "Tyre pressure",
+      "type": "choice",
+      "default": null,
+      "options": [["speed", "Match speed"], ["bar", "bar"], ["psi", "psi"], ["kpa", "kPa"]]
+    },
+    {
+      "key": "powerUnits",
+      "label": "Power",
+      "type": "choice",
+      "default": null,
+      "options": [["hp", "hp"], ["kw", "kW"]]
+    },
+    {
+      "key": "torqueUnits",
+      "label": "Torque",
+      "type": "choice",
+      "default": null,
+      "options": [["nm", "Nm"], ["lbft", "lb-ft"]]
+    },
+    {
+      "key": "fuelConsumptionUnits",
+      "label": "Fuel consumption",
+      "type": "choice",
+      "default": null,
+      "options": [["l100", "L/100 km"], ["mpgUS", "mpg (US)"], ["mpgUK", "mpg (UK)"], ["kmL", "km/L"]]
+    },
+    {
+      "key": "fuelVolumeUnits",
+      "label": "Fuel volume",
+      "type": "choice",
+      "default": null,
+      "options": [["litres", "L"], ["gallons", "US gal"], ["gallonsUK", "UK gal"]]
     },
     {
       "key": "timeZone",

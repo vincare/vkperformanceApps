@@ -83,8 +83,9 @@ function headUnit(stage, o) {
     hu.widgetFn = null;
     hu.settingsRows = [];
     const ctx = hu.ctx = {
-        ui, settings, spec, dataDir: out, log, display, preview: !live,
+        ui, settings, spec, dataDir: out, log, display, preview: !live, simulator: true,
         canvas: (w, h) => display.canvas(w, h),
+        onSimulatedBc(fn) { hu.on('simulated-bc', fn); },
         onTab(fn) { display.onTab = fn; },
         // as kit/mgu.js: the kit's own screen (tabs, page buttons, sheets, scrolling) where the renderer has the app
         onTap(fn) { display.onTap = fn; },
@@ -459,7 +460,7 @@ function runLive(stage, dataDir) {
     settings.onChange(() => send({ t: 'settings', values: values() }));
     hu.on('screens', (stack) => { send({ t: 'screens', stack }); focus(null); });
     hu.on('hmiscreen', (n) => send({ t: 'note', s: n === 'SETTINGS' ? 'The HMI\'s own settings screen opens here on the car: the panel has the settings.' : 'The HMI screen ' + n + ' is not drawn here.' }));
-    send({ t: 'spec', spec: { id: spec.id, title: spec.title, version: spec.version, settings: spec.settings || [], screens: spec.screens || [], backBtnX: spec.backBtnX }, values: values() });
+    send({ t: 'spec', spec: { id: spec.id, title: spec.title, version: spec.version, settings: spec.settings || [], screens: spec.screens || [], backBtnX: spec.backBtnX, hideBackBtn: spec.hideBackBtn }, values: values() });
 
     // the HMI's focus over the shown screen's buttons, for the controller while the app does not hold it
     let focused = null;
@@ -573,16 +574,9 @@ function runLive(stage, dataDir) {
     }
     if (!direct) setInterval(() => replay(manual), 50);
 
-    let bcN = 0;
     process.on('message', (m) => {
         if (m.t === 'set') settings.set(m.k, m.v);
-        else if (m.t === 'bc') {   // a stalk BC-button press: the car bumps its activation counter
-            bcN = (bcN + 1) % 0x7fffffff;
-            hu.feed('de.bmw.infotainment.KombiIF', 'statusKombiSelection', {
-                statusActivationInstrumentPackBC: bcN, statusActivationInstrumentPackContent: 0,
-                statusActivationPreselectInstrumentPack: 'KEINE_VORAUSWAHL', statusBrightnessOffsetInstrumentPack: 0,
-            });
-        }
+        else if (m.t === 'bc') hu.emit('simulated-bc');
         else if (m.t === 'sig') {
             manual = m.mode === 'manual' ? m.v : null;
             if (m.v && typeof m.v.drive === 'string' && m.v.drive !== hu.simDriveMode) {
