@@ -929,8 +929,6 @@ class Display {
             const uw = Math.min(pt.w * k, 96), ux = pt.x * k + pl.ox + (pt.w * k - uw) / 2;
             const uy = pt.y * k + pl.oy + pt.h * k + 7;
             c.fillRect(ux, uy, uw, 4, t.sel || t.accent);
-            c.text('SELECTED', ux + uw / 2, uy + 22, 14, '#ffffff',
-                { align: 'center', font: 'bold', spacing: 1.8, literal: true });
         }
         // the strip's bottom edge continues under the see-through part
         c.fillRect(sx, 0, W - sx, FULL.headH, HMI.headBg);
