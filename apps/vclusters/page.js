@@ -78,7 +78,7 @@ class Page {
         this.menuSelection = MAIN_MENU[0][0];
         this.placeholderPage = null;
         this.diagnosticsPage = 0;
-        this.diagnosticsModelOnly = false;
+        this.diagnosticsFilter = null;
     }
 
     start() {
@@ -243,8 +243,11 @@ class Page {
 
         const modelLog = /BMW vehicle (model|preview)|BMW current vehicle model|VehicleModelProvider/i;
         const generalLog = /cluster-render|refused|stalled|layer .*error|Cluster failed|pixel memory|FATAL|SDK_ERROR|\bBC:|statusKombiSelection|gear selection/i;
-        const modelOnly = this.diagnosticsModelOnly;
-        const lines = logText(file).split('\n').filter((line) => modelLog.test(line) || (!modelOnly && generalLog.test(line)));
+        const filter = this.diagnosticsFilter;
+        const bcLog = /\bBC:|statusKombiSelection/i;
+        const pattern = filter === 'model' ? modelLog : filter === 'bc' ? bcLog : null;
+        const lines = logText(file).split('\n').filter((line) =>
+            pattern ? pattern.test(line) : modelLog.test(line) || generalLog.test(line));
         const rows = [];
         lines.slice(-60).forEach((line) => {
             const wrapped = line.match(/.{1,115}/g);
@@ -254,7 +257,8 @@ class Page {
         const page = Math.min(this.diagnosticsPage, pages - 1);
         const end = rows.length - page * pageSize;
         const visible = rows.slice(Math.max(0, end - pageSize), end);
-        if (!visible.length) visible.push(modelOnly ? 'No BMW model messages recorded yet.' : 'No diagnostic messages recorded yet.');
+        if (!visible.length) visible.push(filter === 'bc' ? 'No BC messages recorded yet.'
+            : filter === 'model' ? 'No BMW model messages recorded yet.' : 'No diagnostic messages recorded yet.');
         visible.forEach((line, i) => cv.text(line, x, 176 + i * 29, 21, '#f1f1f2', font));
 
         const button = (left, title, id, run) => {
@@ -269,10 +273,12 @@ class Page {
                 this.ctx.display.openSheet(qrLogSheet({ file, app: 'vclusters', version: this.ctx.spec.version }));
             });
         }
-        button(x + 525, modelOnly ? 'All messages' : 'BMW model', 'logs-model', () => {
-            this.diagnosticsModelOnly = !modelOnly;
-            this.diagnosticsPage = 0;
-            this.kick();
+        [['model', 'BMW model'], ['bc', 'BC button']].forEach(([id, label], i) => {
+            button(x + 525 + i * 175, filter === id ? 'All messages' : label, 'logs-' + id, () => {
+                this.diagnosticsFilter = filter === id ? null : id;
+                this.diagnosticsPage = 0;
+                this.kick();
+            });
         });
     }
 

@@ -791,7 +791,8 @@ class HudApp {
         if (raw === prev) return;                                        // same value again: not a press
         this.bcLast = raw;
         this.log.info('BC: ' + source + ' ' + prev + ' -> ' + raw);
-        if (prev === undefined || now - (this.bcAt || 0) < 300) return;
+        if (prev === undefined) { this.log.info('BC: initial valid value recorded'); return; }
+        if (now - (this.bcAt || 0) < 300) { this.log.info('BC: ignored inside debounce window'); return; }
         this.bcAt = now;
         const item = this.ctx.settings.item('rightSide');
         if (!item || !item.options || !item.options.length) return;
@@ -890,8 +891,17 @@ class HudApp {
             onAvailability: (available) => { if (!available) liveG.lat = liveG.long = null; },
         });
         const kombi = 'de.bmw.infotainment.KombiIF';
+        this.log.info('BC: watching KombiIF.statusKombiSelection');
+        let bcAvailable, bcGetter;
         this.kombiWatch = this.ctx.signals.watch(kombi, '1', {
-            statusKombiSelection: (v, source) => this._bcFeed(v && v.statusActivationInstrumentPackBC, source),
+            statusKombiSelection: (v, source) => {
+                const raw = v && v.statusActivationInstrumentPackBC;
+                const content = v && v.statusActivationInstrumentPackContent;
+                const summary = 'activation=' + raw + ', content=' + content;
+                if (source === 'event' || summary !== bcGetter) this.log.info('BC: ' + source + ' ' + summary);
+                if (source === 'getter') bcGetter = summary;
+                this._bcFeed(raw, source);
+            },
             statusRangeTankStatus: (v) => {
                 const f = v && v.fluidLevelFuelTank, r = v && v.range;
                 this.fuelL = isNum(f) && f >= 0 && f < 255 ? f : null;
@@ -899,7 +909,11 @@ class HudApp {
             },
         }, this.log, {
             pollMs: 3500,
-            onAvailability: (available) => { if (!available) this.bcLast = undefined; },
+            onAvailability: (available) => {
+                if (available !== bcAvailable) this.log.info('BC: KombiIF ' + (available ? 'available' : 'unavailable'));
+                bcAvailable = available;
+                if (!available) { this.bcLast = undefined; bcGetter = undefined; }
+            },
         });
         const extra = {
             'de.bmw.dass.BeltContactSeatOccupancy': {
@@ -2303,8 +2317,12 @@ class HudApp {
             const refs = new Map();
             this.widgets.forEach((x) => { if (x.w.menuSide === key) refs.set(x.ci + ':' + x.ref, x); });
             if (changing && alpha === 0) {
-                if (this._swapSideMenu(key, menu, target, refs)) menu.current = target;
+                if (this._swapSideMenu(key, menu, target, refs)) {
+                    menu.current = target;
+                    if (key === 'rightSide') this.log.info('BC: right panel layers switched to ' + target);
+                }
                 else {
+                    if (key === 'rightSide') this.log.info('BC: rebuilding layers for right panel ' + target);
                     this._rebuild();
                     return;
                 }
