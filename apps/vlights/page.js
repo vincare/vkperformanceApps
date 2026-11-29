@@ -80,12 +80,7 @@ class Page {
         cv.hideTargetMark = true;
         cv.clear('#000000');
         const bottom = G.pageBottom(cv);
-        const playing = this.core.lamps.playing;
-        G.frame(cv, this.ctx.theme(), [], -1, [
-            this.core.demo() ? { text: 'DEMO', color: '#ffb020' } : null,
-            { text: playing ? (playing + ' RUNNING').toUpperCase() : this.get('armed') ? 'ARMED' : 'OFF',
-                color: playing ? '#ec5968' : this.get('armed') ? '#3ddc84' : '#8a8f9a' },
-        ]);
+        G.frame(cv, this.ctx.theme(), [], -1);
         const panelBottom = bottom + 8 - MENU_BOTTOM_INSET;
         if (this.page === 'welcome') this.welcomePage(cv, panelBottom);
         else if (this.page === 'shows') this.showsPage(cv, panelBottom);

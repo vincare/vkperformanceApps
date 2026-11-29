@@ -38,7 +38,7 @@
     {
       "name": "MAIN",
       "kind": "canvas",
-      "title": "Lights",
+      "title": "VLights",
       "buttons": [
         [
           "BTN_SETTINGS",
