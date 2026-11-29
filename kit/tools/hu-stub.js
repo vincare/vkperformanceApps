@@ -553,6 +553,10 @@ function runLive(stage, dataDir) {
                 controlDisplayEngineMode: cd(v.setup.engine), controlDisplayEPASMode: cd(v.setup.steering),
                 controlDisplayElectronicDamperControlMode: cd(v.setup.chassis),
             });
+            hu.feed('de.bmw.infotainment.misc.MDrive', 'statusMSystem', {
+                qualifierFunctionBrakePedal: 'FUNKTION_VERFUEGBAR_AKTIV',
+                statusBrakePedalSetup: 'KENNLINIE_' + Math.min(3, Math.max(1, v.setup.brake || 1)),
+            });
             hu.feed('de.bmw.infotainment.misc.MDrive', 'statusMConfigurationMDrive', {
                 statusMConfigurationENGMDrive: mc(v.setup.engine), statusMConfigurationEPSMDrive: mc(v.setup.steering),
                 statusMConfigurationVDCMDrive: mc(v.setup.chassis),

@@ -209,6 +209,7 @@ class ClusterRender extends EventEmitter {
             this.backend = ev.backend;
             this.targets = ev.targets;
             this.hostLayers = ev.host_layers === 1 || ev.host_layers === true;
+            this.hostHide = ev.host_hide === 1 || ev.host_hide === true;
             this.ready = true;
             this.backoff = 0;
             this._pump();
@@ -228,12 +229,28 @@ class ClusterRender extends EventEmitter {
         }
     }
 
-    hostMap(rect) {
+    hostMap(rect, hidden = false) {
         if (!this.ready || !this.hostLayers) return false;
         if (!rect) this._send({ op: 'unhost', into: 'panel', target: 'map' });
         else {
             const [x, y, w, h] = rect;
-            this._send({ op: 'host', into: 'panel', target: 'map', x, y, w, h, shown: 1 });
+            const msg = { op: 'host', into: 'panel', target: 'map', x, y, w, h, shown: 1 };
+            if (hidden && this.hostHide) {
+                this._send(Object.assign(msg, { shown: 0, hide: 1 }));
+                return true;
+            }
+            const size = /(?:^|,)\s*map:(\d+)x(\d+)(?:,|$)/.exec(this.targets);
+            if (size) {
+                const sourceW = Number(size[1]), sourceH = Number(size[2]);
+                // Center-crop before scaling, so the map keeps its aspect ratio.
+                const sw = Math.min(sourceW, Math.round(sourceH * w / h));
+                const sh = Math.min(sourceH, Math.round(sourceW * h / w));
+                if (sw >= 64 && sh >= 32) Object.assign(msg, {
+                    src_x: Math.floor((sourceW - sw) / 2), src_y: Math.floor((sourceH - sh) / 2),
+                    src_w: sw, src_h: sh,
+                });
+            }
+            this._send(msg);
         }
         return true;
     }

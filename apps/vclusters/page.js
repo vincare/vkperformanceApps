@@ -32,7 +32,9 @@ const sidebar = require('./sidebar');
 const { logText, qrLogSheet } = require('./kit/qrlog');
 
 const W = 1600, H = 520;
-const INNER_LEFT = 55;
+const INNER_SHIFT = W * 0.02;
+const INNER_LEFT = 55 + INNER_SHIFT;
+const INNER_SPLIT = 626 + INNER_SHIFT;
 const MENU_BOTTOM_INSET = 10;
 const VIEW_TITLES = {
     configure: 'View in instrument cluster',
@@ -210,8 +212,9 @@ class Page {
     instrumentHeader(cv) {
         const title = this.pageTitle();
         const display = this.ctx.display;
+        const inner = !this.hud || this.instrumentOpen || !!this.placeholderPage;
         if (display) display.drawHeader = (chrome, geometry, sheet) =>
-            menuStyle.header(chrome, geometry, sheet && sheet.title || title);
+            menuStyle.header(chrome, geometry, sheet && sheet.title || title, inner && !sheet ? geometry.width * 0.02 : 0);
         if (!cv.chrome && this.nativeTitle !== title) {
             this.nativeTitle = title;
             this.ctx.ui.text('MAIN_TITLE', title);
@@ -402,7 +405,8 @@ class Page {
     }
 
     emptyMenuPage(cv, top, panelBottom) {
-        menuStyle.panel(cv, INNER_LEFT - 6, top, 629 - (INNER_LEFT - 6), panelBottom - top);
+        const left = INNER_LEFT - 6;
+        menuStyle.panel(cv, left, top, 629 + INNER_SHIFT - left, panelBottom - top);
         this.drawMenuBack(cv);
     }
 
@@ -472,19 +476,22 @@ class Page {
     drawMenuBack(cv) {
         const y = 258 + H * 0.08;
         const place = cv.chrome && cv.place;
-        const screenX = place ? 24 + place.w * 0.025 : 0;
-        const x = place ? (screenX - place.ox) / place.scale : 14 + W * 0.025;
+        const screenX = place ? 24 + place.w * 0.025 : 14 + W * 0.025;
+        const scale = place ? place.scale : 1;
+        const origin = place ? place.ox : 0;
+        const x = (screenX - origin) / scale;
+        const chevron = (canvas, tip, center) => {
+            canvas.line(tip + 18, center - 17, tip, center, 4, '#d5d8df');
+            canvas.line(tip, center, tip + 18, center + 17, 4, '#d5d8df');
+        };
         if (place && this.ctx.display) {
-            this.ctx.display.drawBackIndicator = (chrome, current) => {
-                const cy = y * current.scale + current.oy;
-                chrome.line(screenX + 12, cy - 12, screenX, cy, 3, '#d5d8df');
-                chrome.line(screenX, cy, screenX + 12, cy + 12, 3, '#d5d8df');
-            };
-        } else {
-            cv.line(x + 12, y - 12, x, y, 3, '#d5d8df');
-            cv.line(x, y, x + 12, y + 12, 3, '#d5d8df');
-        }
-        cv.target(x - 13, y - 29, 35, 58, () => this.backFromMenu(), 'instrument-back', 0);
+            this.ctx.display.drawBackIndicator = (chrome, current) =>
+                chevron(chrome, screenX, y * current.scale + current.oy);
+        } else chevron(cv, x, y);
+
+        const left = (Math.max(0, screenX - 34) - origin) / scale;
+        const right = Math.min(INNER_LEFT - 10, x + 58 / scale);
+        cv.target(left, y - 48 / scale, right - left, 96 / scale, () => this.backFromMenu(), 'instrument-back', 0, true);
     }
 
     openViewMenu(menu, row) {
@@ -494,7 +501,7 @@ class Page {
     }
 
     instrumentSettings(cv, top, panelBottom) {
-        const left = INNER_LEFT, split = 626, right = W - 48;
+        const left = INNER_LEFT, split = INNER_SPLIT, right = W - 48;
         const x = left - 10, width = split - x - 27;
         const menu = this.viewMenu;
         const profile = this.get('viewProfile');
@@ -632,7 +639,7 @@ class Page {
     }
 
     unitsPage(cv, top, panelBottom) {
-        const left = INNER_LEFT - 10, split = 626, right = W - 48;
+        const left = INNER_LEFT - 10, split = INNER_SPLIT, right = W - 48;
         const x = left, width = split - x - 27, panelHeight = panelBottom - top;
         const focus = this.ctx.display && this.ctx.display.focusKey || '';
         const group = UNIT_GROUPS.find((item) => item.id === this.unitsCategory);

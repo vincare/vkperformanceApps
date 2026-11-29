@@ -344,7 +344,9 @@ void main() {
         float left = smoothstep(205.0, 211.0, p.x) * (1.0 - smoothstep(739.0, 745.0, p.x));
         float right = smoothstep(1165.0, 1171.0, p.x) * (1.0 - smoothstep(1708.0, 1714.0, p.x));
         float trim = max(left, right) * (1.0 - smoothstep(628.0, 633.0, p.y));
-        float center = smoothstep(580.0, 584.0, p.x) * (1.0 - smoothstep(1436.0, 1440.0, p.x));
+        // Leave the verified OEM gear slot (x 1380..1460, y 660..720) clear.
+        // On ID7, covering that slot can make the KOMBI draw a box over the right dial.
+        float center = smoothstep(580.0, 584.0, p.x) * (1.0 - smoothstep(1376.0, 1380.0, p.x));
         a *= mix(1.0, max(trim, center), smoothstep(603.0, 604.0, p.y));
     }
     gl_FragColor = vec4(u_color.rgb, a);

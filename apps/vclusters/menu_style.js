@@ -61,10 +61,10 @@ function titleRule(cv, x, y, w) {
     cv.fillRect(x + 6, y, w - 12, 1, '#c8ccd2');
 }
 
-function header(cv, geometry, title) {
+function header(cv, geometry, title, inset = 0) {
     const { left, height, width, titleLimit } = geometry;
     const size = 34;
-    const x = left + 18;
+    const x = left + 18 + inset;
     const end = Math.min(titleLimit, Math.max(left + 400, x + cv.textWidth(title, size, font) + 24));
     cv.fillRect(left, 0, end - left, height, '#000000');
     cv.clip(x, 0, end - x, height);
@@ -72,7 +72,7 @@ function header(cv, geometry, title) {
     cv.noclip();
     cv.fillRect(0, height - 4, width, 4, '#000000');
     if (left > 16) titleRule(cv, 3, height - 3, left - 7);
-    titleRule(cv, left + 7, height - 3, width - left - 27);
+    titleRule(cv, left + 7 + inset, height - 3, width - left - 27 - inset);
     return end;
 }
 

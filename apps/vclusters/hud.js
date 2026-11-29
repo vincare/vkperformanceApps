@@ -314,9 +314,11 @@ const PLACE_KEYS = ['hudX', 'hudY', 'hudScale'];
 // (0.17.4: "Leave BMW's bottom strip clear" is gone. Since 0.17.0 every cluster theme ends above BMW's strip anyway;
 // its squeeze to 662 / 720 only lifted the theme off the bottoms of BMW's own gauges, car photo Nov 14 2026.)
 // settings that only change what a text shows (the next tick paints it), no rebuild
-const BC_WIDGETS = ['setup', 'engine', 'trip', 'gmeter', 'powerTorque'];
-const BC_ECHO_MS = 90;
+const BC_WIDGETS = ['setup', 'engine', 'trip', 'gmeter'];
+const BC_STALK_MASK = 0x40;       // observed on a BMW M340i G20
 const LIVE_KEYS = ['warnOil', 'warnCoolant', 'warnBoost', 'badge', 'badgeBMW', 'gFlipLat', 'gFlipLong', 'gRange', 'gTrail'];
+const UNIT_KEYS = new Set(['units', 'speedUnits', 'distanceUnits', 'tempUnits', 'pressureUnits', 'boostUnits',
+    'tyrePressureUnits', 'powerUnits', 'torqueUnits', 'fuelConsumptionUnits', 'fuelVolumeUnits', 'timeZone']);
 // g (after cauliflowermossgrape's G-Force, MIT, idea only): a sample over G_BAD is a bad reading, not a corner;
 // the rest are averaged over G_AVG_MS so kerbs and potholes don't throw the dot about
 const G_BAD = 3;
@@ -428,20 +430,16 @@ function driveVariantOf(raw) {
     return /PLUS|EXPERT/i.test(v) ? 'plus' : /INDIVID/i.test(v) ? 'individual' : null;
 }
 
-/** The M theme's setup rows: what each part is set to in a drive mode (they follow the mode buttons). */
-const SETUP = {
+/** Sample rows for the simulator. On the car every system needs its own reported value. */
+const DEMO_SETUP = {
     eco:       { engine: 'EFFICIENT', chassis: 'COMFORT', steering: 'COMFORT', gearbox: 'EFFICIENT', brake: 'COMFORT' },
     comfort:   { engine: 'COMFORT', chassis: 'COMFORT', steering: 'COMFORT', gearbox: 'COMFORT', brake: 'COMFORT' },
     sport:     { engine: 'SPORT', chassis: 'SPORT', steering: 'SPORT', gearbox: 'SPORT', brake: 'SPORT' },
     sportplus: { engine: 'SPORT PLUS', chassis: 'SPORT', steering: 'SPORT', gearbox: 'SPORT PLUS', brake: 'SPORT' },
-    // the car reports only that an Individual setup is on, not what each part is set to (no signal found yet);
-    // live M Configuration values (setupLive) override each row when the car reports them
-    individual: { engine: 'INDIVIDUAL', chassis: 'INDIVIDUAL', steering: 'INDIVIDUAL', gearbox: 'INDIVIDUAL', brake: 'INDIVIDUAL' },
 };
-const SETUP_LEVEL = { EFFICIENT: 1, COMFORT: 1, SPORT: 2, 'SPORT PLUS': 3, INDIVIDUAL: 0, 'N/A': 0 };
-// a row's label per level (1..3); the first is what the M setup calls its mildest mode (Efficient on the engine)
-const SETUP_TEXT = { engine: ['EFFICIENT', 'SPORT', 'SPORT PLUS'], chassis: ['COMFORT', 'SPORT', 'SPORT PLUS'],
-    steering: ['COMFORT', 'SPORT', 'SPORT PLUS'], brake: ['COMFORT', 'SPORT', 'SPORT'] };
+const SETUP_LEVEL = { EFFICIENT: 1, COMFORT: 1, SPORT: 2, 'SPORT PLUS': 3, 'N/A': 0 };
+const SETUP_TEXT = { engine: ['COMFORT', 'SPORT', 'SPORT PLUS'], chassis: ['COMFORT', 'SPORT', 'SPORT PLUS'],
+    steering: ['COMFORT', 'SPORT', 'SPORT PLUS'], brake: ['CURVE 1', 'CURVE 2', 'CURVE 3'] };
 const SETUP_CAP = { engine: 3, chassis: 3, steering: 2, brake: 2 };   // how many segments that row can light
 
 /** A setup enum name or number, normalised to a number (NaN when nothing usable). */
@@ -454,29 +452,21 @@ function setupEnum(raw, names) {
 }
 // ControlDisplayMode (controlDisplayMSystems): KOMFORT 1, SPORT 2, SPORT_PLUS 3; FREI 0 / DUNKELSCHALTUNG 4 / invalid 7
 const setupCdIdx = (raw) => { const n = setupEnum(raw, { KOMFORT: 1, COMFORT: 1, SPORT: 2, SPORT_PLUS: 3, SPORTPLUS: 3 }); return n === 1 || n === 2 || n === 3 ? n : 0; };
-// StatusMConfiguration ENG/EPS/VDC (and BRPD's KENNLINIE): COMFORT 1, SPORT 2, SPORTPLUS/KENNLINIE3 4; *_NICHT_BEDIENBAR 9/10/12
+// Active MDrive display: COMFORT 1, SPORT 2, SPORTPLUS/KENNLINIE3 4.
 const setupMcIdx = (raw) => {
-    const n = setupEnum(raw, { COMFORT: 1, KOMFORT: 1, KENNLINIE1: 1, SPORT: 2, KENNLINIE2: 2, SPORTPLUS: 4, SPORT_PLUS: 4, KENNLINIE3: 4 });
+    const n = setupEnum(raw, { COMFORT: 1, KOMFORT: 1, KENNLINIE1: 1, SPORT: 2, KENNLINIE2: 2, SPORTPLUS: 4,
+        SPORT_PLUS: 4, KENNLINIE3: 4, FUNKTIONSSCHNITTSTELLE_IST_NICHT_VERFUEGBAR: 13 });
     if (n === 1 || n === 2) return n;
     if (n === 4) return 3;
-    if (n === 9 || n === 10 || n === 12 || n === 13 || n === 14 || n === 15) return -1;   // *_NICHT_BEDIENBAR / interface n/a / error / unpopulated: the row shows N/A
+    if (n === 13) return -1;
     return 0;
 };
-/** The GRB enum as { t, l }: D1-D3 and S1-S3, -1 when not operable. */
-function setupGrb(raw) {
-    if (raw == null) return null;
-    const n = typeof raw === 'string' ? (/^\d+$/.test(raw.trim()) ? Number(raw.trim()) : { D1: 1, D2: 2, D3: 4, S1: 17, S2: 18, S3: 20 }[raw.trim().toUpperCase()]) : raw;
-    const t = { 1: 'D1', 2: 'D2', 4: 'D3', 17: 'S1', 18: 'S2', 20: 'S3' }[n];
-    if (t) return { t, l: { 1: 1, 2: 2, 4: 3, 17: 1, 18: 2, 20: 3 }[n] };
-    if (n === 33 || n === 34 || n === 36 || n === 49 || n === 50 || n === 52) return { t: 'N/A', l: 0 };   // *_NICHT_BEDIENBAR
-    return null;
-}
-/** One M Setup row's live value from an enum level: { t, l } for the text and the segment, null to leave it. */
+/** One M Setup row's live value from an enum level, or null when the signal provides no value. */
 function setupRow(sys, idx) {
     if (!idx) return null;
     if (idx < 0) return { t: 'N/A', l: 0 };
     const cap = SETUP_CAP[sys] || 3;
-    return { t: (SETUP_TEXT[sys] || SETUP_TEXT.engine)[Math.min(idx, cap) - 1], l: Math.min(idx, cap) };
+    return { t: SETUP_TEXT[sys][idx - 1], l: Math.min(idx, cap) };
 }
 
 function driveModeOf(raw) {
@@ -575,8 +565,7 @@ class HudApp {
         this.tripMs = 0;                 // ms moving, for {{avgSpeed}}
         this.tripT = 0;
         this.viewProfile = 'road';
-        this.bcSelection = {};
-        this.bcTransition = null;
+        this.bcStalkDown = null;
         this.bcProbeWatches = [];
         this.driveMode = null;           // 'comfort' | 'sport' | 'eco', once the car has said
         this.driveRaw = null;            // a drive mode value the car sent that we don't know (shown in the status)
@@ -584,7 +573,9 @@ class HudApp {
         this.carUnits = { press: null, temp: null, psiSeen: false };   // the car's display units, for the TPMS values
         this.program = null;             // 'S' / 'M' from the MDrive gearbox display, else null (D)
         this.gradeMode = null;           // the same display for the shift grades: D / S / M, null while unknown
-        this.setupLive = {};             // M Setup rows as the car reports them: engine/chassis/steering/brake/gearbox -> { t, l }
+        this.setupLive = {};             // per-system values from controlDisplayMSystems
+        this.setupMDrive = {};           // per-system values from controlDisplayMSystemsMDrive
+        this.setupBrake = null;          // statusMSystem: actual brake pedal curve and its availability
         this.fuelL = null; this.rangeKm = null; this.ambient = null;   // KombiIF tank / range, outside temperature
         this.trip = { odo: null, dist: null, speed: null };            // TRIP DATA: odometer km, INDIVIDUAL trip km, avg km/h
         this.tyres = { p: {}, t: {} };                                  // TPMS pressure (bar) and temperature (C) per corner FL FR RL RR
@@ -640,6 +631,13 @@ class HudApp {
             // a theme or layout picked anywhere (the page asks first, the kit's All settings list doesn't): no longer stepping aside
             if (['hudLayout', 'inComfort', 'inSport', 'inEco', 'byMode'].indexOf(key) >= 0 && this.screen.yielded) this.screen.release();
             if (PLACE_KEYS.indexOf(key) >= 0) this._guard('place', () => this._place());
+            else if (UNIT_KEYS.has(key)) {
+                // The next render tick resolves the new labels on existing layers.
+                // Bypass the text throttle for that tick, keeping the pixel diff cache.
+                this.widgets.forEach((x) => {
+                    if (x.w.type === 'text' || x.w.type === 'atext') x.lastPaint = 0;
+                });
+            }
             else if (LIVE_KEYS.indexOf(key) >= 0) this.widgets.forEach((x) => { x.last = null; });
             else if (this.sideMenus && this.sideMenus[key]) {
                 if (key === 'rightSide' && this.client.ready && !this.layoutFade) {
@@ -907,32 +905,21 @@ class HudApp {
             (prior === undefined ? '(initial)' : prior) + ' -> ' + raw.slice(0, 220));
     }
 
-    // Getter replies establish a baseline only. Delayed replies can otherwise replay
-    // a selection that the notifier has already delivered.
-    _bcFeed(selection, source, now = Date.now()) {
-        const previous = this.bcSelection;
-        const changed = [];
-        for (const [field, max] of [['bc', 0x7ffffffe], ['content', 0xfffe]]) {
-            const value = selection[field];
-            if (!Number.isInteger(value) || value < 0 || value > max) continue;
-            if (source !== 'event' && previous[field] !== undefined) continue;
-            if (previous[field] !== undefined && previous[field] !== value) changed.push(field);
-            previous[field] = value;
-        }
-        if (source !== 'event' || !changed.length || this.viewProfile !== 'sport') return;
-        const last = this.bcTransition;
-        // A selection can arrive in two notifications, one per field. Merge the
-        // companion update once; another change in an already seen field advances.
-        if (last && now - last.at < BC_ECHO_MS && changed.every((field) => !last.fields.includes(field))) {
-            last.fields.push(...changed);
-            return;
-        }
-        this.bcTransition = { at: now, fields: changed };
+    _bcFeed(value, source) {
+        const stalks = value && value.operationColumnStalks;
+        // The field is notifier-only. 0xff is the schema's default, not a switch state.
+        if (source !== 'event' || !Number.isInteger(stalks) || stalks < 0 || stalks >= 0xff) return;
+        const wasDown = this.bcStalkDown;
+        const down = (stalks & BC_STALK_MASK) !== 0;
+        // Track the bit in ROAD too, so a hold across a mode change stays a single press.
+        this.bcStalkDown = down;
+        if (wasDown !== false || !down) return;
+        this.log.info('BC: Light rising edge (0x' + stalks.toString(16) + ')');
         this._nextBcWidget();
     }
 
     _nextBcWidget() {
-        if (this.viewProfile !== 'sport') return;
+        if (this.viewProfile !== 'sport' || this.activeName !== 'm340') return;
         const current = this.setting('rightSide');
         const next = BC_WIDGETS[(BC_WIDGETS.indexOf(current) + 1) % BC_WIDGETS.length];
         this.log.info('BC: SPORT right panel ' + current + ' -> ' + next);
@@ -1087,16 +1074,11 @@ class HudApp {
             onAvailability: (available) => { if (!available) liveG.lat = liveG.long = null; },
         });
         const kombi = 'de.bmw.infotainment.KombiIF';
-        this.log.info('BC: observing read-only candidate signals; no on-car confirmation yet');
+        this.log.info('BC: physical input uses the Light stalk notifier (bit 0x40); other signals are diagnostic');
         let bcAvailable;
         const selectionLog = {}, configLog = {};
         this.kombiWatch = this.ctx.signals.watch(kombi, '1', {
-            statusKombiSelection: (v, source) => {
-                const raw = v && v.statusActivationInstrumentPackBC;
-                const content = v && v.statusActivationInstrumentPackContent;
-                this._bcCandidate('KombiIF.statusKombiSelection', v, source, selectionLog);
-                this._bcFeed({ bc: raw, content }, source);
-            },
+            statusKombiSelection: (v, source) => this._bcCandidate('KombiIF.statusKombiSelection', v, source, selectionLog),
             statusBordcomputerAverage: (v) => this._fuelAverageFeed(v),
             statusConfigurationKombi5: (v, source) => {
                 this._bcCandidate('KombiIF.statusConfigurationKombi5', v, source, configLog);
@@ -1111,8 +1093,6 @@ class HudApp {
             onAvailability: (available) => {
                 if (available !== bcAvailable) {
                     this.log.info('BC: KombiIF ' + (available ? 'available' : 'unavailable'));
-                    this.bcSelection = {};
-                    this.bcTransition = null;
                     bcAvailable = available;
                 }
                 if (!available) { this.fuelAverageL100 = null; this.fuelAverageAt = 0; this.fuelL = null; }
@@ -1134,8 +1114,23 @@ class HudApp {
             'de.bmw.infotainment.hmi.hmicontext.HMIContext', 'HMI_CID', 'currentICWidget');
         watchCandidate('HMIContext2.currentICWidget',
             'de.bmw.infotainment.hmi.hmicontext2.HMIContext2', '1', 'currentICWidget');
-        watchCandidate('Light.IndicatorSteeringColumnComplete.operationColumnStalks',
-            'de.bmw.body.Light', '1', 'IndicatorSteeringColumnComplete');
+        const stalkName = 'Light.IndicatorSteeringColumnComplete.operationColumnStalks';
+        const stalkLog = {};
+        let stalkAvailable;
+        this.bcProbeWatches.push(this.ctx.signals.watch('de.bmw.body.Light', '1', {
+            IndicatorSteeringColumnComplete: (v, source) => {
+                this._bcCandidate(stalkName, v, source, stalkLog);
+                this._bcFeed(v, source);
+            },
+        }, this.log, {
+            onAvailability: (available) => {
+                if (available === stalkAvailable) return;
+                stalkAvailable = available;
+                stalkLog.last = undefined;
+                this.bcStalkDown = null;
+                this.log.info('BC: ' + stalkName + ' ' + (available ? 'available' : 'unavailable'));
+            },
+        }));
         const extra = {
             'de.bmw.dass.BeltContactSeatOccupancy': {
                 StatusBeltContactSeatOccupying: (v) => { this.rearBelts = v; },
@@ -1175,8 +1170,7 @@ class HudApp {
                     this._diag('MDrive', v);
                     // the Control Display's read of M Setup: engine / damper (chassis) / steering modes per system
                     for (const [sys, fld] of [['engine', 'controlDisplayEngineMode'], ['chassis', 'controlDisplayElectronicDamperControlMode'], ['steering', 'controlDisplayEPASMode']]) {
-                        const row = setupRow(sys, setupCdIdx(v && v[fld]));
-                        if (row) this.setupLive[sys] = row;
+                        this.setupLive[sys] = setupRow(sys, setupCdIdx(v && v[fld]));
                     }
                     const m = mEngineModeOf(v);
                     if (!m || this.fesWorks) return;
@@ -1184,16 +1178,23 @@ class HudApp {
                     this.mDrive = true;
                     this._driveMode(m.mode, m.variant, 'M Drive ' + JSON.stringify(v && typeof v === 'object' ? v.controlDisplayEngineMode : v));
                 },
-                // the M Configuration status: each system's actual setting (incl. brake pedal feel and the
-                // gearbox drivelogic), what the cluster's M Setup rows show under Sport Individual too
-                statusMConfigurationMDrive: (v) => {
-                    for (const [sys, fld] of [['engine', 'statusMConfigurationENGMDrive'], ['chassis', 'statusMConfigurationVDCMDrive'],
-                            ['steering', 'statusMConfigurationEPSMDrive'], ['brake', 'statusMConfigurationBRPDMDrive']]) {
-                        const row = setupRow(sys, setupMcIdx(v && v[fld]));
-                        if (row) this.setupLive[sys] = row;
+                controlDisplayMSystemsMDrive: (v) => {
+                    this._diag('M Systems display', v);
+                    for (const [sys, suffix] of [['engine', 'ENG'], ['chassis', 'VDC'], ['steering', 'EPS'], ['brake', 'BRPD']]) {
+                        this.setupMDrive[sys] = setupRow(sys, setupMcIdx(v && v['controlDisplayMSystems' + suffix + 'MDrive']));
                     }
-                    const grb = setupGrb(v && v.statusMConfigurationGRBMDrive);
-                    if (grb) this.setupLive.gearbox = grb;
+                },
+                statusMSystem: (v) => {
+                    const qualifier = setupEnum(v && v.qualifierFunctionBrakePedal, { FUNKTION_VERFUEGBAR_BEREIT: 1,
+                        FUNKTION_NICHT_VERFUEGBAR_FEHLER: 6, FUNKTION_VERFUEGBAR_AKTIV: 9,
+                        FUNKTIONSSCHNITTSTELLE_IST_NICHT_VERFUEGBAR: 14 });
+                    const curve = setupEnum(v && v.statusBrakePedalSetup, { KENNLINIE_1: 1, KENNLINIE_2: 2, KENNLINIE_3: 3 });
+                    this._diag('Brake pedal', v, ['qualifierFunctionBrakePedal', 'statusBrakePedalSetup']);
+                    if (qualifier === 14) this.setupBrake = setupRow('brake', -1);
+                    else if (qualifier === 6) this.setupBrake = { t: '--', l: 0 };
+                    else if (qualifier === 1 || qualifier === 9) {
+                        this.setupBrake = [1, 2, 3].includes(curve) ? setupRow('brake', curve) : { t: '--', l: 0 };
+                    } else this.setupBrake = null;
                 },
                 dataDisplayGearbox: (v) => {
                     const raw = v && v.displayProgramGearbox;
@@ -1295,13 +1296,15 @@ class HudApp {
         });
         if (ci === 0) c.on('hosting', (target, into, state) => {
             if (target !== 'map' || into !== 'panel') return;
-            this.mapHostLive = !!this.mapHostRect && state === 'live';
+            this.mapHostLive = !!this.mapHostRect && !this.mapHostHidden && state === 'live';
             if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
         });
         c.on('disconnected', () => {
             if (ci === 0) {
                 this.mapHostRect = null;
+                this.mapHostHidden = false;
                 this.mapHostLive = false;
+                if (this.mapLive && this.mapShown) this._mapLive();
             }
             this.log.warn('cluster-render disconnected' + tag + ', client will retry'); this._status(); });
         c.on('layer', (ref, state, reason) => {
@@ -1407,13 +1410,18 @@ class HudApp {
         const sport = this.viewProfile === 'sport';
         const selected = this.setting(sport ? 'viewCentersport' : 'viewCenterroad');
         const available = this.started && !this.vstate.hold() && !this.claimBy && !(this.screen && this.screen.yielded);
-        const hosting = sport && available && selected === 'waze' && this.mapLayout &&
+        const canHost = sport && available && this.mapLayout &&
             this.client.ready && this.client.hostLayers && this.activeName === 'm340';
-        const rect = hosting ? this.mapWindow : null;
-        if (rect !== this.mapHostRect) {
+        const hosting = canHost && selected === 'waze';
+        // Keep the producer off the native map slot while its asynchronous disable is in flight.
+        const hidden = !!(canHost && !hosting && this.client.hostHide);
+        const rect = (hosting || hidden) ? this.mapWindow : null;
+        if (rect !== this.mapHostRect || hidden !== this.mapHostHidden) {
             this.mapHostRect = rect;
+            this.mapHostHidden = hidden;
             this.mapHostLive = false;
-            if (this.client.ready && (rect || this.client.hostLayers)) this.client.hostMap(rect);
+            if (this.mapLive && this.mapShown) this._mapLive();
+            if (this.client.ready && (rect || this.client.hostLayers)) this.client.hostMap(rect, hidden);
         }
         this.waze.want(!available || (sport && selected === 'waze' && !hosting) ? null
             : selected === 'waze' ? (sport ? 'panel' : 'map') : 'off');
@@ -1766,8 +1774,6 @@ class HudApp {
         this.log.info('drive mode ' + MODE_NAME[m] + (variant ? ' ' + variant : '') + ' (' + raw + ')');
         this.driveMode = m; this.driveVariant = variant;
         this.viewProfile = m === 'sport' ? 'sport' : 'road';
-        this.bcSelection = {};
-        this.bcTransition = null;
         const next = this._layoutName();
         if (next !== this.activeName) this._rebuild(this.activeName === 'off' && next === 'm340' && m === 'sport');
         else this._status();
@@ -2197,17 +2203,16 @@ class HudApp {
         return Math.round(scaleFrac(us ? v * 0.621371 : v, SPEED_SCALE[us ? 'us' : 'metric']) * 8);
     }
 
-    /** The setup rows for the drive mode now, or null before the car has said. The car's own per-system values
-     *  (M Systems / M Configuration: setupLive) win over the mode's table row for row, so Sport Individual shows
-     *  each system's real setting instead of "INDIVIDUAL" everywhere. */
+    /** Prefer active per-system display values. A missing row is shown as -- on the car. */
     _setup() {
-        const base = !this.driveMode ? {}
-            : this.driveVariant === 'individual' ? SETUP.individual
-            : SETUP[this.driveMode === 'sport' && this.driveVariant === 'plus' ? 'sportplus' : this.driveMode] || {};
-        const out = {};
-        for (const k in SETUP_TEXT) { const e = this.setupLive[k] || base[k]; if (e) out[k] = e; }
-        if (this.setupLive.gearbox) out.gearbox = this.setupLive.gearbox; else if (base.gearbox) out.gearbox = base.gearbox;
-        return this.driveMode || Object.keys(this.setupLive).length ? out : null;
+        const mode = this.driveMode === 'sport' && this.driveVariant === 'plus' ? 'sportplus' : this.driveMode;
+        const out = this.car.data().demo ? Object.assign({}, DEMO_SETUP[mode]) : {};
+        Object.keys(SETUP_TEXT).forEach((key) => {
+            const row = this.setupLive[key] || this.setupMDrive[key];
+            if (row) out[key] = row;
+        });
+        if (this.setupBrake) out.brake = this.setupBrake;
+        return out;
     }
 
     /** {{token}} -> display text. */
@@ -2337,9 +2342,9 @@ class HudApp {
             case 'driveStage': {
                 const d = this.car.data();
                 if (tok === 'driveStage' && (d.stage === 'P' || d.stage === 'R' || d.stage === 'N')) return d.stage;
-                if (d.stage !== 'D' || !isNum(d.gear) || d.gear <= 0 || d.gearGuessed) return '';
-                if (tok === 'driveGear') return String(d.gear);
-                return this._program(d) === 'D' ? 'D' : 'M';
+                if (d.stage !== 'D') return '';
+                if (tok === 'driveStage') return this._program(d);
+                return Number.isInteger(d.gear) && d.gear > 0 && d.gear <= 10 && !d.gearGuessed ? String(d.gear) : '';
             }
             case 'stage': {          // the selector letter alone: P R N, or D / S / M by the shifter programme
                 const d = this.car.data();
@@ -2621,12 +2626,20 @@ class HudApp {
             const { w } = x;
             x.mapBase = base;
             x.mapBackdrop = Buffer.from(base);
-            for (let y = top; y < top + height; y++) {
-                const start = ((y - w.y) * w.w + left - w.x) * 4;
+            // cluster-render draws the hosted video under the theme's layers. Reuse
+            // this RGBA layer for the black fade, keeping the map pixels intact.
+            const edgeVisibility = (index, size, fraction) => {
+                const distance = Math.min(index, size - 1 - index);
+                const t = Math.min(1, distance / (size * fraction));
+                return t * t * (3 - 2 * t);
+            };
+            const sides = Array.from({ length: width }, (_, col) => edgeVisibility(col, width, 0.10));
+            for (let row = 0; row < height; row++) {
+                const vertical = edgeVisibility(row, height, 0.06);
+                const start = ((top + row - w.y) * w.w + left - w.x) * 4;
                 x.mapBackdrop.fill(0, start, start + width * 4);
-                // Keep contrast behind the live gear display.
-                if (y >= 275 && y <= 369) {
-                    for (let i = start + 3; i < start + width * 4; i += 4) x.mapBackdrop[i] = 166;
+                for (let col = 0; col < width; col++) {
+                    x.mapBackdrop[start + col * 4 + 3] = Math.round(255 * (1 - sides[col] * vertical));
                 }
             }
         }
@@ -3276,9 +3289,15 @@ class HudApp {
      */
     _mapLive() {
         this.mapShown = this.setting('mapUp');
-        this.widgets.forEach((x) => { if (!x.sheet && x.c && x.w.holeWhen === 'mapUp') x.c.uniform(x.ref, 'u_hole', this._hole(x.w)); });
+        const setHole = () => this.widgets.forEach((x) => {
+            if (!x.sheet && x.c && x.w.holeWhen === 'mapUp') x.c.uniform(x.ref, 'u_hole', this._hole(x.w));
+        });
+        // Seal the cover before sending the restored texture; open it only
+        // after scheduling the matching artwork patch.
+        if (!this.mapShown) setHole();
         const backdrop = this.widgets.get('m340_photo');
         if (backdrop) this._blitDiff(backdrop, this._sideBackdrop(backdrop));
+        if (this.mapShown) setHole();
         this._status();
     }
 
@@ -3677,12 +3696,15 @@ class HudApp {
             // instead of stepping at the event's own rate
             const dt = x.smT ? Math.min(250, now - x.smT) : 0;
             x.smT = now;
-            x.sm = x.sm === undefined || force ? lvl : x.sm + (lvl - x.sm) * (1 - Math.exp(-dt / 90));
+            const unit = w.lightMarker ? this.unitLabel('fuelConsumption') : w.scaleUnit && this.unitLabel(w.scaleUnit);
+            const rescale = unit !== x.scaleLabel;
+            x.scaleLabel = unit;
+            x.sm = x.sm === undefined || force || rescale ? lvl : x.sm + (lvl - x.sm) * (1 - Math.exp(-dt / 90));
             if (Math.abs(x.sm - lvl) < 0.0006) x.sm = lvl;                // settle on the reading itself
             if (w.lightMarker) {
                 const average = isNum(v) ? lvl : -1;
                 const target = this.fuelScaleFraction(this._fuelInstantL100());
-                x.instant = target === null || !isNum(x.instant) || force ? target
+                x.instant = target === null || !isNum(x.instant) || force || rescale ? target
                     : x.instant + (target - x.instant) * (1 - Math.exp(-dt / 90));
                 const instant = x.instant === null ? -1 : Math.round(x.instant * 400) / 400;
                 const key = average + '|' + instant;

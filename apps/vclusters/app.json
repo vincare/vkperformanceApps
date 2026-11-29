@@ -4,7 +4,7 @@
   "sideTitle": false,
   "title": "VClusters",
   "description": "VClusters: a BMW M3/M4 G80/G82-inspired digital instrument cluster with twin 0–8 rev blades, central gear and speed, M setup rows, side gauges, and the existing live vehicle data.",
-  "version": "1.1.31",
+  "version": "1.1.32",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "loggingId": "VCL1",
   "autostart": true,
@@ -77,7 +77,7 @@
     "de.bmw.body.Light": {
       "_instances": "1",
       "IndicatorSteeringColumnComplete": "s",
-      "_optional": "Read-only observation of operationColumnStalks as a BC candidate; not used to switch widgets."
+      "_optional": "Read-only BC switch input from bit 6 of operationColumnStalks."
     },
     "de.bmw.infrastructure.MileageSupreme": {
       "mileageSupreme": "rs",
@@ -94,7 +94,9 @@
     "de.bmw.infotainment.misc.MDrive": {
       "dataDisplayGearbox": "s",
       "controlDisplayMSystems": "rs",
-      "_optional": "S or M next to the gear; controlDisplayMSystems: an M car's drive mode (issue #8)"
+      "controlDisplayMSystemsMDrive": "rs",
+      "statusMSystem": "rs",
+      "_optional": "Gear programme and read-only per-system M Setup values; some cars do not provide them."
     },
     "de.bmw.infotainment.hmi.hmimediastate.HmiMediaState": {
       "_instances": "HMI_CID",
