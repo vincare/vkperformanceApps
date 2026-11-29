@@ -2763,6 +2763,7 @@ class HudApp {
             c.uniform(ref, 'u_hole3', this._hole(w, 'hole3'));
             c.uniform(ref, 'u_holeR', [this._holeRadius(w)]);
             c.uniform(ref, 'u_gaugeWindows', [w.gaugeWindows ? 1 : 0]);
+            c.uniform(ref, 'u_oemStripTrim', [w.oemStripTrim ? 1 : 0]);
         } else if (w.type === 'box') {
             c.uniform(ref, 'u_size', [w.w, w.h]);
             c.uniform(ref, 'u_fill', rgba(color(t, w.fill || 'panel')));

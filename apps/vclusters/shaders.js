@@ -292,6 +292,7 @@ uniform vec4 u_hole2;
 uniform vec4 u_hole3;
 uniform float u_holeR;
 uniform float u_gaugeWindows;
+uniform float u_oemStripTrim;
 
 // Soft contour windows expose the original cluster beneath the M340i cover.
 float gaugeEdge(vec2 p, vec2 a, vec2 b) {
@@ -342,6 +343,13 @@ void main() {
     if (u_hole2.z > 0.0) a *= holeMask(p, u_hole2, u_holeR);
     if (u_hole3.z > 0.0) a *= holeMask(p, u_hole3, u_holeR);
     if (u_gaugeWindows > 0.5) a *= fuelWindow(p + vec2(0.0, 26.0)) * tempWindow(p + vec2(0.0, 26.0));
+    if (u_oemStripTrim > 0.5) {
+        // Below the main cover, retain only the two masks over the old gauge borders.
+        float left = smoothstep(205.0, 211.0, p.x) * (1.0 - smoothstep(739.0, 745.0, p.x));
+        float right = smoothstep(1165.0, 1171.0, p.x) * (1.0 - smoothstep(1708.0, 1714.0, p.x));
+        float trim = max(left, right) * (1.0 - smoothstep(628.0, 633.0, p.y));
+        a *= mix(1.0, trim, smoothstep(603.0, 604.0, p.y));
+    }
     gl_FragColor = vec4(u_color.rgb, a);
 }
 `;

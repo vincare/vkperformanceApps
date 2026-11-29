@@ -10,10 +10,11 @@
    "x": 0,
    "y": 26,
    "w": 1920,
-   "h": 604,
+   "h": 633,
    "z": 0,
    "color": "bg",
    "gaugeWindows": true,
+   "oemStripTrim": true,
    "holeInset": 0,
    "holeRadius": 0,
    "hole3": [
