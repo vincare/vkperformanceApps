@@ -121,14 +121,14 @@ class Page {
     /* ---------- shared OEM page chrome ---------- */
     /** The small back chevron, the same one the VClusters menus draw. */
     drawMenuBack(cv) {
-        const x = 79, y = 258 + H * 0.08;
+        const x = 47, y = 258 + H * 0.08;
         cv.line(x + 12, y - 12, x, y, 3, '#d5d8df');
         cv.line(x, y, x + 12, y + 12, 3, '#d5d8df');
         cv.target(x - 13, y - 29, 35, 58, () => this.backFromMenu(), 'menu-back', 0);
     }
     /** A page: title + angled rule, the full-height left panel and its split line. */
     pageFrame(cv, panelBottom, title) {
-        const left = 106, top = 119, split = 656, right = W - 48;
+        const left = 80, top = 119, split = 656, right = W - 48;
         const x = left - 10, width = split - x - 27;
         menuStyle.panel(cv, x, top, width, panelBottom - top);
         cv.text(title, left, 73, 36, menuStyle.text, menuStyle.font);
