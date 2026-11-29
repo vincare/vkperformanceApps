@@ -116,10 +116,10 @@ class Page {
     /* ---------- shared OEM page chrome ---------- */
     /** The small back chevron, the same one the VClusters menus draw. */
     drawMenuBack(cv) {
-        const x = 20, y = 258 + H * 0.08;
+        const x = 58, y = 258 + H * 0.08;
         cv.line(x + 12, y - 12, x, y, 3, '#d5d8df');
         cv.line(x, y, x + 12, y + 12, 3, '#d5d8df');
-        cv.target(x - 13, y - 29, 68, 58, () => this.backFromMenu(), 'menu-back', 0);
+        cv.target(x - 10, y - 29, 62, 58, () => this.backFromMenu(), 'menu-back', 0);
     }
     /** A page: title + angled rule, the full-height left panel and its split line. */
     pageFrame(cv, panelBottom, title) {
