@@ -916,12 +916,6 @@ class HudApp {
             },
             // S / M next to the gear: the gearbox status carries no programme on some cars, the M drive display does
             'de.bmw.infotainment.misc.MDrive': {
-                statusMDriveTwo: (v) => {
-                    const state = v && v.statusMDrive2DSC;
-                    if (state === 0 || state === 'KEINE_AENDERUNG') return;
-                    this.stabilityLabel = state === 3 || state === 'DSC_MDM' ? 'MDM'
-                        : state === 1 || state === 'DSC_AUS' ? 'DSC OFF' : '';
-                },
                 // issue #8: an M car's drive mode (M Setup's engine mode). Used unless FES has ever shown a mode other
                 // than Comfort (then this car's FES works and stays in charge)
                 controlDisplayMSystems: (v) => {
@@ -1926,7 +1920,6 @@ class HudApp {
         if (tok.indexOf('tyreP:') === 0) { const v = this._tyre('p', tok.slice(6)); return isNum(v) ? (us ? fix(v * 14.5038, 0) : fix(v, 1)) : '--'; }
         if (tok.indexOf('tyreT:') === 0) { const v = this._tyre('t', tok.slice(6)); return isNum(v) ? String(Math.round(us ? v * 9 / 5 + 32 : v)) : '--'; }
         switch (tok) {
-            case 'stabilityMode': return this.stabilityLabel || '';
             case 'u:pressure': return us ? 'psi' : 'bar';
             case 'intake': { const v = this._raw('intake'); return fix(isNum(v) ? (us ? v * 9 / 5 + 32 : v) : v, 0); }
             case 'boostPeak': { const v = this.boostPeak; return us ? fix(isNum(v) ? v * 14.5038 : v, 1) : fix(v, 2); }

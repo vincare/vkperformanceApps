@@ -174,20 +174,6 @@
    "own": true
   },
   {
-   "id": "stability_status",
-   "type": "text",
-   "x": 840,
-   "y": 674,
-   "w": 240,
-   "h": 42,
-   "z": 4,
-   "text": "{{stabilityMode}}",
-   "font": "trip_roboto_value",
-   "align": "center",
-   "color": "fg",
-   "conn": 2
-  },
-  {
    "id": "setup_engine",
    "type": "text",
    "x": 1487,
