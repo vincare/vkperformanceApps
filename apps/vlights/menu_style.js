@@ -1,0 +1,88 @@
+'use strict';
+
+const path = require('path');
+const fonts = require('./kit/fonts');
+const { setImage } = require('./kit/record');
+const data = require('./kit/pack').open(path.join(__dirname, 'menu_fonts'));
+
+const font = { font: 'vlights-menu', literal: true };
+const text = '#e0e1e4';
+const secondary = '#b5b7be';
+const selection = 0x49560001;
+const divider = 0x49560002;
+let ready = false;
+
+fonts.register(font.font, data.json('regular.json'));
+
+function prepare() {
+    if (ready) return;
+    const width = 512, height = 64;
+    const pixels = Buffer.alloc(width * height * 4);
+    const rule = Buffer.alloc(width * 4);
+    for (let x = 0; x < width; x++) {
+        const horizontal = x / (width - 1);
+        const glow = Math.pow(Math.sin(Math.PI * horizontal), 0.6) * (1 - 0.32 * horizontal);
+        const phase = x * Math.PI / 4.5 + 0.52 * Math.sin(x / 16) + 0.24 * Math.sin(x / 6.7);
+        const wave = (1 + Math.cos(phase)) / 2;
+        const stripe = 0.62 * wave + 0.38 * Math.pow(wave, 3);
+        const fade = Math.min(1, horizontal * 24, (1 - horizontal) * 3.6);
+        rule.set([136, 141, 149, Math.round(144 * fade)], x * 4);
+        for (let y = 0; y < height; y++) {
+            const center = Math.sin(Math.PI * y / (height - 1));
+            const red = Math.round(15 + glow * (13 + center * (48 + 34 * stripe)));
+            pixels.set([red, 4 + Math.round(6 * center * glow), 8 + Math.round(8 * center * glow), 255], (y * width + x) * 4);
+        }
+    }
+    setImage(selection, width, height, pixels);
+    setImage(divider, width, 1, rule);
+    ready = true;
+}
+
+function panel(cv, x, y, w, h) {
+    cv.gradientRect(x, y, w, h, [[0, '#151619'], [0.57, '#121317'], [1, '#101014']]);
+}
+
+function row(cv, x, y, w, h, selected) {
+    prepare();
+    if (selected) {
+        cv.image(selection, x, y, w, h);
+        cv.fillRect(x + 2, y, w - 2, 1, '#75202e');
+        cv.fillRect(x + 2, y + h - 5, w - 4, 3, '#e0283b25');
+        cv.fillRect(x + 1, y + h - 2, w - 2, 2, '#e1374b');
+        cv.fillRect(x, y + 1, 2, h - 3, '#7e202c');
+        cv.fillRect(x + 2, y + 1, 2, h - 3, '#73152550');
+    } else {
+        cv.image(divider, x, y + h - 1, w, 1);
+    }
+}
+
+function titleRule(cv, x, y, w) {
+    cv.quad([[x, y + 3], [x + 6, y], [x + w, y], [x + w - 6, y + 3]], '#969ba4');
+    cv.fillRect(x + 6, y, w - 12, 1, '#c8ccd2');
+}
+
+function profileValue(cv, x, y, w, value) {
+    const h = 35;
+    cv.fillRect(x - 1, y - 1, w + 2, h + 2, '#a4253940');
+    cv.fillRect(x, y, w, h, '#a02d40');
+    cv.fillRect(x + 1, y + 1, w - 2, h - 2, '#110e12');
+    cv.text(value, x + w / 2, y + 25, 23, text, Object.assign({ align: 'center' }, font));
+    cv.quad([[x + w - 11, y + h - 4], [x + w - 4, y + h - 11],
+        [x + w - 4, y + h - 4], [x + w - 11, y + h - 4]], '#ec5968');
+}
+
+function checkbox(cv, x, y, selected) {
+    cv.fillRect(x, y, 22, 22, selected ? '#cf1836' : '#b8bac0');
+    if (selected) {
+        cv.line(x + 4, y + 11, x + 9, y + 17, 3, '#ffffff');
+        cv.line(x + 9, y + 17, x + 19, y + 4, 3, '#ffffff');
+    } else cv.fillRect(x + 1, y + 1, 20, 20, '#111115');
+}
+
+function radio(cv, x, y, selected) {
+    const ink = selected ? '#e35364' : '#afb1b8';
+    cv.arc(x, y, 8, 10, 0, 360, ink);
+    if (selected) cv.circle(x, y, 5, ink);
+}
+
+module.exports = { font, text, secondary, panel, row, titleRule, profileValue, checkbox, radio };
