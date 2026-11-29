@@ -307,10 +307,10 @@ float fuelWindow(vec2 p) {
     d = max(d, gaugeEdge(p, vec2(34.0, 412.0), vec2(91.75, 413.0)));
     d = max(d, gaugeEdge(p, vec2(91.75, 413.0), vec2(96.0, 421.0)));
     d = max(d, gaugeEdge(p, vec2(96.0, 421.0), vec2(181.0, 581.0)));
-    d = max(d, gaugeEdge(p, vec2(181.0, 581.0), vec2(205.0, 628.0)));
-    d = max(d, gaugeEdge(p, vec2(205.0, 628.0), vec2(140.0, 634.0)));
-    d = max(d, gaugeEdge(p, vec2(140.0, 634.0), vec2(49.0, 611.0)));
-    d = max(d, gaugeEdge(p, vec2(49.0, 611.0), vec2(17.0, 564.0)));
+    d = max(d, gaugeEdge(p, vec2(181.0, 581.0), vec2(212.0, 642.0)));
+    d = max(d, gaugeEdge(p, vec2(212.0, 642.0), vec2(140.0, 650.0)));
+    d = max(d, gaugeEdge(p, vec2(140.0, 650.0), vec2(48.0, 624.0)));
+    d = max(d, gaugeEdge(p, vec2(48.0, 624.0), vec2(17.0, 564.0)));
     d = max(d, gaugeEdge(p, vec2(17.0, 564.0), vec2(8.0, 502.0)));
     return smoothstep(-1.5, 1.5, d);
 }
