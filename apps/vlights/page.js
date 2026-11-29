@@ -60,7 +60,7 @@ class Page {
         this.kick();
     }
     backFromMenu() {
-        if (this.viewMenu) { this.openViewMenu(null, null); return true; }
+        if (this.viewMenu) { const p = this.viewMenu; this.viewMenu = null; this.focus(p); this.kick(); return true; }
         if (this.page) { this.page = null; this.kick(); return true; }
         return false;
     }
@@ -86,27 +86,21 @@ class Page {
             { text: playing ? (playing + ' RUNNING').toUpperCase() : this.get('armed') ? 'ARMED' : 'OFF',
                 color: playing ? '#ec5968' : this.get('armed') ? '#3ddc84' : '#8a8f9a' },
         ]);
-        const barY = bottom + 8 - 110;
-        const panelBottom = barY - MENU_BOTTOM_INSET;
+        const panelBottom = bottom + 8 - MENU_BOTTOM_INSET;
         if (this.page === 'welcome') this.welcomePage(cv, panelBottom);
         else if (this.page === 'shows') this.showsPage(cv, panelBottom);
         else if (this.page === 'settings') this.settingsPage(cv, panelBottom);
-        else this.landing(cv, barY);
-        this.menuBar(cv, barY);
+        else this.landing(cv, bottom);
         return this.ctx.ui.image('MAIN_GFX', cv);
     }
 
     /* ---------- the landing: the hero above the bottom main menu ---------- */
-    landing(cv, barY) {
-        this.carFront(cv, W - 880, Math.round((barY - 300) / 2), 760, 280);
-    }
-
-    /* ---------- the bottom main menu, on every screen ---------- */
-    menuBar(cv, y) {
-        const h = 110, w = W / MAIN_MENU.length;
+    landing(cv, bottom) {
+        const h = 110, w = W / MAIN_MENU.length, y = bottom + 8 - h;
         const focus = this.ctx.display && this.ctx.display.focusKey;
         const active = MAIN_MENU.find(([id]) => focus === 'tgt:menu:' + id);
-        const selected = active ? active[0] : (this.page || this.menuSelection);
+        const selected = active ? active[0] : this.menuSelection;
+        this.carFront(cv, W - 880, Math.round((y - 300) / 2), 760, 280);
         menuStyle.panel(cv, 0, y, W, h);
         MAIN_MENU.forEach(([id, title], i) => {
             const x = i * w, center = x + w / 2;
@@ -115,20 +109,23 @@ class Page {
             cv.text(title, center, y + 86, 27, menuStyle.text, Object.assign({ align: 'center' }, menuStyle.font));
             cv.target(x, y, w, h, () => {
                 this.menuSelection = id;
-                if (this.page === id) {
-                    if (this.viewMenu) this.openViewMenu(null, this.viewMenu);
-                    else { this.page = null; this.kick(); }
-                } else {
-                    this.page = id;
-                    this.viewMenu = null;
-                    this.focus(id === 'welcome' ? 'play' : id === 'shows' ? 'show:party' : 'armed');
-                    this.kick();
-                }
+                this.page = id;
+                this.viewMenu = null;
+                this.focus(id === 'welcome' ? 'play' : id === 'shows' ? 'show:party' : 'armed');
+                this.kick();
             }, 'menu:' + id, 0, true);
         });
         cv.fillRect(0, y, W, 1, '#8e929b');
     }
 
+    /* ---------- shared OEM page chrome ---------- */
+    /** The small back chevron, the same one the VClusters menus draw. */
+    drawMenuBack(cv) {
+        const x = 79, y = 258 + H * 0.08;
+        cv.line(x + 12, y - 12, x, y, 3, '#d5d8df');
+        cv.line(x, y, x + 12, y + 12, 3, '#d5d8df');
+        cv.target(x - 13, y - 29, 35, 58, () => this.backFromMenu(), 'menu-back', 0);
+    }
     /** A page: title + angled rule, the full-height left panel and its split line. */
     pageFrame(cv, panelBottom, title) {
         const left = 106, top = 119, split = 656, right = W - 48;
@@ -137,6 +134,7 @@ class Page {
         cv.text(title, left, 73, 36, menuStyle.text, menuStyle.font);
         menuStyle.titleRule(cv, left, 94, right - left);
         cv.fillRect(split, top, 1, panelBottom - top, '#30343c');
+        this.drawMenuBack(cv);
         return { left, top, split, right, x, width };
     }
     /**
