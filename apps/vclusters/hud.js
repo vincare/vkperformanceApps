@@ -264,6 +264,7 @@ const ShiftScore = require('./shift_score');
 const visible = require('./visible');
 const sun = require('./sun');
 const textRaster = require('./hud_text');
+const vehiclePreview = require('./vehicle_preview');
 const { paintIcon } = require('./icons');
 const shaders = require('./shaders');
 const artworkData = require('./hud_data');
@@ -820,36 +821,45 @@ class HudApp {
         this.trip.speed = isNum(s) && s >= 0 && s < 4095 ? s / 10 : null;
     }
 
-    probeVehicleModel() {
+    probeVehicleModel(onChange) {
         if (this.vehicleModelProbe) return;
         const signals = this.ctx.signals;
         const iface = 'de.bmw.infotainment.video.vehiclemodelprovider.VehicleModelProvider';
-        let latest, subscription, lastHash;
+        let latest, subscription, requested;
         const inspect = () => {
-            if (!latest || !subscription || !subscription.proxy || typeof signals.call !== 'function') return;
-            const { hash, size } = latest;
-            if (hash === lastHash) return;
-            lastHash = hash;
-            signals.call(subscription.proxy, 'requestModelData', { startIndex: 0, count: Math.min(size, 64) }, 3000)
-                .then((reply) => {
-                    const data = reply && reply.buffer;
-                    const header = Buffer.isBuffer(data) || Array.isArray(data) || data instanceof Uint8Array ? Buffer.from(data).slice(0, 8) : null;
-                    const kind = !header || !header.length ? 'empty or unavailable'
-                        : header.toString('hex') === '89504e470d0a1a0a' ? 'PNG'
-                        : header.slice(0, 4).toString('ascii') === 'glTF' ? 'binary glTF'
-                        : header.slice(0, 2).toString('hex') === '504b' ? 'ZIP container' : 'unidentified';
-                    this.log.info('BMW vehicle model prefix: ' + kind + ' (' + (reply && reply.result) + ')');
-                })
-                .catch((e) => this.log.info('BMW vehicle model data unavailable: ' + e.message));
+            if (!latest || !subscription || !subscription.proxy || requested === latest) return;
+            const model = requested = latest;
+            const current = () => latest === model;
+            vehiclePreview.load(signals, subscription.proxy, model.size, current).then((image) => {
+                if (!image || !current()) return;
+                this.vehicleModelImage = image;
+                this.log.info('BMW vehicle preview ready');
+                onChange();
+            }).catch((e) => {
+                if (current()) this.log.info('BMW vehicle preview unavailable: ' + e.message);
+            });
+        };
+        const clear = () => {
+            latest = null;
+            requested = null;
+            this.vehicleModelImage = null;
+            onChange();
         };
         this.vehicleModelProbe = signals.watch(iface, '1', {
             currentModel: (model) => {
-                if (!model || !Number.isInteger(model.hash) || !Number.isInteger(model.size) || model.size <= 0) return;
-                if (!latest || latest.hash !== model.hash) this.log.info('BMW current vehicle model: ' + model.hash + ', ' + model.size + ' bytes');
+                if (!model || !Number.isInteger(model.hash) || !Number.isInteger(model.size) || model.size <= 0) {
+                    clear();
+                    return;
+                }
+                if (latest && latest.hash === model.hash && latest.size === model.size) return;
+                clear();
                 latest = model;
+                this.log.info('BMW current vehicle model: ' + model.hash + ', ' + model.size + ' bytes');
                 inspect();
             },
-        }, this.log).then((sub) => {
+        }, this.log, {
+            onAvailability: (available) => { if (!available) clear(); },
+        }).then((sub) => {
             subscription = sub;
             if (sub && sub.error) this.log.info('BMW vehicle model unavailable: ' + sub.error);
             inspect();

@@ -87,7 +87,7 @@ class Page {
             ctx.display.customBackBtn = false;
             ctx.display.hideBackBtn = true;
             ctx.display.onBack = () => this.backFromMenu();
-            if (this.hud && this.hud.probeVehicleModel) this.hud.probeVehicleModel();
+            if (this.hud && this.hud.probeVehicleModel) this.hud.probeVehicleModel(() => this.kick());
         }
         this.loop = ctx.loop('MAIN', 10, () => this.render());
         ctx.settings.onChange(() => this.kick());
@@ -201,6 +201,14 @@ class Page {
         const active = MAIN_MENU.find(([id]) => focus === 'tgt:menu:' + id);
         const selected = active ? active[0] : this.menuSelection;
         cv.gradientRect(0, 0, W, y, [[0, '#11131a'], [1, '#050507']]);
+        const model = this.hud && this.hud.vehicleModelImage;
+        if (model) {
+            const scale = Math.min(720 / model.w, (y - 70) / model.h);
+            if (scale > 0) {
+                const width = Math.round(model.w * scale), height = Math.round(model.h * scale);
+                cv.image(model.id, W - 65 - width, Math.round((y + 60 - height) / 2), width, height);
+            }
+        }
         cv.gradientRect(0, y, W, h, [[0, '#17191f'], [1, '#09090b']]);
         MAIN_MENU.forEach(([id, title], i) => {
             const x = i * w, center = x + w / 2;
@@ -233,7 +241,7 @@ class Page {
         if (this.hud) this.drawMenuBack(cv);
 
         const lines = logText(file).split('\n').filter((line) =>
-            /cluster-render|refused|stalled|layer .*error|Cluster failed|pixel memory|FATAL|SDK_ERROR|\bBC:|statusKombiSelection|gear selection/i.test(line));
+            /cluster-render|refused|stalled|layer .*error|Cluster failed|pixel memory|FATAL|SDK_ERROR|\bBC:|statusKombiSelection|gear selection|BMW vehicle (model|preview)|BMW current vehicle model/i.test(line));
         const rows = [];
         lines.slice(-60).forEach((line) => {
             const wrapped = line.match(/.{1,115}/g);
