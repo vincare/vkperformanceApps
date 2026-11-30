@@ -6,6 +6,7 @@ const { setImage } = require('./kit/record');
 const data = require('./kit/pack').open(path.join(__dirname, 'menu_fonts'));
 
 const font = { font: 'vclusters-menu', literal: true };
+const italic = { font: 'vclusters-menu-italic', literal: true };
 const text = '#e0e1e4';
 const secondary = '#b5b7be';
 const selection = 0x48520001;
@@ -13,6 +14,7 @@ const divider = 0x48520002;
 let ready = false;
 
 fonts.register(font.font, data.json('regular.json'));
+fonts.register(italic.font, data.json('italic.json'));
 
 function prepare() {
     if (ready) return;
@@ -100,4 +102,4 @@ function radio(cv, x, y, selected) {
     if (selected) cv.circle(x, y, 6, ink);
 }
 
-module.exports = { font, text, secondary, panel, header, row, profileValue, checkbox, radio };
+module.exports = { font, italic, text, secondary, panel, header, row, profileValue, checkbox, radio };

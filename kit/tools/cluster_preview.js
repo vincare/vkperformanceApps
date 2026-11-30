@@ -25,6 +25,13 @@ const APP = args[0];
 if (!APP) { console.log('usage: node kit/tools/cluster_preview.js <app> [--port 8078]'); process.exit(1); }
 const PIPE = opt('--pipe', '\\\\.\\pipe\\cluster-render-preview');
 const STAGING = path.join(ROOT, 'dist', 'cluster-preview-' + PORT);
+const settings = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', APP, 'app.json'), 'utf8')).settings || [];
+const peakOptions = (key, fallback, extra) => Array.from(new Set([...(settings.find(item => item.key === key) || {}).steps || fallback, ...extra])).sort((a, b) => a - b);
+const POWER_PEAKS = peakOptions('powerScaleHp', [200, 350, 550, 800, 1200], [382, 700]);
+const TORQUE_PEAKS = peakOptions('torqueScaleNm', [200, 500, 900, 1500], []);
+const peakValues = (values, selected, unit) => values.map(value =>
+    '<option' + (value === selected ? ' selected' : '') + ' value="' + value + '">' + value + ' ' + unit + '</option>').join('');
+
 const JSON_T = 0x4a, FRAME_T = 0x46;
 
 const clients = new Set();          // ws sockets
@@ -43,13 +50,19 @@ let clientSeq = 0;
 /* ---------- the page ---------- */
 const PAGE = `<!doctype html><meta charset="utf-8"><title>Cluster preview</title>
 <style>
-  html,body{margin:0;height:100%;background:#181818;display:flex;flex-direction:column;align-items:center;justify-content:center;font:13px sans-serif;color:#aaa}
+  html,body{margin:0;min-height:100%;background:#181818;display:flex;flex-direction:column;align-items:center;font:13px sans-serif;color:#aaa}
   #wrap{position:relative;width:96vw;max-width:1600px}
   canvas{width:100%;aspect-ratio:1920/720;background:#000;box-shadow:0 0 40px #000;display:block}
   #ref{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;display:none;pointer-events:none}
   #refSplit{width:96vw;max-width:1600px;aspect-ratio:1920/720;object-fit:fill;background:#000;display:none;margin-top:10px}
-  #bar{margin-top:8px;display:flex;gap:16px;align-items:center}
-  #fps{color:#666}
+  #bar,#rpmBar{margin-top:8px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:center}
+  #fps{color:#888}
+  #carDetails{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;margin:8px 0;padding:8px 12px;border:1px solid #30343b;border-radius:6px;background:#1c2027}
+  #carDetails strong{color:#e2e5ea;font-size:11px;letter-spacing:.08em}
+  #carDetails select{background:#101318;color:#edf0f4;border:1px solid #414752;border-radius:4px;padding:3px 6px}
+  button[aria-pressed=true]{border-color:#ee4b50;color:#fff}
+  #drivingState{font-variant-numeric:tabular-nums;color:#dbe2ed;min-width:110px}
+
   select,input[type=range]{accent-color:#888}
   button{background:#1c2027;color:#cfd3da;border:1px solid #3a4048;border-radius:4px;padding:3px 10px;font:inherit;cursor:pointer}
   button:hover{background:#262b33}button.dm.on{border-color:#e33}
@@ -60,48 +73,167 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>Cluster preview</title
   <label>view <select id="mode"><option value="live">live</option><option value="split">split</option><option value="overlay">overlay</option></select></label>
   <label>opacity <input id="op" type="range" min="0" max="100" value="50" style="width:90px"></label>
   <span style="margin-left:24px">drive</span>
+  <button class="dm" data-m="ECO">ECO</button>
   <button class="dm" data-m="COMFORT">COMFORT</button>
   <button class="dm" data-m="SPORT">SPORT</button>
   <button class="dm" data-m="SPORT_PLUS">SPORT+</button>
   <button class="dm" data-m="SPORT_INDIVIDUAL">SPORT INDIV.</button>
   <button id="demo" style="margin-left:24px">&#9654; DEMO DRIVE</button>
   <button id="demostop">&#9632; STOP</button>
-  <button id="manual" style="margin-left:24px">MANUAL</button>
+  <button id="manual" style="margin-left:24px">LIVE DRIVE</button>
   <button id="gas" style="width:120px;background:#1c5a24">&#9207; THROTTLE</button>
   <button id="brake" style="width:100px;background:#6a1a1a">&#9209; BRAKE</button>
 </div>
+<div id="rpmBar">
+  <label for="rpm">RPM</label>
+  <input id="rpm" type="range" min="0" max="8000" step="50" value="5000">
+  <output id="rpmValue" for="rpm">Auto</output>
+  <button id="rpmAuto">Auto RPM</button>
+</div>
+<div id="carDetails">
+  <strong>CAR DETAILS</strong>
+  <label>Power Peak <select id="powerPeak">${peakValues(POWER_PEAKS, 382, 'hp')}</select></label>
+  <label>Torque Peak <select id="torquePeak">${peakValues(TORQUE_PEAKS, 500, 'Nm')}</select></label>
+  <button id="gearbox" aria-pressed="false">MANUAL GEARBOX</button>
+  <button id="gearDown" title="Left Ctrl" aria-label="Downshift">− Gear</button>
+  <button id="gearUp" title="Shift" aria-label="Upshift">+ Gear</button>
+  <output id="drivingState"></output>
+  <button id="engineSound" aria-pressed="true">ENGINE SOUND · READY</button>
+  <label>Volume <input id="engineVolume" type="range" min="0" max="100" value="65"></label>
+</div>
 <script>
 const ctl = (p) => fetch('/ctl/' + p, { method: 'POST' });
+${fs.readFileSync(path.join(__dirname, 'cluster_engine_audio.js'), 'utf8')}
 document.querySelectorAll('button.dm').forEach((b) => { b.onclick = () => ctl('mode/' + b.dataset.m); });
-document.getElementById('demo').onclick = () => ctl('demo/on');
-document.getElementById('demostop').onclick = () => ctl('demo/off');
-let manOn = false;
-const manBtn = document.getElementById('manual');
-manBtn.onclick = () => { manOn = !manOn; manBtn.style.outline = manOn ? '2px solid #5cf' : 'none'; ctl('manual/' + (manOn ? 'on' : 'off')); };
-// press-and-hold pedals: pointer or W/ArrowUp (gas), S/ArrowDown (brake)
-const hold = (id, op) => {
-    const b = document.getElementById(id);
-    const dn = (e) => { e.preventDefault(); b.style.filter = 'brightness(1.7)'; ctl(op + '/100'); };
-    const up = () => { b.style.filter = ''; ctl(op + '/0'); };
-    b.onpointerdown = dn; b.onpointerup = up; b.onpointerleave = up; b.onpointercancel = up;
+const rpm = document.getElementById('rpm'), rpmValue = document.getElementById('rpmValue');
+let rpmInputFrame = 0;
+const releaseRpm = () => {
+    cancelAnimationFrame(rpmInputFrame);
+    rpmInputFrame = 0;
+    rpmValue.textContent = 'Auto';
 };
-hold('gas', 'gas'); hold('brake', 'brake');
-const KEYS = { ArrowUp: 'gas', w: 'gas', W: 'gas', ArrowDown: 'brake', s: 'brake', S: 'brake' };
-const held = {};
+rpm.oninput = () => {
+    unlockEngineSound();
+    rpmValue.textContent = rpm.value;
+    if (!rpmInputFrame) rpmInputFrame = requestAnimationFrame(() => {
+        rpmInputFrame = 0;
+        ctl('rpm/' + rpm.value);
+    });
+};
+document.getElementById('rpmAuto').onclick = () => { releaseRpm(); ctl('rpm/auto'); };
+document.getElementById('demo').onclick = () => { releaseRpm(); ctl('demo/on'); };
+document.getElementById('demostop').onclick = () => { releaseRpm(); ctl('demo/off'); };
+const powerPeak = document.getElementById('powerPeak'), torquePeak = document.getElementById('torquePeak');
+for (const [kind, select] of [['power', powerPeak], ['torque', torquePeak]]) {
+    select.onchange = () => {
+        ctl('peak/' + kind + '/' + select.value);
+        select.blur();
+    };
+}
+document.getElementById('manual').onclick = () => { releaseRpm(); ctl('manual/on'); };
+document.getElementById('gearbox').onclick = () => { releaseRpm(); ctl('gearbox/toggle'); };
+document.getElementById('gearDown').onclick = () => ctl('gear/down');
+document.getElementById('gearUp').onclick = () => ctl('gear/up');
+
+const keys = { KeyW: 'gas', KeyS: 'brake', ArrowUp: 'gas', ArrowDown: 'brake' };
+const held = new Set(), pointers = new Map();
+let requestedPedals = '', sentPedals = '', sendingPedals = false;
+async function sendPedals() {
+    if (sendingPedals) return;
+    sendingPedals = true;
+    try {
+        while (sentPedals !== requestedPedals) {
+            const snapshot = requestedPedals;
+            const response = await ctl('pedals/' + snapshot);
+            if (!response.ok) break;
+            sentPedals = snapshot;
+        }
+    } catch (_) { /* The next input resends the current pedal state. */ }
+    finally { sendingPedals = false; }
+}
+function updatePedals() {
+    const values = ['gas', 'brake'].map(op => {
+        const active = pointers.has(op) || Array.from(held).some(code => keys[code] === op);
+        document.getElementById(op).style.filter = active ? 'brightness(1.7)' : '';
+        return active ? 100 : 0;
+    });
+    requestedPedals = values.join('/');
+    sendPedals();
+}
+for (const op of ['gas', 'brake']) {
+    const button = document.getElementById(op);
+    button.onpointerdown = (e) => {
+        if (e.button !== 0 || pointers.has(op)) return;
+        e.preventDefault();
+        button.setPointerCapture(e.pointerId);
+        pointers.set(op, e.pointerId);
+        if (op === 'gas') unlockEngineSound();
+        releaseRpm();
+        updatePedals();
+    };
+    const release = (e) => {
+        if (pointers.get(op) !== e.pointerId) return;
+        pointers.delete(op);
+        updatePedals();
+    };
+    button.onpointerup = button.onpointercancel = button.onlostpointercapture = release;
+}
+function driveKey(code, down) {
+    const op = keys[code];
+    if (op) {
+        if (down === held.has(code)) return true;
+        if (down) {
+            held.add(code);
+            if (op === 'gas') unlockEngineSound();
+            releaseRpm();
+        } else held.delete(code);
+        updatePedals();
+        return true;
+    }
+    if (code !== 'ShiftLeft' && code !== 'ShiftRight' && code !== 'ControlLeft') return false;
+    if (down && !held.has(code)) { held.add(code); ctl(code === 'ControlLeft' ? 'gear/down' : 'gear/up'); }
+    if (!down) held.delete(code);
+    return true;
+}
 addEventListener('keydown', (e) => {
-    const op = KEYS[e.key];
-    if (!op || held[op] || e.repeat) return;
-    held[op] = true;
-    document.getElementById(op).style.filter = 'brightness(1.7)';
-    ctl(op + '/100');
+    const pedalKey = e.code === 'KeyW' || e.code === 'KeyS';
+    if (e.target.matches?.('textarea, input:not([type=range])') ||
+        (!pedalKey && e.target.matches?.('select, input[type=range]')) ||
+        e.metaKey || e.altKey || (e.ctrlKey && e.code !== 'ControlLeft')) return;
+    if (driveKey(e.code, true)) e.preventDefault();
 });
-addEventListener('keyup', (e) => {
-    const op = KEYS[e.key];
-    if (!op) return;
-    held[op] = false;
-    document.getElementById(op).style.filter = '';
-    ctl(op + '/0');
+addEventListener('keyup', (e) => { if (held.has(e.code) && driveKey(e.code, false)) e.preventDefault(); });
+addEventListener('message', (e) => {
+    if (e.origin === location.origin && e.source === parent && e.data?.clusterDriveKey) driveKey(e.data.code, e.data.down);
 });
+function releasePedals() {
+    held.clear();
+    pointers.clear();
+    updatePedals();
+}
+addEventListener('blur', releasePedals);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releasePedals(); });
+async function paintDriveControls() {
+    try {
+        const state = await (await ctl('state')).json();
+        document.querySelectorAll('.dm').forEach(b => b.classList.toggle('on', b.dataset.m === state.mode));
+        document.getElementById('gearbox').setAttribute('aria-pressed', state.gearbox);
+        document.getElementById('manual').setAttribute('aria-pressed', state.live);
+        document.getElementById('drivingState').textContent = state.gear + ' · ' + Math.round(state.speed) + ' km/h';
+        if (document.activeElement !== powerPeak) powerPeak.value = state.power;
+        if (document.activeElement !== torquePeak) torquePeak.value = state.torque;
+    } catch (_) { /* A restart can briefly disconnect the controls. */ }
+}
+paintDriveControls();
+setInterval(paintDriveControls, 250);
+if (parent !== window) {
+    const details = document.getElementById('carDetails');
+    const reportSize = () => parent.postMessage({ clusterPreviewHeight: Math.ceil(details.getBoundingClientRect().bottom + scrollY + 8) }, location.origin);
+    const observer = new ResizeObserver(reportSize);
+    for (const id of ['wrap', 'bar', 'rpmBar', 'carDetails', 'refSplit']) observer.observe(document.getElementById(id));
+    reportSize();
+}
+
 const refImg = document.getElementById('ref'), refSplit = document.getElementById('refSplit');
 document.getElementById('mode').onchange = (e) => {
     const m = e.target.value;
@@ -310,13 +442,14 @@ function connect() {
     const ws = new WebSocket('ws://' + location.host + '/ws');
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => { clearLayers(); st.textContent = 'connected'; };
-    ws.onclose = () => { clearLayers(); st.textContent = 'disconnected — retrying…'; setTimeout(connect, 700); };
+    ws.onclose = () => { latestDrive = { rpm: 850, load: 0 }; updateEngineSound(); clearLayers(); st.textContent = 'disconnected — retrying…'; setTimeout(connect, 700); };
     ws.onerror = () => {};
     ws.onmessage = (e) => {
         if (typeof e.data === 'string') {
             const m = JSON.parse(e.data);
             if (m.t === 'op') onOp(m.conn, m.op);
             else if (m.t === 'state') st.textContent = m.s;
+            else if (m.t === 'drive') { latestDrive = m; updateEngineSound(); }
         } else {
             const b = new Uint8Array(e.data);
             const conn = new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(0, true);
@@ -458,14 +591,40 @@ const server = http.createServer((req, res) => {
     if (req.method === 'POST' && req.url.startsWith('/ctl/')) {
         const op = decodeURIComponent(req.url.slice(5));
         if (op.startsWith('mode/')) {
-            curDrive = op.slice(5);
+            const mode = op.slice(5);
+            if (Object.prototype.hasOwnProperty.call(SETUP_BY_DRIVE, mode)) curDrive = mode;
             if (!driving) sendSig({ t: 'sig', mode: 'manual', v: parked() });   // parked: one frame carries the new mode to FES
+        } else if (op === 'state') {
+            res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+            res.end(JSON.stringify({ mode: curDrive, live: manual && driving, gearbox: manualGearbox,
+                power: SIM.power, torque: SIM.torque, speed: SIM.speed,
+                gear: !manual || SIM.parked ? 'P' : (manualGearbox ? 'M' : 'D') + SIM.gear }));
+            return;
+        } else if (op === 'bc-preview') {
+            res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+            res.end(JSON.stringify({ rightSide: previewRightSide, sample: previewSample, sequence: previewSequence }));
+            return;
+        } else if (op.startsWith('peak/')) {
+            const [, kind, value] = op.split('/');
+            const n = Number(value);
+            if (kind === 'power' && POWER_PEAKS.includes(n)) SIM.power = n;
+            if (kind === 'torque' && TORQUE_PEAKS.includes(n)) SIM.torque = n;
+        } else if (op === 'gearbox/toggle') {
+            if (!manual || !driving) startLiveDrive();
+            manualGearbox = !manualGearbox;
+        } else if (op === 'gear/up' || op === 'gear/down') {
+            if (manual && manualGearbox) shiftGear(op === 'gear/up' ? 1 : -1);
         } else if (op === 'ensure-running') {
             if (!child && !building) rebuild();
-        } else if (op === 'demo/on') { driving = true; manual = false; animT0 = Date.now(); }
-        else if (op === 'demo/off') { driving = false; sendSig({ t: 'sig', mode: 'manual', v: parked() }); }
-        else if (op === 'manual/on') { manual = true; driving = true; simReset(); }
-        else if (op === 'manual/off') { manual = false; driving = false; simReset(); sendSig({ t: 'sig', mode: 'manual', v: parked() }); }
+        } else if (op.startsWith('rpm/')) {
+            const setting = op.slice(4);
+            if (setting === 'auto') rpmOverride = null;
+            else if (/^[0-9]+$/.test(setting) && Number(setting) <= 8000) rpmOverride = Number(setting);
+            if (!driving) sendSig({ t: 'sig', mode: 'manual', v: parked() });
+        } else if (op === 'demo/on') { rpmOverride = null; driving = true; manual = false; animT0 = Date.now(); }
+        else if (op === 'demo/off') { rpmOverride = null; driving = false; manual = false; simReset(); sendSig({ t: 'sig', mode: 'manual', v: parked() }); }
+        else if (op === 'manual/on') { if (!manual || !driving) startLiveDrive(); }
+        else if (op === 'manual/off') { rpmOverride = null; manual = false; driving = false; simReset(); sendSig({ t: 'sig', mode: 'manual', v: parked() }); }
         else if (op.startsWith('left/')) { const v = op.slice(5); if (child && child.connected) try { child.send({ t: 'set', k: 'leftSide', v }); } catch (e) { /* ipc gone */ } }
         else if (op === 'bc') { if (child && child.connected) try { child.send({ t: 'bc' }); } catch (e) { /* ipc gone */ } }
         else if (op.startsWith('right/')) { const v = op.slice(6); if (child && child.connected) try { child.send({ t: 'set', k: 'rightSide', v }); } catch (e) { /* ipc gone */ } }
@@ -474,8 +633,22 @@ const server = http.createServer((req, res) => {
             let v; try { v = JSON.parse(decodeURIComponent(s.slice(1).join('/'))); } catch (e) { v = s.slice(1).join('/'); }
             if (child && child.connected) try { child.send({ t: 'set', k, v }); } catch (e) { /* ipc gone */ }
         }
-        else if (op.startsWith('gas/')) { const v = Number(op.slice(4)); if (isFinite(v)) SIM.pedal = Math.min(1, Math.max(0, v / 100)); }
-        else if (op.startsWith('brake/')) { const v = Number(op.slice(6)); if (isFinite(v)) SIM.brake = Math.min(1, Math.max(0, v / 100)); }
+        else if (/^pedals\/(0|100)\/(0|100)$/.test(op)) {
+            const [, gas, brake] = op.split('/');
+            if ((gas === '100' || brake === '100') && (!manual || !driving)) startLiveDrive();
+            SIM.pedal = Number(gas) / 100;
+            SIM.brake = Number(brake) / 100;
+            if (SIM.pedal || SIM.brake) rpmOverride = null;
+        }
+        else if (op.startsWith('gas/') || op.startsWith('brake/')) {
+            const [pedal, value] = op.split('/');
+            const percent = Number(value);
+            if (Number.isFinite(percent)) {
+                if (percent > 0 && (!manual || !driving)) startLiveDrive();
+                if (percent > 0) rpmOverride = null;
+                SIM[pedal === 'gas' ? 'pedal' : 'brake'] = Math.min(1, Math.max(0, percent / 100));
+            }
+        }
         else if (op.startsWith('tyre/')) {
             const c = op.slice(5).split('/');
             if (c.length === 2 && /^(FL|FR|RL|RR)$/.test(c[0])) {
@@ -516,6 +689,7 @@ server.listen(PORT, '127.0.0.1', () => console.log('cluster preview: http://loca
 
 /* ---------- the app: build + hu-stub child ---------- */
 let child = null, building = false, wantRestart = false;
+let previewRightSide, previewSample, previewSequence = 0;
 function build() {
     const r = spawnSync(process.platform === 'win32' ? 'python' : 'python3',
         [path.join(ROOT, 'kit', 'tools', 'build.py'), APP, '--preview-only', '--preview-port', String(PORT)], { cwd: ROOT });
@@ -530,25 +704,15 @@ function startApp() {
     const env = Object.assign({}, process.env, {
         HUD_CLUSTER_SOCKET: PIPE,
         MGU_RENDERD_FILE: path.join(data, 'gpu.bin'),
-        // the canned drive feeds these as real SOME/IP values, so the stub has to advertise them
-        MGU_EMU_PROVIDES: [
-            'de.bmw.infotainment.vehicle.CDS',            // rpm, coolant/oil temps
-            'de.bmw.infotainment.vehicle.Vehicle2',       // speed
-            'de.bmw.infotainment.vehicle.CDS2',           // g-forces
-            'de.bmw.infrastructure.VehicleInformation',   // gear / drive stage
-            'de.bmw.infotainment.KombiIF',                // fuel litres + range km
-            'de.bmw.infotainment.vehicle.TPMS',           // tyre pressures + temps
-            'de.bmw.infrastructure.EnvironmentalInformation',
-            'de.bmw.infotainment.misc.MDrive',          // M Setup rows: engine/chassis/steering/brake/gearbox modes
-            'de.bmw.infrastructure.MileageSupreme',     // total odometer, for TRIP DATA
-            'de.bmw.infotainment.resetlogic.ResetLogic3', // the INDIVIDUAL trip counter + avg speed
-        ].join(','),
     });
     const app = child = fork(path.join(__dirname, 'hu-stub.js'), [stage, data], { cwd: data, env: { ...env, CLUSTER_PREVIEW_DIRECT_SIGNALS: '1' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     child.stdout.on('data', (d) => process.stdout.write('[app] ' + d));
     child.stderr.on('data', (d) => process.stdout.write('[app!] ' + d));
     child.on('message', (m) => { if (m && m.t === 'log') console.log('[app:' + m.l + '] ' + m.s); });
-    child.on('message', (m) => { if (m && m.t === 'loaded' && !driving) sendSig({ t: 'sig', mode: 'manual', v: parked() }); });
+    child.on('message', (m) => {
+        if (m && (m.t === 'spec' || m.t === 'settings')) previewRightSide = m.values.rightSide;
+        if (m && m.t === 'loaded' && !driving) sendSig({ t: 'sig', mode: 'manual', v: parked() });
+    });
     app.on('exit', (code, sig) => {
         console.log('[app] exited code=' + code + ' sig=' + sig);
         if (child === app) child = null;
@@ -676,67 +840,107 @@ function driveFrame(now) {
 }
 const parked = () => Object.assign(driveFrame(0), { rpm: 850, speed: 0, torque: 55, gLong: 0, gLat: 0, oil: 104, coolant: 92, fuelL: 50 });
 
-/* ---------- manual THROTTLE / BRAKE simulator (40 ms steps) ---------- */
-const RPK = [0, 115, 77, 51, 41, 31, 24, 20, 16];   // engine rpm per km/h in gears 1-8
-const ACC = [0, 32, 27, 22, 18, 14, 11, 9, 7];      // full-throttle km/h per s, gears 1-8
-const TOPV = 290;
+/* ---------- local live-drive model ---------- */
+const RPK = [0, 115, 77, 51, 41, 31, 24, 20, 16]; // crank rpm per km/h
+const MASS_KG = 1750;
+const LIMIT_RPM = 7800;
 const PEDAL_PROFILES = {
-    COMFORT:    { curve: 1.12, launch: 2200, lockSpeed: 23, response: 8,  pull: 1.3,  shift: 6200 },
-    SPORT:      { curve: 0.86, launch: 3400, lockSpeed: 31, response: 13, pull: 1.65, shift: 7000 },
-    SPORT_PLUS: { curve: 0.62, launch: 4900, lockSpeed: 40, response: 20, pull: 2.1,  shift: 7500 },
+    ECO:              { curve: 1.65, launch: 1500, shift: 5200, response: 6 },
+    COMFORT:          { curve: 1.20, launch: 2200, shift: 6200, response: 8 },
+    SPORT:            { curve: 0.86, launch: 3200, shift: 7000, response: 13 },
+    SPORT_PLUS:       { curve: 0.62, launch: 3900, shift: 7500, response: 20 },
+    SPORT_INDIVIDUAL: { curve: 0.78, launch: 3400, shift: 7200, response: 16 },
 };
-let manual = false;
-const SIM = { pedal: 0, brake: 0, rpm: 850, speed: 0, gear: 1, parked: true, stopT: 0 };
-function simReset() { SIM.pedal = SIM.brake = 0; SIM.rpm = 850; SIM.speed = 0; SIM.gear = 1; SIM.parked = true; SIM.stopT = 0; }
+let manual = false, manualGearbox = false;
+const SIM = { power: 382, torque: 500, pedal: 0, brake: 0, rpm: 850, speed: 0, gear: 1, parked: true, shiftCut: 0 };
+function simReset() { Object.assign(SIM, { pedal: 0, brake: 0, rpm: 850, speed: 0, gear: 1, parked: true, shiftCut: 0 }); }
+function startLiveDrive() {
+    simReset();
+    rpmOverride = null;
+    manual = driving = true;
+    animT0 = Date.now();
+}
+function shiftGear(direction) {
+    const next = SIM.gear + direction;
+    if (next < 1 || next >= RPK.length || SIM.speed * RPK[next] >= LIMIT_RPM) return false;
+    SIM.gear = next;
+    SIM.parked = false;
+    SIM.shiftCut = SIM.power >= 700 ? 0.065 : 0.12;
+    SIM.rpm = Math.max(850, SIM.speed * RPK[next]);
+    return true;
+}
 function simFrame(dt, now) {
-    const S = SIM;
-    const profile = PEDAL_PROFILES[curDrive] || PEDAL_PROFILES.COMFORT;
+    const S = SIM, profile = PEDAL_PROFILES[curDrive];
     const demand = Math.pow(S.pedal, profile.curve);
-    if (demand > 0 && S.parked) { S.parked = false; S.gear = 1; }
-
+    if (demand > 0) S.parked = false;
     const shiftRpm = 2400 + (profile.shift - 2400) * demand;
     let wheelRpm = S.speed * RPK[S.gear];
-    if (!S.parked && wheelRpm >= shiftRpm && S.gear < 8) {
-        S.gear++;
+    if (!manualGearbox && !S.parked && S.shiftCut <= 0) {
+        if (wheelRpm >= shiftRpm) shiftGear(1);
+        else if (S.gear > 1 && wheelRpm < 1100 + demand * 1800 &&
+            S.speed * RPK[S.gear - 1] < shiftRpm - 500) shiftGear(-1);
         wheelRpm = S.speed * RPK[S.gear];
-        S.rpm = Math.max(850, wheelRpm);
-    } else if (S.gear > 1) {
-        const lowerRpm = S.speed * RPK[S.gear - 1];
-        const kickdownRpm = 1100 + demand * (profile.shift - 4600);
-        if (wheelRpm < kickdownRpm && lowerRpm < shiftRpm - 400) {
-            S.gear--;
-            wheelRpm = lowerRpm;
-        }
     }
+    const slip = Math.max(0, 1 - S.speed / 30);
+    const target = Math.min(LIMIT_RPM, Math.max(850, wheelRpm) + demand * profile.launch * slip);
+    S.rpm += (target - S.rpm) * (1 - Math.exp(-dt * profile.response));
+    S.shiftCut = Math.max(0, S.shiftCut - dt);
 
-    // Converter slip fades as the car picks up speed, instead of cutting out at 3 km/h.
-    const slip = Math.max(0, 1 - S.speed / profile.lockSpeed);
-    const target = Math.min(profile.shift + 200, Math.max(850, wheelRpm) + demand * (200 + profile.launch * slip));
-    const response = demand > 0 ? profile.response : 6;
-    S.rpm += (target - S.rpm) * (1 - Math.exp(-dt * response));
-    let acc = demand * profile.pull * ACC[S.gear] * Math.max(0.15, 1 - S.speed / TOPV) * Math.min(1, S.rpm / 2600)
-        - S.brake * 32 - S.speed * 0.012;
-    S.speed = Math.max(0, S.speed + acc * dt);
-    if (S.speed < 0.3) S.speed = 0;
-    if (S.speed === 0 && S.pedal === 0 && S.brake === 0) {
-        if ((S.stopT += dt) > 1.2) { S.parked = true; S.gear = 1; }
-    } else S.stopT = 0;
+    // Torque climbs into the midrange. The selected horsepower caps T × angular speed.
+    const omega = S.rpm * Math.PI / 30;
+    const lowRev = Math.min(1, 0.45 + Math.max(0, S.rpm - 850) / 2700);
+    const peakWatts = S.power * 745.699872;
+    const availableTorque = Math.min(S.torque * lowRev, peakWatts / omega);
+    const torque = S.shiftCut > 0 || wheelRpm >= LIMIT_RPM || S.parked ? 0 : demand * availableTorque;
+    const ratio = RPK[S.gear] * Math.PI * 3.6 / 30; // wheel force per Nm before losses
+    // Strong builds model a performance tyre and drivetrain setup, not stock grip.
+    const tune = Math.max(0, Math.min(1, (S.power - 382) / (1200 - 382)));
+    const traction = 0.86 + 0.45 * tune;
+    const efficiency = 0.87 + 0.04 * tune;
+    const force = Math.min(MASS_KG * 9.80665 * traction, torque * ratio * efficiency);
+    const velocity = S.speed / 3.6;
+    const drag = S.speed > 0 ? 175 + 0.43 * velocity * velocity : 0;
+    const acc = (force - drag) / MASS_KG - S.brake * 8.5;
+    S.speed = Math.max(0, S.speed + acc * dt * 3.6);
+    if (S.speed < 0.1 && demand === 0) S.speed = 0;
     return Object.assign(driveFrame(now), {
-        rpm: S.parked ? 850 : S.rpm, speed: S.speed, gear: S.parked ? 'P' : 'D' + S.gear,
-        gLong: Math.max(-1.2, Math.min(1.2, acc / 25)), torque: 55 + demand * 620,
+        rpm: S.parked ? 850 : S.rpm, speed: S.speed, gear: S.parked ? 'P' : (manualGearbox ? 'M' : 'D') + S.gear,
+        gLong: S.speed > 0 ? Math.max(-1.2, Math.min(1.2, acc / 9.80665)) : 0, gLat: 0, torque,
         boost: Math.min(1.6, demand * 1.45),
     });
 }
-function sendSig(v) { if (child && child.connected) try { child.send(v); } catch (e) { /* ipc gone */ } }
+let rpmOverride = null, soundAt = -Infinity;
+function sendSig(v) {
+    if (rpmOverride !== null) v.v.rpm = rpmOverride;
+    previewSample = v.v;
+    previewSequence++;
+    const now = performance.now();
+    if (clients.size && (now - soundAt >= 30 || (!driving && rpmOverride === null))) {
+        soundAt = now;
+        const load = rpmOverride !== null ? Math.max(0, (v.v.rpm - 850) / 7200)
+            : !driving ? 0 : manual ? SIM.shiftCut > 0 ? SIM.pedal * 0.12 : SIM.pedal : (v.v.boost || 0) / 1.2;
+        broadcast({ t: 'drive', rpm: v.v.rpm, load }, false);
+    }
+    if (child && child.connected) {
+        try { child.send(v); } catch (e) { /* ipc gone */ }
+    }
+}
 const FRAME_MS = 1000 / 60;
 let lastSignalAt = performance.now(), nextSignalAt = lastSignalAt + FRAME_MS;
 function signalTick() {
     const at = performance.now();
-    const dt = Math.min(0.05, (at - lastSignalAt) / 1000);
+    const dt = Math.min(0.125, (at - lastSignalAt) / 1000);
     lastSignalAt = at;
     if (driving) {
         const now = (Date.now() - animT0) / 1000;
-        sendSig({ t: 'sig', mode: 'manual', v: manual ? simFrame(dt, now) : driveFrame(now) });
+        let frame;
+        if (manual) {
+            const steps = Math.max(1, Math.ceil(dt * 60));
+            for (let i = 0; i < steps; i++) frame = simFrame(dt / steps, now);
+        } else frame = driveFrame(now);
+        sendSig({ t: 'sig', mode: 'manual', v: frame });
+    } else if (rpmOverride !== null) {
+        sendSig({ t: 'sig', mode: 'manual', v: parked() });
     }
     nextSignalAt += FRAME_MS * Math.max(1, Math.floor((at - nextSignalAt) / FRAME_MS) + 1);
     setTimeout(signalTick, Math.max(1, Math.ceil(nextSignalAt - performance.now())));

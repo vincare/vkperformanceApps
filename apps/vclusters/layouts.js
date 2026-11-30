@@ -18,6 +18,7 @@ const TYPES = {
     scale: ['font'],
     stripe: [],
     shiftbar: [],
+    mShiftLights: [],
     arc: ['signal', 'min', 'max'],
     revbar: ['barH'],
     lights: [],

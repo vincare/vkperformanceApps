@@ -26,6 +26,7 @@ const visible = require('./visible');
 const badges = require('./badges');
 const tz = require('./tz');
 const instrumentArt = require('./instrument_preview');
+const shiftLights = require('./mtrack_shift_lights');
 const menuStyle = require('./menu_style');
 const sidebar = require('./sidebar');
 const { qrLogSheet } = require('./kit/qrlog');
@@ -38,17 +39,30 @@ const SETTINGS_SPLIT = 686 + INNER_SHIFT;
 const SETTINGS_ROW = 68, SETTINGS_DETAIL_ROW = 82, SETTINGS_OPTION_ROW = 63;
 const SETTINGS_LABEL = 31, SETTINGS_SUMMARY = 23;
 const MENU_BOTTOM_INSET = 10;
+const VISIBLE_MENU_ROWS = 6;
+const HOME_PREVIEW_FADE_MS = 225;
 const VIEW_TITLES = {
     configure: 'View in instrument cluster',
     profile: 'Configuration for',
     left: 'Widget Selection Left',
     center: 'Central display area',
+    shiftLights: 'Shift Lights View',
+    mTrackShiftStart: 'Start RPM',
+    mTrackShiftEnd: 'Flash at RPM',
 };
+const MODES_PAGES = {
+    cluster: 'M-View Cluster',
+    driving: 'Selected driving modes',
+    ambient: 'Sport Mode Ambient',
+    red: 'Ambient lighting guide',
+};
+const LOG_TITLES = { all: 'Factory Info', model: 'BMW model', bc: 'BC button' };
+const FACTORY_PIN = '3340';
 const MAIN_MENU = [
-    ['instrument-cluster', 'Instrument cluster'],
-    ['units', 'Units'],
-    ['modes', 'Modes'],
-    ['settings', 'Settings'],
+    ['instrument-cluster', 'Instrument cluster', ['Configure View · ' + VIEW_TITLES.shiftLights]],
+    ['units', 'Units', ['General Units · Increase Power']],
+    ['modes', 'Modes', [MODES_PAGES.cluster + ' · ' + MODES_PAGES.ambient]],
+    ['settings', 'Settings', [LOG_TITLES.all]],
 ];
 const UNIT_GROUPS = [
     { id: 'driving', title: 'Driving data', keys: ['speedUnits', 'distanceUnits'], preview: null },
@@ -56,6 +70,7 @@ const UNIT_GROUPS = [
     { id: 'tyres', title: 'Tyre data', keys: ['tyrePressureUnits'], preview: 'tyre' },
     { id: 'general', title: 'General', keys: ['fuelConsumptionUnits', 'fuelVolumeUnits'], preview: 'general' },
 ];
+const POWER_SCALES = { powerScaleHp: ['Horse Power (hp)', 'hp'], torqueScaleNm: ['Torque (Nm)', 'Nm'] };
 const UNIT_ITEMS = {
     speedUnits: { title: 'Speed', options: [['kmh', 'km/h'], ['mph', 'mph']] },
     distanceUnits: { title: 'Distance', options: [['km', 'km'], ['mi', 'mi']] },
@@ -107,10 +122,14 @@ class Page {
         this.confirm = null;             // { title, lines, yes, run } while a question is open over the page
         this.instrumentOpen = false;
         this.viewMenu = null;
+        this.shiftLightsTestAt = null;
         this.menuSelection = MAIN_MENU[0][0];
         this.placeholderPage = null;
         this.diagnosticsPage = 0;
         this.diagnosticsFilter = null;
+        this.settingsLogOpen = false;
+        this.diagnosticsPin = null;
+        this.diagnosticsPinError = false;
         this.diagnosticsLog = new DiagnosticsLog(ctx.dataDir || '.', ctx.spec.id || 'vclusters');
         this.logRead = null;
         this.logView = null;
@@ -134,19 +153,39 @@ class Page {
             if (this.hud && this.hud.probeVehicleModel) this.hud.probeVehicleModel(() => this.kick());
         }
         const staticMenu = this.cfg.instrumentMenu;
+        if (staticMenu) {
+            this.homePreviewImages = {};
+            MAIN_MENU.forEach(([id]) => {
+                const asset = id === 'instrument-cluster' ? 'home-cluster-detail' : 'home-' + id;
+                const image = previews.get(asset, 'big');
+                if (image) this.homePreviewImages[id] = image;
+            });
+        }
         this.loop = ctx.loop('MAIN', 10, () => this.render(), { onDemand: staticMenu });
         if (staticMenu) {
-            if (ctx.display) ctx.display.onPageFocus = () => this.kick();
+            if (ctx.display) {
+                ctx.display.onPageFocus = () => this.kick();
+                ctx.display.touchFocusTarget = key => key.indexOf('menu:') === 0;
+                ctx.display.onListMove = (delta) => this.moveMenuList(delta);
+                ctx.display.onScroll = (dy) => this.swipeMenuList(dy);
+                // Writing a frame report here would change the log we just drew.
+                ctx.display.suppressFrameStats = () => !this.hud || this.placeholderPage === 'Settings';
+            }
             const watchLogs = (visible) => {
                 clearInterval(this.logTimer);
                 this.logTimer = visible ? setInterval(() => this.refreshDiagnostics(), 1000) : null;
                 if (this.logTimer && this.logTimer.unref) this.logTimer.unref();
+                if (!visible) {
+                    this.closeDiagnostics();
+                    if (ctx.display && ctx.display.sheet && ctx.display.sheet.title === 'QR log') ctx.display.closeSheet();
+                }
             };
             ctx.ui.onVisible((name, visible) => { if (name === 'MAIN') watchLogs(visible); });
             watchLogs(ctx.ui.isVisible('MAIN'));
         }
         ctx.settings.onChange(() => this.kick());
         ctx.onLayout(() => this.kick());
+        if (this.hud && this.hud.sportAmbient) this.hud.sportAmbient.changed = () => this.kick();
         if (this.hud) this.hud.onStatus((status) => {
             if (staticMenu && status === this.lastMenuStatus) return;
             this.lastMenuStatus = status;
@@ -220,13 +259,17 @@ class Page {
 
     /* ---------- drawing ---------- */
     pageTitle() {
+        if (this.diagnosticsPin !== null) return 'Factory PIN';
+        if (this.settingsLogOpen) return LOG_TITLES.all;
         if (!this.hud) return 'Settings';
         if (this.instrumentOpen) return VIEW_TITLES[this.viewMenu] || MAIN_MENU[0][1];
         if (this.placeholderPage === 'Units') {
             const setting = UNIT_ITEMS[this.unitsSetting];
             const group = UNIT_GROUPS.find((item) => item.id === this.unitsCategory);
-            return setting ? setting.title : group ? group.title : this.placeholderPage;
+            if (this.unitsSection === 'power') return this.powerScale ? POWER_SCALES[this.powerScale][0] : 'Increase Power';
+            return setting ? setting.title : group ? group.title : this.unitsSection === 'general' ? 'General Units' : 'Units';
         }
+        if (this.placeholderPage === 'Modes' && this.modesSection) return MODES_PAGES[this.modesSection];
         return this.placeholderPage || 'MViews';
     }
 
@@ -243,6 +286,7 @@ class Page {
 
     render() {
         const cv = this.ctx.canvas(W, H);
+        this.activeMenuList = null;
         if (this.cfg.instrumentMenu) cv.hideTargetMark = true;
         cv.clear(this.cfg.instrumentMenu ? '#000000' : C.bg);
         const bottom = G.pageBottom(cv);
@@ -250,6 +294,7 @@ class Page {
         if (this.cfg.instrumentMenu) {
             this.instrumentHeader(cv);
             const mainPage = !!this.hud && !this.instrumentOpen && !this.placeholderPage && !this.confirm;
+            if (!mainPage) this.homePreviewFade = null;
             if (this.ctx.display) {
                 this.ctx.display.drawSidebar = mainPage ? sidebar.draw : null;
                 this.ctx.display.drawBackIndicator = null;
@@ -260,7 +305,7 @@ class Page {
             // The navigation screen is separate. Its bottom bar keeps its own bounds.
             const top = cv.chrome ? 38 : 6;
             const panelBottom = bottom + 8 - MENU_BOTTOM_INSET;
-            if (!this.hud || this.placeholderPage === 'Settings') this.diagnostics(cv, top, panelBottom);
+            if (!this.hud || this.placeholderPage === 'Settings') this.settingsPage(cv, top, panelBottom);
             else if (this.instrumentOpen) this.instrumentSettings(cv, top, panelBottom);
             else if (this.placeholderPage === 'Units') this.unitsPage(cv, top, panelBottom);
             else if (this.placeholderPage === 'Modes') this.modesPage(cv, top, panelBottom);
@@ -301,27 +346,42 @@ class Page {
         // Full-screen layouts can expose extra room below the page's base 520 px.
         // Extend the nav cells into that room so no black strip remains below them.
         const extra = Math.max(0, cv.extra || 0);
-        const h = 110 + extra;
-        const w = (W - left) / MAIN_MENU.length, y = bottom + 8 - 110;
+        const navGrowth = 12;
+        const navHeight = 120 + navGrowth;
+        const h = navHeight + extra;
+        const w = (W - left) / MAIN_MENU.length, y = bottom + 8 - navHeight;
         const focus = this.ctx.display && this.ctx.display.focusKey;
-        const active = MAIN_MENU.find(([id]) => focus === 'tgt:menu:' + id);
-        const selected = active ? active[0] : this.menuSelection;
-        this.drawHomeFeature(cv, left, y, selected);
+        const [selected, title, details] = MAIN_MENU.find(([id]) => focus === 'tgt:menu:' + id) ||
+            MAIN_MENU.find(([id]) => id === this.menuSelection) || MAIN_MENU[0];
+        const featureBottom = y + navGrowth;
+        this.drawHomeFeature(cv, left, featureBottom, selected);
+        const summaryX = left + 88;
+        const titleY = featureBottom * 0.55 - (details.length - 1) * 18 - (bottom + 8) * 0.01;
+        cv.text(title, summaryX, titleY, 72, menuStyle.text, { font: 'bold', literal: true });
+        details.forEach((line, i) => cv.text(line, summaryX, titleY + 47 + i * 36, 28,
+            menuStyle.secondary, menuStyle.italic));
         menuStyle.panel(cv, left, y, W - left, h);
         MAIN_MENU.forEach(([id, title], i) => {
             const x = left + i * w, center = x + w / 2;
             menuStyle.row(cv, x, y, w, h, selected === id);
             const icon = previews.get('nav-' + id, 'small');
-            if (icon) cv.image(icon.id, center - 38, y + 17, 76, 42);
-            cv.text(title, center, y + 86, 27, menuStyle.text, Object.assign({ align: 'center' }, menuStyle.font));
+            const contentY = y + navGrowth / 2;
+            if (icon) cv.image(icon.id, center - 42, contentY + 19, 84, 46.4);
+            cv.text(title, center, contentY + 94, 30, menuStyle.text, Object.assign({ align: 'center' }, menuStyle.font));
             cv.target(x, y, w, h, () => {
                 this.menuSelection = id;
                 if (id === 'instrument-cluster') this.instrumentOpen = true;
                 else {
                     this.placeholderPage = title;
+                    if (id === 'modes') this.openModesSection(null, 'cluster');
+                    if (id === 'settings') {
+                        this.closeDiagnostics();
+                        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:settings:all';
+                    }
                     if (id === 'units') {
+                        this.unitsSection = null; this.powerScale = null;
                         this.unitsCategory = null; this.unitsSetting = null; this.unitsReturnKey = null;
-                        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:cat:driving';
+                        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:section:general';
                     }
                 }
                 this.diagnosticsPage = 0;
@@ -426,14 +486,38 @@ class Page {
         cv.blit(cast, x - shadowW, Math.round(y));
 
         cv.fillRect(x, y, size, size, '#33343a');
-        cv.fillRect(x + 1, y + 1, size - 2, size - 2, '#050507');
-        const detail = selected === 'instrument-cluster' ? previews.get('home-cluster-detail', 'big') : null;
-        const preview = detail || previews.get('nav-' + selected, 'small');
-        if (!preview) return;
-        const limit = detail ? size - 2 : size * 0.32;
-        const scale = Math.min(limit / preview.w, limit / preview.h);
-        const w = preview.w * scale, h = preview.h * scale;
-        cv.image(preview.id, x + (size - w) / 2, y + (size - h) / 2, w, h);
+        cv.fillRect(x + 1, y + 1, size - 2, size - 2, '#0d1017');
+        this.drawHomePreview(cv, x, y, size, selected);
+    }
+
+    drawHomePreview(cv, x, y, size, selected, now = process.uptime() * 1000) {
+        const images = this.homePreviewImages;
+        if (!images) return;
+        const ids = Object.keys(images);
+        const target = images[selected] ? selected : 'instrument-cluster';
+        if (!images[target]) return;
+        // Include every card in the frame's resources, so the renderer uploads them before drawing.
+        if (cv.images) ids.forEach(id => cv.images.add(images[id].id));
+        let fade = this.homePreviewFade;
+        if (!fade) {
+            fade = this.homePreviewFade = { target, from: { [target]: 1 }, start: now };
+        }
+        const progress = Math.max(0, Math.min(1, (now - fade.start) / HOME_PREVIEW_FADE_MS));
+        const eased = progress * progress * (3 - 2 * progress);
+        const weights = {};
+        ids.forEach(id => { weights[id] = (fade.from[id] || 0) * (1 - eased) + (id === fade.target ? eased : 0); });
+        if (fade.target !== target) this.homePreviewFade = { target, from: weights, start: now };
+        // Blend over an opaque base. A new selection starts at the current mix, even mid-transition.
+        let coverage = 0;
+        ids.forEach(id => {
+            const weight = weights[id];
+            if (weight <= 0) return;
+            coverage += weight;
+            if (weight < coverage) cv.alpha(weight / coverage);
+            cv.image(images[id].id, x + 1, y + 1, size - 2, size - 2);
+            if (weight < coverage) cv.alpha(1);
+        });
+        if (weights[target] < 1) this.kick();
     }
 
     emptyMenuPage(cv, top, panelBottom) {
@@ -443,7 +527,7 @@ class Page {
     }
 
     refreshDiagnostics() {
-        if ((this.hud && this.placeholderPage !== 'Settings') || (this.ctx.display && this.ctx.display.sheet)) return;
+        if (!this.settingsLogOpen || (this.ctx.display && this.ctx.display.sheet)) return;
         if (!this.ctx.ui.isVisible('MAIN') || this.logRead || Date.now() < (this.nextLogRead || 0)) return;
         this.nextLogRead = Date.now() + 900;
         const log = this.diagnosticsLog;
@@ -463,6 +547,7 @@ class Page {
     }
 
     clearLogs() {
+        if (!this.settingsLogOpen) return;
         try {
             this.diagnosticsLog.clear();
             this.diagnosticsPage = 0;
@@ -477,17 +562,154 @@ class Page {
         this.kick();
     }
 
-    diagnostics(cv, top, panelBottom) {
-        const x = INNER_LEFT + 24, width = W - x - 64;
+    closeDiagnostics() {
+        const wasActive = this.settingsLogOpen || this.diagnosticsPin !== null;
+        this.settingsLogOpen = false;
+        this.diagnosticsPin = null;
+        this.diagnosticsPinError = false;
+        this.logView = null;
+        if (wasActive && this.ctx.display) this.ctx.display.focusKey = 'tgt:settings:all';
+    }
+
+    beginDiagnosticsPin() {
+        this.diagnosticsPin = '';
+        this.diagnosticsPinError = false;
+        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:pin:1';
+    }
+
+    submitDiagnosticsPin() {
+        if (this.diagnosticsPin === null || this.diagnosticsPin.length !== FACTORY_PIN.length) return;
+        if (this.diagnosticsPin !== FACTORY_PIN) {
+            this.beginDiagnosticsPin();
+            this.diagnosticsPinError = true;
+            return;
+        }
+        this.diagnosticsPin = null;
+        this.settingsLogOpen = true;
+        this.setDiagnosticsFilter(null);
+        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:logs-model';
+    }
+
+    setDiagnosticsFilter(filter) {
+        if (!this.settingsLogOpen) return;
+        this.diagnosticsFilter = filter;
+        this.diagnosticsPage = 0;
+        this.logView = null;
+        this.nextLogRead = 0;
+    }
+
+    openLogQr() {
+        if (!this.settingsLogOpen) return;
+        const sheet = qrLogSheet({
+            file: this.diagnosticsLog.file, app: 'vclusters', version: this.ctx.spec.version, titleInHeader: true,
+            menu: { style: menuStyle, left: INNER_LEFT - 10, split: SETTINGS_SPLIT, rowHeight: SETTINGS_ROW },
+        });
+        sheet.onClose = () => this.kick();
+        this.ctx.display.openSheet(sheet);
+    }
+
+    factoryPinPage(cv, top, panelBottom) {
+        const left = INNER_LEFT - 10, split = SETTINGS_SPLIT, width = split - left - 27;
+        const display = this.ctx.display;
+        const panelHeight = panelBottom - top;
+        menuStyle.panel(cv, left, top, width, panelHeight);
+        this.drawMenuBack(cv);
+        cv.fillRect(split, top, 1, panelHeight, '#30343c');
+        cv.text('Enter the 4-digit Factory PIN.', left + 24, top + 52, 28, menuStyle.text, menuStyle.font);
+        for (let i = 0; i < FACTORY_PIN.length; i++) {
+            const x = left + 24 + i * 78, y = top + 86;
+            const edge = i === this.diagnosticsPin.length ? '#ac3544' : '#424550';
+            cv.fillRect(x, y, 62, 60, edge);
+            cv.fillRect(x + 1, y + 1, 60, 58, '#101114');
+            if (i < this.diagnosticsPin.length) cv.circle(x + 31, y + 30, 7, menuStyle.text);
+        }
+        if (this.diagnosticsPinError) cv.text('Incorrect PIN. Try again.', left + 24, top + 190, 24, '#ff868d', menuStyle.font);
+
+        const labels = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'Delete', '0', 'OK'];
+        const gap = 12, w = 158, h = Math.min(72, (panelHeight - 4 * gap) / 4);
+        const x0 = (split + W - 48 - (3 * w + 2 * gap)) / 2;
+        const y0 = top + (panelHeight - (4 * h + 3 * gap)) / 2;
+        labels.forEach((label, i) => {
+            const id = 'pin:' + label;
+            const x = x0 + (i % 3) * (w + gap), y = y0 + Math.floor(i / 3) * (h + gap);
+            menuStyle.panel(cv, x, y, w, h);
+            menuStyle.row(cv, x, y, w, h, display && display.focusKey === 'tgt:' + id);
+            cv.text(label, x + w / 2, y + h / 2 + 10, label.length === 1 ? 34 : 26,
+                menuStyle.text, Object.assign({ align: 'center' }, menuStyle.font));
+            cv.target(x, y, w, h, () => {
+                if (this.diagnosticsPin === null) return;
+                if (display) display.focusKey = 'tgt:' + id;
+                if (label === 'OK') this.submitDiagnosticsPin();
+                else {
+                    this.diagnosticsPinError = false;
+                    if (label === 'Delete') this.diagnosticsPin = this.diagnosticsPin.slice(0, -1);
+                    else if (this.diagnosticsPin.length < FACTORY_PIN.length) {
+                        this.diagnosticsPin += label;
+                        if (display && this.diagnosticsPin.length === FACTORY_PIN.length) display.focusKey = 'tgt:pin:OK';
+                    }
+                }
+                this.kick();
+            }, id, 0, true);
+        });
+    }
+
+    settingsPage(cv, top, panelBottom) {
+        if (this.diagnosticsPin !== null) {
+            this.factoryPinPage(cv, top, panelBottom);
+            return;
+        }
+        const x = INNER_LEFT - 10, split = SETTINGS_SPLIT, width = split - x - 27;
+        const display = this.ctx.display;
+        const panelHeight = panelBottom - top;
+        menuStyle.panel(cv, x, top, width, panelHeight);
+        this.drawMenuBack(cv);
+        cv.fillRect(split, top, 1, panelHeight, '#30343c');
+
+        let y = top;
+        const row = (id, title, run, next = false) => {
+            const key = 'tgt:' + id;
+            menuStyle.row(cv, x, y, width, SETTINGS_ROW, display && display.focusKey === key);
+            cv.text(title, x + 21, y + SETTINGS_ROW / 2 + 10, SETTINGS_LABEL, menuStyle.text, menuStyle.font);
+            if (next) {
+                const px = x + width - 20, py = y + SETTINGS_ROW - 12;
+                cv.quad([[px, py], [px + 7, py - 7], [px + 7, py], [px, py]], menuStyle.secondary);
+            }
+            cv.target(x, y, width, SETTINGS_ROW, () => {
+                if (display) display.focusKey = key;
+                run();
+                this.kick();
+            }, id, 0, true);
+            y += SETTINGS_ROW;
+        };
+        if (this.settingsLogOpen) {
+            this.diagnostics(cv, top, panelBottom, row);
+            return;
+        }
+
+        row('settings:all', LOG_TITLES.all, () => this.beginDiagnosticsPin(), true);
+        const previewLeft = split + 37, previewRight = W - 48;
+        cv.text('Diagnostic tools require the Factory PIN.', previewLeft, top + 34, 28, menuStyle.secondary, menuStyle.font);
+        const preview = this.homePreviewImages && this.homePreviewImages.settings;
+        const previewTop = top + 62;
+        const size = Math.min(312, panelBottom - previewTop - 8, previewRight - previewLeft);
+        if (preview && size > 2) {
+            const px = (previewLeft + previewRight - size) / 2;
+            const py = (previewTop + panelBottom - size) / 2;
+            cv.fillRect(px, py, size, size, '#33343a');
+            cv.image(preview.id, px + 1, py + 1, size - 2, size - 2);
+        }
+    }
+
+    diagnostics(cv, top, panelBottom, row) {
+        const x = SETTINGS_SPLIT + 37, width = W - x - 48;
         const font = menuStyle.font;
         const filter = this.diagnosticsFilter;
-        const buttonY = panelBottom - 64, firstRow = top + 75, rowHeight = 29, size = 22;
+        const buttonY = panelBottom - 46, firstRow = top + 100, rowHeight = 29, size = 22;
         const pageSize = Math.max(1, Math.floor((buttonY - firstRow - 12) / rowHeight) + 1);
         this.refreshDiagnostics();
-        menuStyle.panel(cv, x - 16, top, W - x - 32, panelBottom - top);
-        cv.text('VClusters ' + this.ctx.spec.version + '  |  ' +
-            (this.hud ? this.hud.statusText() : 'Cluster failed to start'), x, top + 30, 22, '#d9dde4', font);
-        if (this.hud) this.drawMenuBack(cv);
+        const version = 'VClusters ' + this.ctx.spec.version;
+        cv.text(version, x, top + 30, 24, menuStyle.text, font);
+        cv.text(this.hud ? this.hud.statusText() : 'Cluster failed to start', x, top + 57, size, menuStyle.secondary, font);
 
         const page = this.diagnosticsPage;
         const view = this.logView;
@@ -510,47 +732,181 @@ class Page {
             const y = this.logError && visible.length ? top + 51 : firstRow;
             cv.text(message, x, y, size, this.logError ? '#ffaaaa' : '#b4becd', font);
         }
-        cv.text('UTC  |  Page ' + (page + 1) + (page === 0 ? ' | Latest' : ''), W - 64, buttonY + 30, 20, '#c4cbd5',
+        cv.text((filter ? LOG_TITLES[filter] + '  |  ' : '') + 'UTC  |  Page ' + (page + 1) + (page === 0 ? ' | Latest' : ''),
+            W - 64, buttonY + 30, 20, '#c4cbd5',
             Object.assign({ align: 'right' }, font));
 
-        const button = (i, title, id, run) => {
-            const left = x + 177 * i;
-            menuStyle.row(cv, left, buttonY, 161, 52, this.ctx.display && this.ctx.display.focusKey === 'tgt:' + id);
-            cv.text(title, left + 14, buttonY + 34, 23, '#f1f1f2', font);
-            cv.target(left, buttonY, 161, 52, run, id, 0, true);
-        };
-        if (older) button(0, 'Older', 'logs-older', () => { this.diagnosticsPage = page + 1; this.kick(); });
-        if (page > 0) button(1, 'Newer', 'logs-newer', () => { this.diagnosticsPage = page - 1; this.kick(); });
-        if (this.ctx.display && this.ctx.display.canSheet()) {
-            button(2, 'QR log', 'logs-qr', () => {
-                const sheet = qrLogSheet({
-                    file: this.diagnosticsLog.file, app: 'vclusters', version: this.ctx.spec.version, titleInHeader: true,
-                });
-                sheet.onClose = () => this.kick();
-                this.ctx.display.openSheet(sheet);
-            });
+        const display = this.ctx.display;
+        const canQr = display && display.canSheet();
+        if (display) {
+            const choices = [older && 'logs-older', page > 0 && 'logs-newer', canQr && 'logs-qr',
+                'logs-model', 'logs-bc', 'instrument-back', 'logs-clear'].filter(Boolean);
+            if (!choices.some(id => display.focusKey === 'tgt:' + id)) display.focusKey = 'tgt:' + choices[0];
         }
-        [['model', 'BMW model'], ['bc', 'BC button']].forEach(([id, label], i) => {
-            button(3 + i, filter === id ? 'All messages' : label, 'logs-' + id, () => {
-                this.diagnosticsFilter = filter === id ? null : id;
-                this.diagnosticsPage = 0;
-                this.kick();
-            });
-        });
-        button(5, 'Clear Logs', 'logs-clear', () => this.clearLogs());
+        if (older) row('logs-older', 'Older', () => { this.diagnosticsPage = page + 1; });
+        if (page > 0) row('logs-newer', 'Newer', () => { this.diagnosticsPage = page - 1; });
+        if (canQr) row('logs-qr', 'QR log', () => this.openLogQr(), true);
+        ['model', 'bc'].forEach(id => row('logs-' + id, filter === id ? 'All messages' : LOG_TITLES[id],
+            () => this.setDiagnosticsFilter(filter === id ? null : id)));
+        row('logs-clear', 'Clear Logs', () => this.clearLogs());
+    }
+
+    menuRows(cv, key, ids, x, top, width, height, draw) {
+        const visible = VISIBLE_MENU_ROWS;
+        const max = Math.max(0, ids.length - visible);
+        const rowHeight = max ? height / visible
+            : Math.min(SETTINGS_OPTION_ROW + 11, Math.floor(height / Math.max(1, ids.length)));
+        let start = 0;
+        if (max) {
+            if (!this.menuList || this.menuList.key !== key) this.menuList = { key, start: 0, drag: 0 };
+            const list = this.activeMenuList = this.menuList;
+            start = list.start = Math.min(list.start, max);
+            Object.assign(list, { ids, max, rowHeight });
+            const display = this.ctx.display;
+            if (display && !ids.slice(start, start + visible).includes(display.focusKey)) display.focusKey = ids[start];
+            cv.scroll = { y: top, managed: true };
+        } else this.menuList = null;
+        const end = Math.min(start + visible, ids.length);
+        for (let i = start; i < end; i++) {
+            const y = top + (i - start) * rowHeight;
+            const bottom = max && i === end - 1 ? top + height : y + rowHeight;
+            draw(i, y, bottom - y);
+        }
+        if (max) {
+            const trackHeight = height;
+            const thumbHeight = trackHeight * visible / ids.length;
+            cv.fillRect(x + width + 5, top, 5, trackHeight, '#2c2226');
+            cv.fillRect(x + width + 5, top + (trackHeight - thumbHeight) * start / max, 5, thumbHeight, '#db1738');
+        }
+    }
+
+    moveMenuList(delta) {
+        const list = this.activeMenuList, display = this.ctx.display;
+        if (!list || !display) return false;
+        const current = list.ids.indexOf(display.focusKey);
+        if (current < 0) return false;
+        const next = Math.max(0, Math.min(list.ids.length - 1, current + delta));
+        list.start = Math.max(next - VISIBLE_MENU_ROWS + 1, Math.min(list.start, next));
+        list.drag = 0;
+        display.focusKey = list.ids[next];
+        this.kick();
+        return true;
+    }
+
+    swipeMenuList(dy) {
+        const list = this.activeMenuList;
+        if (!list) return false;
+        list.drag += dy;
+        const step = Math.trunc(list.drag / (list.rowHeight / 2));
+        if (!step) return false;
+        list.drag -= step * list.rowHeight / 2;
+        const start = Math.max(0, Math.min(list.max, list.start + step));
+        if (start === list.start) return false;
+        list.start = start;
+        this.kick();
+        return true;
+    }
+
+    openModesSection(section, first) {
+        this.modesSection = section;
+        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:modes:' + first;
+        this.kick();
     }
 
     modesPage(cv, top, panelBottom) {
-        const left = INNER_LEFT, width = 1182 - left;
+        const x = INNER_LEFT - 10, split = SETTINGS_SPLIT, width = split - x - 27;
+        const section = this.modesSection;
+        const all = this.get('clusterModePolicy') === 'all';
+        const ambient = this.hud.sportAmbient;
+        const follow = this.get('sportAmbient');
+        const row = (key, label, y, h, { action, checked, note, next }) => {
+            const id = 'modes:' + key;
+            const focused = this.ctx.display && this.ctx.display.focusKey === 'tgt:' + id;
+            menuStyle.row(cv, x, y, width, h, !!focused);
+            const mid = y + h / 2;
+            const tx = x + (checked === undefined ? 21 : 59);
+            if (checked !== undefined) menuStyle.checkbox(cv, x + 21, mid - 13, checked);
+            cv.text(label, tx, mid + (note ? -5 : 10), SETTINGS_LABEL, menuStyle.text, menuStyle.font);
+            if (note) cv.text(note, tx, mid + 22, SETTINGS_SUMMARY, menuStyle.secondary, menuStyle.font);
+            if (next) {
+                const px = x + width - 20, py = y + h - 12;
+                cv.quad([[px, py], [px + 7, py - 7], [px + 7, py], [px, py]], menuStyle.secondary);
+            }
+            if (action) cv.target(x, y, width, h, () => {
+                if (this.ctx.display) this.ctx.display.focusKey = 'tgt:' + id;
+                action();
+                this.kick();
+            }, id, 0, true);
+        };
+
+        menuStyle.panel(cv, x, top, width, panelBottom - top);
         this.drawMenuBack(cv);
-        menuStyle.panel(cv, left, top, width, panelBottom - top);
-        const profile = this.hud.viewProfile;
-        [['road', 'ROAD', 'Original instrument cluster'], ['sport', 'SPORT', 'M-TRACK']].forEach(([id, label, design], i) => {
-            const y = top + i * 58;
-            menuStyle.row(cv, left, y, width, 58, id === profile);
-            cv.text(label, left + 22, y + 38, 27, menuStyle.text, menuStyle.font);
-            cv.text(design, left + 434, y + 38, 25, menuStyle.secondary, menuStyle.font);
-        });
+        let rows, description;
+        if (!section) {
+            rows = [
+                ['cluster', MODES_PAGES.cluster, { note: all ? 'All driving modes' : 'Selected driving modes', next: true,
+                    action: () => this.openModesSection('cluster', all ? 'all' : 'selected') }],
+                ['ambient', MODES_PAGES.ambient, { note: follow ? 'On' : 'Off', next: true,
+                    action: () => this.openModesSection('ambient', 'toggle-ambient') }],
+            ];
+            description = 'Configure the cluster and cabin lighting by driving mode.';
+        } else if (section === 'cluster') {
+            rows = [
+                ['all', 'All driving modes', { checked: all, action: () => this.set('clusterModePolicy', 'all') }],
+                ['selected', 'Selected driving modes', { checked: !all, action: () => this.set('clusterModePolicy', 'selected') }],
+            ];
+            if (!all) rows.push(['driving', 'Choose driving modes', { next: true, action: () => this.openModesSection('driving', 'Eco') }]);
+            description = all ? 'M-TRACK is enabled in every driving mode.' : 'M-TRACK is enabled in the checked driving modes.';
+        } else if (section === 'driving') {
+            rows = [['Eco', 'ECO'], ['Comfort', 'COMFORT'], ['Sport', 'SPORT'],
+                ['SportPlus', 'SPORT PLUS'], ['SportIndividual', 'SPORT INDIVIDUAL']].map(([key, label]) => {
+                const setting = 'clusterMode' + key;
+                return [key, label, { checked: this.get(setting), action: () => this.set(setting, !this.get(setting)) }];
+            });
+            description = 'These choices apply when Selected driving modes is active.';
+        } else if (section === 'ambient') {
+            rows = [
+                ['toggle-ambient', follow ? 'Disable Sport Ambient Lighting' : 'Enable Sport Ambient Lighting', {
+                    note: follow ? 'Sport Ambient is Enabled' : 'Sport Ambient is Disabled',
+                    action: () => this.set('sportAmbient', !follow),
+                }],
+                ['red', MODES_PAGES.red, { next: true, action: () => this.openModesSection('red', 'guide') }],
+            ];
+            description = 'Temporary red cabin lighting in SPORT.';
+        } else {
+            rows = [['guide', MODES_PAGES.red, { note: 'Operation and test steps' }]];
+            description = 'How to test Sport mode ambient';
+        }
+
+        rows.forEach(([key, label, opts], i) => row(key, label, top + i * SETTINGS_ROW, SETTINGS_ROW, opts));
+        const previewX = split + 37, previewTop = top + 62;
+        cv.text(description, previewX, top + 34, 28, menuStyle.secondary, menuStyle.font);
+        if (section === 'ambient' || section === 'red') {
+            const details = section === 'ambient' ? [
+                'SPORT, SPORT PLUS and SPORT INDIVIDUAL use red.',
+                'COMFORT, ECO or turning this option off returns',
+                'control to the original BMW cabin lighting.',
+                'The BMW palette and saved colour are kept.',
+                '',
+                ambient.status,
+            ] : [
+                '1. Park and turn on BMW ambient lighting.',
+                '2. Leave your usual BMW colour selected.',
+                '3. Choose Enable Sport Ambient Lighting, then SPORT.',
+                '4. Switch to COMFORT or ECO and check the colour.',
+                '5. Try switching the option off while in SPORT.',
+                '',
+                'Use one ambient lighting app at a time.',
+                'If the link drops, the temporary red expires.',
+            ];
+            details.forEach((line, i) => {
+                if (line) cv.text(line, previewX, previewTop + 12 + i * 35, 24, menuStyle.secondary, menuStyle.font);
+            });
+        } else {
+            instrumentArt.draw(cv, this.hud, previewX, previewTop, W - 48 - previewX,
+                panelBottom - previewTop - 8, false, null, true, false, null);
+        }
+        cv.fillRect(split, top, 1, panelBottom - top, '#30343c');
     }
 
     drawMenuBack(cv) {
@@ -576,7 +932,10 @@ class Page {
     }
 
     openViewMenu(menu, row) {
+        this.menuList = null;
         this.viewMenu = menu;
+        this.shiftLightsTestAt = null;
+        this.shiftLightsNotice = null;
         if (this.ctx.display) this.ctx.display.focusKey = 'tgt:view:' + row;
         this.kick();
     }
@@ -585,6 +944,8 @@ class Page {
         const left = INNER_LEFT, split = SETTINGS_SPLIT, right = W - 48;
         const x = left - 10, width = split - x - 27;
         const menu = this.viewMenu;
+        const shiftPage = menu === 'shiftLights' || menu === 'mTrackShiftStart' || menu === 'mTrackShiftEnd';
+        const lights = shiftPage ? this.hud.mTrackLights : null;
         const profile = this.get('viewProfile');
         const sport = profile === 'sport';
         const leftKey = sport ? 'viewLeftsport' : 'leftSide';
@@ -595,7 +956,8 @@ class Page {
         const focus = ((this.ctx.display && this.ctx.display.focusKey) || '').replace(/^tgt:view:/, '');
         const names = VIEW_TITLES;
         const row = (id, y, height, label, opts, run) => {
-            const highlighted = focus === id || (!menu && id === 'configure');
+            const selected = this.ctx.display && this.ctx.display.focusKey === 'tgt:view:' + id;
+            const highlighted = selected || (!menu && id === 'configure' && focus !== 'shiftLights');
             menuStyle.row(cv, x, y, width, height, highlighted);
             let tx = x + 21;
             const mid = y + height / 2;
@@ -624,10 +986,43 @@ class Page {
         };
         const panelHeight = panelBottom - top;
         menuStyle.panel(cv, x, top, width, panelHeight);
-        cv.fillRect(split, top, 1, panelHeight, '#30343c');
 
         if (!menu) {
             row('configure', top, SETTINGS_ROW, 'Configure View', {}, () => this.openViewMenu('configure', 'profile'));
+            row('shiftLights', top + SETTINGS_ROW, SETTINGS_ROW, names.shiftLights, { next: true },
+                () => this.openViewMenu('shiftLights', 'shift-enabled'));
+        } else if (menu === 'shiftLights') {
+            row('shift-enabled', top, SETTINGS_ROW, 'Shift Lights', { check: lights.enabled }, () => {
+                this.shiftLightsTestAt = null;
+                this.shiftLightsNotice = null;
+                this.set('mTrackShiftEnabled', !lights.enabled);
+            });
+            row('mTrackShiftStart', top + SETTINGS_ROW, SETTINGS_DETAIL_ROW, names.mTrackShiftStart,
+                { sub: lights.yellowStart + ' RPM', next: true }, () => this.openViewMenu('mTrackShiftStart', 'rpm:' + lights.yellowStart));
+            row('mTrackShiftEnd', top + SETTINGS_ROW + SETTINGS_DETAIL_ROW, SETTINGS_DETAIL_ROW, names.mTrackShiftEnd,
+                { sub: lights.redFull + ' RPM', next: true }, () => this.openViewMenu('mTrackShiftEnd', 'rpm:' + lights.redFull));
+            if (lights.enabled) row('shift-test', top + SETTINGS_ROW + SETTINGS_DETAIL_ROW * 2, SETTINGS_ROW,
+                'Test Shift Lights', {}, () => {
+                    this.shiftLightsNotice = null;
+                    this.shiftLightsTestAt = Date.now();
+                });
+        } else if (shiftPage) {
+            const start = menu === 'mTrackShiftStart';
+            const active = start ? lights.yellowStart : lights.redFull;
+            const options = this.item(menu).steps;
+            this.menuRows(cv, 'view:' + menu, options.map(v => 'tgt:view:rpm:' + v),
+                x, top, width, panelHeight, (i, y, height) => {
+                    const rpm = options[i];
+                    row('rpm:' + rpm, y, height, rpm + ' RPM', { radio: rpm === active }, () => {
+                        const changes = shiftLights.thresholdChanges(lights, menu, rpm);
+                        changes.forEach(([key, value]) => this.set(key, value));
+                        this.openViewMenu('shiftLights', menu);
+                        if (changes.length > 1) {
+                            const [key, value] = changes[0];
+                            this.shiftLightsNotice = names[key] + ' adjusted to ' + value + ' RPM';
+                        }
+                    });
+                });
         } else if (menu === 'configure') {
             row('profile', top, SETTINGS_ROW, names.profile, { value: profile.toUpperCase() }, () => this.openViewMenu('profile', 'option:' + profile));
             let y = top + SETTINGS_ROW;
@@ -642,9 +1037,10 @@ class Page {
         } else {
             const [key, selected] = menu === 'profile' ? ['viewProfile', profile] : menu === 'left' ? [leftKey, selectedLeft] : [centerKey, center];
             const options = this.item(key).options;
-            const height = Math.min(SETTINGS_OPTION_ROW, Math.floor(panelHeight / Math.max(1, options.length)));
-            options.forEach(([id, label], i) => {
-                row('option:' + id, top + i * height, height, label, { radio: id === selected }, () => {
+            this.menuRows(cv, 'view:' + key, options.map(([id]) => 'tgt:view:option:' + id),
+                x, top, width, panelHeight, (i, y, height) => {
+                const [id, label] = options[i];
+                row('option:' + id, y, height, label, { radio: id === selected }, () => {
                     this.set(key, id);
                     if (menu === 'profile') this.openViewMenu('configure', 'profile');
                 });
@@ -655,8 +1051,8 @@ class Page {
         const section = menu === 'configure' ? focus : menu;
         const option = focus.startsWith('option:') ? focus.slice(7) : null;
         const theme = section === 'profile' && option ? option : profile;
-        const previewSport = theme === 'sport';
-        const side = previewSport ? (section === 'left' && option ? option : this.ctx.settings.get('viewLeftsport')) : null;
+        const previewSport = shiftPage || theme === 'sport';
+        const side = menu && previewSport ? (section === 'left' && option ? option : this.ctx.settings.get('viewLeftsport')) : null;
         const central = section === 'center' ? option || center : this.get(previewSport ? 'viewCentersport' : 'viewCenterroad');
         const descriptions = {
             profile: (option || profile) === 'sport' ? 'SPORT uses the VClusters M-TRACK design.' : 'ROAD uses the original instrument cluster.',
@@ -670,17 +1066,49 @@ class Page {
             : section === 'left' && side === 'oemNavi' ? 'BMW map feed is unavailable in VClusters.'
                 : descriptions[section] || 'Indicators for driving with driver assistance.';
         const previewX = split + 37;
-        cv.text(description, previewX, top + 34, 28, menuStyle.secondary, menuStyle.font);
+        let lightPreview, testingLights = false;
+        let previewLabel = description;
+        if (shiftPage) {
+            previewLabel = lights.enabled ? 'Shift Lights preview' : 'Shift Lights off';
+            if (lights.enabled) {
+                const elapsed = this.shiftLightsTestAt === null ? Infinity : Date.now() - this.shiftLightsTestAt;
+                testingLights = elapsed >= 0 && elapsed < 2600;
+                const rpm = testingLights
+                    ? Math.round(lights.yellowStart - 350 + (lights.redFull - lights.yellowStart + 350) * Math.min(1, elapsed / 1600))
+                    : lights.redFull - 100;
+                const critical = rpm >= lights.redFull;
+                const flashOn = !critical || Math.floor(Math.max(0, elapsed - 1600) / lights.flashHalfPeriodMs) % 2 === 0;
+                const [yellow, red] = flashOn ? shiftLights.levels(rpm, 0, 0, lights) : [0, 0];
+                lightPreview = { yellow, red, critical, segments: lights.segmentsPerSide };
+                previewLabel += ' · ' + rpm + ' RPM';
+                if (!testingLights) this.shiftLightsTestAt = null;
+            }
+        }
+        cv.text(this.shiftLightsNotice || previewLabel, previewX, top + 34, 28, menuStyle.secondary, menuStyle.font);
         const previewTop = top + 62;
-        const mapPreview = previewSport
-            ? section === 'center' && option === 'waze' ? 'center' : side === 'waze' ? 'left' : central === 'waze' ? 'center' : null
-            : central === 'waze';
+        let mapPreview = null;
+        if (menu && !shiftPage) {
+            mapPreview = previewSport
+                ? section === 'center' && option === 'waze' ? 'center' : side === 'waze' ? 'left' : central === 'waze' ? 'center' : null
+                : central === 'waze';
+        }
+        const drivingSample = !!menu && previewSport;
+        const rightSide = drivingSample ? this.get('rightSide') : null;
         instrumentArt.draw(cv, this.hud, previewX, previewTop, right - previewX, panelBottom - previewTop - 8,
-            previewSport && this.get('viewSpeedsport'), side, previewSport, mapPreview,
-            section === 'left' && side === 'fuelConsumption' ? 'fuelConsumption' : undefined);
+            drivingSample && this.get('viewSpeedsport'), side, previewSport, mapPreview,
+            section === 'left' && side === 'fuelConsumption' ? 'fuelConsumption' : undefined,
+            { rightSide, drivingSample, lightPreview, livePanels: shiftPage });
+        if ((rightSide || testingLights) && this.loop && !this.bcPreviewTimer) {
+            this.bcPreviewTimer = setTimeout(() => {
+                this.bcPreviewTimer = null;
+                if (this.instrumentOpen && this.viewMenu && this.ctx.ui.isVisible('MAIN')) this.kick();
+            }, testingLights ? 75 : 250);
+        }
+        cv.fillRect(split, top, 1, panelHeight, '#30343c');
     }
 
     backFromMenu() {
+        this.menuList = null;
         if (this.confirm) this.confirm = null;
         else if (this.placeholderPage === 'Units' && this.unitsSetting) {
             this.unitsSetting = null;
@@ -692,12 +1120,45 @@ class Page {
             this.unitsReturnKey = null;
             if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:cat:' + category;
         }
+        else if (this.placeholderPage === 'Units' && this.powerScale) {
+            const key = this.powerScale;
+            this.powerScale = null;
+            if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:scale:' + key;
+        }
+        else if (this.placeholderPage === 'Units' && this.unitsSection) {
+            const section = this.unitsSection;
+            this.unitsSection = null;
+            if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:section:' + section;
+        }
         else if (this.placeholderPage === 'Units') {
             this.placeholderPage = null;
             if (this.ctx.display) this.ctx.display.focusKey = 'tgt:menu:units';
         }
+        else if (this.placeholderPage === 'Modes') {
+            if (this.modesSection === 'driving') this.openModesSection('cluster', 'driving');
+            else if (this.modesSection === 'red') this.openModesSection('ambient', 'red');
+            else if (this.modesSection) this.openModesSection(null, this.modesSection);
+            else {
+                this.placeholderPage = null;
+                if (this.ctx.display) this.ctx.display.focusKey = 'tgt:menu:modes';
+            }
+        }
+        else if (this.settingsLogOpen || this.diagnosticsPin !== null) {
+            this.closeDiagnostics();
+        }
+        else if (this.placeholderPage === 'Settings') {
+            this.placeholderPage = null;
+            if (this.ctx.display) this.ctx.display.focusKey = 'tgt:menu:settings';
+        }
         else if (this.placeholderPage) this.placeholderPage = null;
         else if (!this.instrumentOpen) return false;
+        else if (this.viewMenu === 'mTrackShiftStart' || this.viewMenu === 'mTrackShiftEnd') {
+            this.openViewMenu('shiftLights', this.viewMenu);
+            return true;
+        } else if (this.viewMenu === 'shiftLights') {
+            this.openViewMenu(null, 'shiftLights');
+            return true;
+        }
         else if (this.viewMenu && this.viewMenu !== 'configure') {
             this.openViewMenu('configure', this.viewMenu);
             return true;
@@ -735,11 +1196,10 @@ class Page {
         const group = UNIT_GROUPS.find((item) => item.id === this.unitsCategory);
         const setting = this.unitsSetting && UNIT_ITEMS[this.unitsSetting];
         menuStyle.panel(cv, x, top, width, panelHeight);
-        cv.fillRect(split, top, 1, panelHeight, '#30343c');
 
         const row = (id, y, h, label, sub, next, checked, run) => {
             const key = 'tgt:units:' + id;
-            menuStyle.row(cv, x, y, width, h, focus === key || (!focus && id === 'category:' + (group && group.id)));
+            menuStyle.row(cv, x, y, width, h, (this.ctx.display && this.ctx.display.focusKey === key) || (!focus && id === 'category:' + (group && group.id)));
             let tx = x + 21;
             const mid = y + h / 2;
             if (checked !== undefined) {
@@ -761,7 +1221,43 @@ class Page {
 
         let description = 'Choose a unit category for the M-TRACK display.';
         let previewSide = null, previewSpeed = false;
-        if (!group) {
+        if (!this.unitsSection) {
+            description = 'Choose a settings page.';
+            row('section:general', top, SETTINGS_ROW, 'General Units', null, true, undefined, () => {
+                this.unitsSection = 'general';
+                if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:cat:driving';
+            });
+            row('section:power', top + SETTINGS_ROW, SETTINGS_ROW, 'Increase Power', null, true, undefined, () => {
+                this.unitsSection = 'power';
+                if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:scale:powerScaleHp';
+            });
+        } else if (this.unitsSection === 'power') {
+            description = 'Set the gauge range for live engine data.';
+            previewSide = 'engine';
+            if (this.powerScale) {
+                const key = this.powerScale, unit = POWER_SCALES[key][1];
+                const steps = this.item(key).steps;
+                this.menuRows(cv, key, steps.map(value => 'tgt:units:range:' + key + ':' + value),
+                    x, top, width, panelHeight, (i, y, height) => {
+                    const value = steps[i];
+                    row('range:' + key + ':' + value, y, height, value + ' ' + unit, null, false, value === this.get(key), () => {
+                        this.menuList = null;
+                        this.set(key, value);
+                        this.powerScale = null;
+                        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:scale:' + key;
+                    });
+                });
+            } else {
+                Object.keys(POWER_SCALES).forEach((key, i) => {
+                    const [label, unit] = POWER_SCALES[key];
+                    row('scale:' + key, top + i * SETTINGS_DETAIL_ROW, SETTINGS_DETAIL_ROW, label,
+                        this.get(key) + ' ' + unit, true, undefined, () => {
+                            this.powerScale = key;
+                            if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:range:' + key + ':' + this.get(key);
+                        });
+                });
+            }
+        } else if (!group) {
             UNIT_GROUPS.forEach((item, i) => row('cat:' + item.id, top + i * SETTINGS_ROW, SETTINGS_ROW, item.title,
                 item.keys.length + (item.keys.length === 1 ? ' setting' : ' settings'), true, undefined, () => {
                     this.unitsCategory = item.id; this.unitsSetting = null;
@@ -770,13 +1266,18 @@ class Page {
                 }));
         } else if (setting) {
             const resolved = this.unitValue(this.unitsSetting);
-            setting.options.forEach(([value, label], i) => row('option:' + this.unitsSetting + ':' + value,
-                top + i * SETTINGS_OPTION_ROW, SETTINGS_OPTION_ROW, label, null, false, resolved === value, () => {
+            this.menuRows(cv, 'units:' + this.unitsSetting,
+                setting.options.map(([value]) => 'tgt:units:option:' + this.unitsSetting + ':' + value),
+                x, top, width, panelHeight, (i, y, height) => {
+                const [value, label] = setting.options[i];
+                row('option:' + this.unitsSetting + ':' + value, y, height, label, null, false, resolved === value, () => {
+                    this.menuList = null;
                     this.set(this.unitsSetting, value);
                     this.unitsReturnKey = this.unitsSetting;
                     this.unitsSetting = null;
                     if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:item:' + this.unitsCategory + ':' + this.unitsReturnKey;
-                }));
+                });
+            });
             description = ({ speedUnits: 'Select the unit for speed displays.', distanceUnits: 'Select the unit for distance displays.',
                 tempUnits: 'Select the unit for temperature displays.', boostUnits: 'Select the unit for turbocharger boost pressure.',
                 powerUnits: 'Select the unit for engine power.', torqueUnits: 'Select the unit for engine torque.',
@@ -811,7 +1312,8 @@ class Page {
         const previewX = split + 37, previewTop = top + 62;
         cv.text(description, previewX, top + 34, 28, menuStyle.secondary, menuStyle.font);
         instrumentArt.draw(cv, this.hud, previewX, previewTop, right - previewX,
-            panelBottom - previewTop - 8, previewSpeed, previewSide, true, false, group && group.id);
+            panelBottom - previewTop - 8, previewSpeed, previewSide, true, false, this.unitsSection === 'power' ? 'engine' : group && group.id);
+        cv.fillRect(split, top, 1, panelHeight, '#30343c');
     }
 
     /**

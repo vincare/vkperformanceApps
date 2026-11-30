@@ -269,6 +269,8 @@ const vehiclePreview = require('./vehicle_preview');
 const { paintIcon } = require('./icons');
 const shaders = require('./shaders');
 const artworkData = require('./hud_data');
+const mShiftLights = require('./mtrack_shift_lights');
+const SportAmbient = require('./sport_ambient');
 const { inflateSync } = require('zlib');
 const calibration = require('./calibration');
 const Car = require('./kit/car');
@@ -321,7 +323,7 @@ const BC_WIDGETS = ['setup', 'engine', 'trip', 'gmeter', 'powerTorque'];
 const BC_STALK_MASK = 0x40;       // observed on a BMW M340i G20
 const LIVE_KEYS = ['warnOil', 'warnCoolant', 'warnBoost', 'badge', 'badgeBMW', 'gFlipLat', 'gFlipLong', 'gRange', 'gTrail'];
 const UNIT_KEYS = new Set(['units', 'speedUnits', 'distanceUnits', 'tempUnits', 'pressureUnits', 'boostUnits',
-    'tyrePressureUnits', 'powerUnits', 'torqueUnits', 'fuelConsumptionUnits', 'fuelVolumeUnits', 'timeZone']);
+    'tyrePressureUnits', 'powerUnits', 'torqueUnits', 'powerScaleHp', 'torqueScaleNm', 'fuelConsumptionUnits', 'fuelVolumeUnits', 'timeZone']);
 // g (after cauliflowermossgrape's G-Force, MIT, idea only): a sample over G_BAD is a bad reading, not a corner;
 // the rest are averaged over G_AVG_MS so kerbs and potholes don't throw the dot about
 const G_BAD = 3;
@@ -644,10 +646,16 @@ class HudApp {
         this.vstate = new VehicleState(this.log, () => this._guard('vehicle state', () => this._vehicleState()));
         this.cue = new ShiftCue(ctx.dataDir, this.log);
         this.slotBumps = {};             // { slot id: sensor id }: a hot temperature shown there for now (smart_temps.js)
+        this.sportAmbient = new SportAmbient(ctx);
+        this.mTrackLights = mShiftLights.configuration(key => this.setting(key));
         this._setupVehicleData();
         if (ctx.onSimulatedBc) ctx.onSimulatedBc(() => this._nextBcWidget());
         this.layouts.onChange(() => this._rebuild());
         ctx.settings.onChange((key) => {
+            if (/^mTrackShift/.test(key)) {
+                this.mTrackLights = mShiftLights.configuration(k => this.setting(k));
+                return;
+            }
             if (key === 'viewLeftsport' && this.setting(key) === 'waze' && this.setting('viewCentersport') === 'waze') {
                 ctx.settings.set('viewCentersport', 'off');
             } else if (key === 'viewCentersport' && this.setting(key) === 'waze' && this.setting('viewLeftsport') === 'waze') {
@@ -655,6 +663,9 @@ class HudApp {
             }
             // a theme or layout picked anywhere (the page asks first, the kit's All settings list doesn't): no longer stepping aside
             if (['hudLayout', 'inComfort', 'inSport', 'inEco', 'byMode'].indexOf(key) >= 0 && this.screen.yielded) this.screen.release();
+            if (key === 'sportAmbient') this.sportAmbient.sync();
+            if (/^sportAmbient/.test(key)) return;
+            if (/^clusterMode/.test(key)) { this._applyClusterMode(); return; }
             if (PLACE_KEYS.indexOf(key) >= 0) this._guard('place', () => this._place());
             else if (UNIT_KEYS.has(key)) {
                 // The next render tick resolves the new labels on existing layers.
@@ -905,16 +916,24 @@ class HudApp {
         return '';
     }
 
+    _powerScaleLimit(kind) {
+        return kind === 'torque' ? this.setting('torqueScaleNm') || 640 : (this.setting('powerScaleHp') || 550) / 1.341;
+    }
+
     unitScaleTicks(kind) {
         if (kind === 'temperature') return this._temperatureF() ? [160, 210, 270] : [70, 100, 130];
         if (kind === 'boost') return ({
             bar: [0, 1, 2], psi: [0, 15, 30], kpa: [0, 100, 200],
         })[this._pressureUnit('boost')];
-        return (kind === 'torque' ? [0, 320, 640] : [0, 200, 400])
-            .map(value => Math.round(this.unitValue(kind, value)));
+        const limit = this._powerScaleLimit(kind);
+        return [0, limit / 2, limit].map(value => Math.round(this.unitValue(kind, value)));
     }
 
     unitScaleFraction(kind, raw) {
+        if (kind === 'torque' || kind === 'power') {
+            const limit = this._powerScaleLimit(kind);
+            return Math.max(0, Math.min(1, raw / limit));
+        }
         const value = this.unitValue(kind, raw);
         const [start, middle, end] = this.unitScaleTicks(kind);
         const fraction = value < middle ? (value - start) / (middle - start) / 2
@@ -953,6 +972,20 @@ class HudApp {
         const next = BC_WIDGETS[(BC_WIDGETS.indexOf(current) + 1) % BC_WIDGETS.length];
         this.log.info('BC: SPORT right panel ' + current + ' -> ' + next);
         this.ctx.settings.set('rightSide', next);
+    }
+
+    _setupBarColor(widget, theme) {
+        const modeColor = widget.toggle === 'rightSide=setup'
+            ? { comfort: [40, 148, 255], eco: [45, 214, 105] }[this.driveMode] : null;
+        return modeColor || color(theme, widget.color || 'hot');
+    }
+
+    _rightGPoint() {
+        const { lat, long } = this.rightG;
+        if (this.car.data().demo || !isNum(lat) || !isNum(long)) return null;
+        // Keep the dot inside the outer ring.
+        const scale = Math.min(94 / 1.2, 86.6 / (Math.hypot(lat, long) || 1));
+        return [lat * scale, long * scale];
     }
 
     // MileageSupreme sends metres; the trip panel stores distances in kilometres.
@@ -1333,6 +1366,7 @@ class HudApp {
                     this._diag('HMI', v);
                     const raw = v && v.actualValueModeDrivingExperience;
                     const m = driveModeOf(raw), variant = m ? driveVariantOf(raw) : null;
+                    if (m) this.sportAmbient.drive(m);
                     if (typeof raw === 'string' && /^(ROAD|TRACK)$/i.test(raw.trim())) {
                         this._driveMode('comfort', null, raw);
                         return;
@@ -1393,7 +1427,10 @@ class HudApp {
         const tag = ci ? ' [connection ' + (ci + 1) + ']' : '';
         c.on('ready', () => {
             this.log.info('cluster-render ready' + tag + ' (backend=' + c.backend + ')');
-            if (ci === 0) this._rebuild(false, this.activeName === 'm340');
+            if (ci === 0) {
+                this.panelPreloadRefused = false;
+                this._rebuild(false, this.activeName === 'm340');
+            }
             else this._status();
         });
         if (ci === 0) c.on('refused', (op) => {
@@ -1435,6 +1472,7 @@ class HudApp {
             }
             this.log.warn('cluster-render disconnected' + tag + ', client will retry'); this._status(); });
         c.on('layer', (ref, state, reason) => {
+            if (ci === 0 && this.panelPreloadRef && ref === this.panelPreloadRef) return;
             const key = ci + ':' + ref;
             const old = this.layerStates.get(key);
             const same = old && old.state === state;
@@ -1473,6 +1511,12 @@ class HudApp {
             this._statusSoon();
         });
         c.on('refused', (op, ref, reason) => {
+            if (ci === 0 && this.panelPreloadRef && ref === this.panelPreloadRef) {
+                this.panelPreloadRefused = true;
+                this._releasePanelPreload();
+                this.log.warn('M-TRACK scene preload refused: ' + reason);
+                return;
+            }
             const w = this._widgetOf(ci, ref);
             this.log.warn('refused ' + op + ' on ' + ref + tag + (w ? ' (' + w + ')' : '') + ': ' + reason);
             if (!this.refused) this.refused = (w || op) + ': ' + reason;   // the first one, until the next rebuild
@@ -1523,6 +1567,7 @@ class HudApp {
     start() {
         this.log.info('connecting to cluster-render at ' + this.socketPath);
         this.started = true;
+        this.viewProfile = this._clusterModeEnabled() ? 'sport' : 'road';
         this.clients.forEach((c) => c.connect());
         this._startTicks();
         // Auto theme: check for sunrise / sunset once a minute; the status line too
@@ -1659,6 +1704,7 @@ class HudApp {
             Promise.resolve(pending).then((watch) => watch && watch.shutdown && watch.shutdown())
                 .catch((e) => this.log.warn('BC candidate watch shutdown: ' + e));
         });
+        this.sportAmbient.stop();
         this.vstate.stop();
         this.stallTimers.forEach((t) => clearTimeout(t)); this.stallTimers.clear();
         if (this.waze) this._guard('waze stop', () => this.waze.stop());
@@ -1921,7 +1967,19 @@ class HudApp {
         if (m === this.driveMode && variant === this.driveVariant) return;
         this.log.info('drive mode ' + MODE_NAME[m] + (variant ? ' ' + variant : '') + ' (' + raw + ')');
         this.driveMode = m; this.driveVariant = variant;
-        this.viewProfile = m === 'sport' ? 'sport' : 'road';
+        this._applyClusterMode();
+    }
+
+    _clusterModeEnabled() {
+        if (this.setting('clusterModePolicy') === 'all') return true;
+        const key = this.driveMode === 'sport'
+            ? ({ plus: 'clusterModeSportPlus', individual: 'clusterModeSportIndividual' })[this.driveVariant] || 'clusterModeSport'
+            : ({ comfort: 'clusterModeComfort', eco: 'clusterModeEco' })[this.driveMode];
+        return !!key && this.setting(key) === true;
+    }
+
+    _applyClusterMode() {
+        this.viewProfile = this._clusterModeEnabled() ? 'sport' : 'road';
         const next = this._layoutName();
         if (next !== this.activeName) this._rebuild();
         else this._status();
@@ -2289,10 +2347,15 @@ class HudApp {
     _raw(name) {
         if (name === 'fuelScale') return this.fuelScaleFraction(this._fuelAverageRaw());
         if (name === 'boost') return this._boost();
-        if (name === 'crankPowerKw') {
-            const { torque, rpm } = this.car.data();
-            // The kit decodes FES crank torque in Nm and CDS crank speed in rpm.
-            return isNum(torque) && isNum(rpm) ? Math.max(0, torque) * Math.max(0, rpm) * Math.PI / 30000 : null;
+        if (name === 'crankTorqueNm' || name === 'crankPowerKw') {
+            const { torque, rpm, demo } = this.car.data();
+            const now = Date.now();
+            const fresh = at => isNum(at) && now - at >= 0 && now - at <= 1000;
+            if (!isNum(torque) || (!demo && !fresh(this.car.torqueAt))) return null;
+            if (name === 'crankTorqueNm') return Math.max(0, torque);
+            // FES crank torque in Nm times CDS crank angular speed gives kW.
+            return isNum(rpm) && (demo || fresh(this.car.rpmAt))
+                ? Math.max(0, torque) * Math.max(0, rpm) * Math.PI / 30000 : null;
         }
         if (name === 'gLat' || name === 'gLong') {
             // the 150 ms average while samples come in; else the car's last reading, unless it is a bad one
@@ -2593,6 +2656,21 @@ class HudApp {
 
     /* ---------------- layers ---------------- */
 
+    _preloadPanel() {
+        if (this.panelPreloadRef || this.panelPreloadRefused || this.client.canPreload !== true) return;
+        // A hidden preload keeps the iDrive 7 panel scene loaded without taking the slot.
+        this.panelPreloadRef = this.client.effect({
+            target: 'panel', x: 0, y: 0, w: 1, h: 1, visible: false, preload: true,
+            fs: 'precision mediump float; void main() { gl_FragColor = vec4(0.0); }',
+        });
+    }
+
+    _releasePanelPreload() {
+        if (!this.panelPreloadRef) return;
+        this.client.drop(this.panelPreloadRef);
+        this.panelPreloadRef = null;
+    }
+
     _rebuild(forceOff = false, restartActivation = false) {
         this._guard('rebuild', () => this._rebuildInner(forceOff, restartActivation));
         this._status();
@@ -2606,6 +2684,10 @@ class HudApp {
             this.layoutActivation.rebuildAfter = true;
             return;
         }
+        const standby = name === 'off' && !forceOff && this.target === 'panel' &&
+            this.viewProfile === 'road' && !this.vstate.hold() && !this.claimBy && !this.screen.yielded;
+        if (standby) this._preloadPanel();
+        else if (name !== 'm340' || this.client.canPreload !== true) this._releasePanelPreload();
         this._layerRefs().forEach((r) => r.c.drop(r.ref));
         this.placed = [];
         this.sideMenus = null;
@@ -2619,8 +2701,11 @@ class HudApp {
         clearTimeout(this.statusAskT); this.statusAskT = null;
         this.car.setRedline(this.setting('redline'));
         const activating = name === 'm340' && (restartActivation || this.activeName !== name);
+        const startedAt = activating ? process.uptime() * 1000 : 0;
         this.layoutActivation = activating ? {
-            deadline: process.uptime() * 1000 + MTRACK_LOAD_TIMEOUT_MS,
+            startedAt,
+            deadline: startedAt + MTRACK_LOAD_TIMEOUT_MS,
+            sceneReady: !!this.panelPreloadRef && !!this.targetState && this.targetState.state === 'loaded',
             preloading: this.client.canPreload === true,
             expected: 0,
             imageCounts: null,
@@ -2642,6 +2727,7 @@ class HudApp {
         }
         let layout;
         try { layout = this.layouts.load(name); } catch (e) {
+            this._releasePanelPreload();
             this.layoutActivation = null;
             this.problem = e.message;
             this.log.warn('layout "' + name + '" unusable (' + e.message + '); showing nothing');
@@ -2745,7 +2831,11 @@ class HudApp {
                 if (IMAGE_TYPES[e.w.type]) { own++; px += e.w.w * e.w.h * 8; } else effects++;
                 this._guard('widget ' + e.w.id, () => this._create(e.w, null, opacity));
             }
+            // Send the first replacement on the same socket before dropping the
+            // standby ref. The renderer keeps its scene between the two.
+            if (e.conn === 0 && this.placed.some(layer => layer.c === this.client)) this._releasePanelPreload();
         });
+        this._releasePanelPreload();
         if (this._offset().x || this._offset().y || this._scale() !== 1) this._place();
         const atlasBytes = this._atlasBytes();
         px += atlasBytes;
@@ -2820,7 +2910,8 @@ class HudApp {
             else r.c.set(r.ref, { opacity: 1 });
         }
         this.layoutActivation = null;
-        this.log.info('M-TRACK activation: layout revealed in one step');
+        this.log.info('M-TRACK activation: layout revealed in one step after ' + Math.round(now - activation.startedAt) +
+            ' ms (scene ' + (activation.sceneReady ? 'already loaded' : 'loaded on demand') + ')');
         this._wazeWant();
         this._status();
     }
@@ -3211,6 +3302,10 @@ class HudApp {
             c.uniform(ref, 'u_majorC', rgba([0, 255, 140, 255]));
         } else if (w.type === 'stripe') this._paintStripe(x);
         else if (w.type === 'scale') this._paintScale(x);
+        else if (w.type === 'mShiftLights') {
+            c.uniform(ref, 'u_size', [w.w, w.h]);
+            c.uniform(ref, 'u_segments', [mShiftLights.M_TRACK_SHIFT_LIGHTS.segmentsPerSide]);
+        }
         else if (w.type === 'shiftbar') {
             const max = this._barMax(), red = this.setting('redline');
             const midAt = t.bar.midAt === 'shift' ? (red - 1500) / max : t.bar.midAt;
@@ -3713,16 +3808,13 @@ class HudApp {
             x.last = key;
             x.c.uniform(x.ref, 'u_tileV', vals, { type: 'vec4' });
         } else if (w.type === 'gdot') {
-            const { lat, long } = this.rightG;
-            if (this.car.data().demo || !isNum(lat) || !isNum(long)) {
+            const point = this._rightGPoint();
+            if (!point) {
                 if (force || x.gDot) x.c.uniform(x.ref, 'u_dot', [0, 0, 0]);
                 x.gDot = null;
                 return;
             }
-            // Positive lateral means a left turn, positive longitudinal means acceleration.
-            // Keep the whole dot inside the outer ring, including its antialiased edge.
-            const scale = Math.min(94 / 1.2, 86.6 / (Math.hypot(lat, long) || 1));
-            const dx = lat * scale, dy = long * scale;
+            const [dx, dy] = point;
             const prev = x.gDot;
             const blend = prev ? 1 - Math.exp(-Math.max(0, now - prev.at) / 65) : 1;
             const px = prev ? prev.x + (dx - prev.x) * blend : dx;
@@ -3764,6 +3856,33 @@ class HudApp {
                 while (pts.length < 32) pts.push(0);
                 x.c.uniform(x.ref, 'u_trail', pts, { type: 'vec4' });
             }
+        } else if (w.type === 'mShiftLights') {
+            const sample = this.car.data();
+            const cfg = this.mTrackLights;
+            if (x.lightConfig !== cfg) {
+                x.lightConfig = cfg;
+                x.lightRpm = null;
+                x.criticalSince = null;
+            }
+            const rpm = sample.rpm, sampledAt = this.car.rpmAt;
+            const fresh = cfg.enabled && !sample.demo && isNum(rpm) && isNum(sampledAt) &&
+                now >= sampledAt && now - sampledAt <= cfg.sampleTimeoutMs;
+            const critical = fresh && rpm >= cfg.redFull;
+            const dt = Math.max(0, now - (x.lightTickAt || now));
+            x.lightTickAt = now;
+            // Interpolate between samples, but clear or snap on a gear change or warning threshold.
+            if (!fresh || rpm < cfg.yellowStart) x.lightRpm = null;
+            else if (!isNum(x.lightRpm) || critical || x.criticalSince != null || x.lightRpm - rpm >= cfg.downshiftSnapRpm) x.lightRpm = rpm;
+            else x.lightRpm += (rpm - x.lightRpm) * (1 - Math.exp(-dt / cfg.riseTimeMs));
+            const [yellow, red] = mShiftLights.levels(x.lightRpm, sampledAt, now, cfg);
+            if (!critical) x.criticalSince = null;
+            else if (x.criticalSince == null || now < x.criticalSince) x.criticalSince = now;
+            const on = !critical || Math.floor((now - x.criticalSince) / cfg.flashHalfPeriodMs) % 2 === 0;
+            const values = [on ? yellow : 0, on ? red : 0, critical ? 1 : 0];
+            const key = values.join(':');
+            if (!force && key === x.last) return;
+            x.last = key;
+            x.c.uniform(x.ref, 'u_levels', values);
         } else if (w.type === 'ribbon') {
             const rpm = this._raw('rpm');
             const v = isNum(rpm) ? Math.min(1, Math.max(0, rpm / this._barMax())) : 0;
@@ -3900,7 +4019,7 @@ class HudApp {
         } else if (w.type === 'segbar') {
             const v = this._raw(w.signal);
             const lit = isNum(v) ? Math.max(0, Math.min(w.max, Math.round(v))) : 0;
-            const onC = rgba(color(this.theme, w.color || 'hot'));
+            const onC = rgba(this._setupBarColor(w, this.theme));
             const key = lit + '|' + onC.join(',');
             if (!force && key === x.last) return;
             x.last = key;
@@ -3917,8 +4036,9 @@ class HudApp {
             const dt = x.smT ? Math.min(250, now - x.smT) : 0;
             x.smT = now;
             const unit = w.lightMarker ? this.unitLabel('fuelConsumption') : w.scaleUnit && this.unitLabel(w.scaleUnit);
-            const rescale = unit !== x.scaleLabel;
-            x.scaleLabel = unit;
+            const scaleKey = unit + (w.sportMarker ? ':' + this.unitScaleTicks(w.scaleUnit)[2] : '');
+            const rescale = scaleKey !== x.scaleLabel;
+            x.scaleLabel = scaleKey;
             x.sm = x.sm === undefined || force || rescale ? lvl : x.sm + (lvl - x.sm) * (1 - Math.exp(-dt / 90));
             if (Math.abs(x.sm - lvl) < 0.0006) x.sm = lvl;                // settle on the reading itself
             if (w.lightMarker) {

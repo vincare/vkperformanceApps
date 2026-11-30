@@ -278,6 +278,18 @@ function liveSignals(hu) {
     const subs = hu.subs = {};
     const eventHandlers = Object.create(null);
     const liveProxies = new Set([LIGHT, FES, TASU]);
+    if (process.env.CLUSTER_PREVIEW_DIRECT_SIGNALS === '1') [
+        'de.bmw.infotainment.vehicle.CDS',
+        'de.bmw.infotainment.vehicle.Vehicle2',
+        'de.bmw.infotainment.vehicle.CDS2',
+        'de.bmw.infrastructure.VehicleInformation',
+        'de.bmw.infotainment.KombiIF',
+        'de.bmw.infotainment.vehicle.TPMS',
+        'de.bmw.infrastructure.EnvironmentalInformation',
+        'de.bmw.infotainment.misc.MDrive',
+        'de.bmw.infrastructure.MileageSupreme',
+        'de.bmw.infotainment.resetlogic.ResetLogic3',
+    ].forEach(iface => liveProxies.add(iface));
     // extra "car answers" providers an emulator run can ask for (MGU_EMU_PROVIDES, comma list). The
     // manual-signal feed only reaches a watch if its interface is in here; opt-in so the plain
     // emulator keeps its demo-driven behaviour.
@@ -541,14 +553,17 @@ function runLive(stage, dataDir) {
     const direct = process.env.CLUSTER_PREVIEW_DIRECT_SIGNALS === '1';
     function replay(v) {
         if (!v) return;
-        const gear = v.gear === 'P' || v.gear === 'N' ? 'N_OR_P' : v.gear === 'R' ? 'R' : 'G' + String(v.gear).replace(/^D/, '');
+        const gear = v.gear === 'P' || v.gear === 'N' ? 'N_OR_P' : v.gear === 'R' ? 'R' : 'G' + String(v.gear).replace(/^[DM]/, '');
         hu.feed('de.bmw.infotainment.vehicle.CDS', 'statusEngineSpeed2', { actualValueRPMEngineCrankshaft: raw('rpm', v.rpm) });
         hu.feed('de.bmw.infotainment.vehicle.Vehicle2', 'statusCarSpeed2', { speedVehicleCentreOfGravity: raw('speed', v.speed) });
         hu.feed('de.bmw.infotainment.vehicle.CDS2', 'statusLongitudinalAccelerationMassCenter', { longitudinalAccelerationCentreOfGravity: raw('accel', v.gLong * 9.80665) });
         hu.feed('de.bmw.infotainment.vehicle.CDS2', 'statusLateralAccelerationMassCenter', { lateralAccelerationCentreOfGravity: raw('accel', v.gLat * 9.80665) });
         hu.feed('de.bmw.infotainment.vehicle.CDS', 'statusEngineTemperature', { temperatureEngineDrive: raw('temp', v.coolant), temperatureEngineOilDrive: raw('temp', v.oil) });
-        hu.feed('de.bmw.infrastructure.VehicleInformation', 'statusGearboxDrive', { statusActualGearDrive: gear, statusActualStageDrive: /^D/.test(v.gear) ? 'D' : v.gear });
-        hu.feed('de.bmw.infotainment.drivingexcitement.FES', 'statusActualValueTorque2', { actualValueTorqueCrankshaft: raw('torque', v.torque) });
+        hu.feed('de.bmw.infrastructure.VehicleInformation', 'statusGearboxDrive', { statusActualGearDrive: gear, statusActualStageDrive: /^[DM]/.test(v.gear) ? 'D' : v.gear });
+        const torque = { actualValueTorqueCrankshaft: Math.min(raw('torque', v.torque), (S.torque.invalidFrom || 4095) - 1) };
+        // The preview's custom builds can exceed the range of the real FES field.
+        if (direct) torque.simulatedCrankTorqueNm = v.torque;
+        hu.feed('de.bmw.infotainment.drivingexcitement.FES', 'statusActualValueTorque2', torque);
         if (v.boost !== undefined)
             hu.feed('de.bmw.infotainment.drivingexcitement.FES', 'statusSwitchDriveDynamicSport2', { displayBoostPressure: raw('boost', v.boost) });
         if (v.fuelL !== undefined || v.rangeKm !== undefined)
@@ -566,6 +581,9 @@ function runLive(stage, dataDir) {
             actualValueTemperatureTyreRLH: Math.round(v.tyreT.RL * 9 / 5 + 32 + 40), actualValueTemperatureTyreRRH: Math.round(v.tyreT.RR * 9 / 5 + 32 + 40),
         });
         // M Setup rows per system (1 = Comfort/Efficient, 2 = Sport, 3 = Sport+), enum names as the car sends them
+        if (direct) hu.feed('de.bmw.infotainment.misc.MDrive', 'dataDisplayGearbox', {
+            displayProgramGearbox: /^M/.test(v.gear) ? 'M_MINUS_PROGRAMM' : 0,
+        });
         if (v.setup) {
             const cd = (l) => l === 3 ? 'SPORT_PLUS' : l === 2 ? 'SPORT' : 'KOMFORT';
             const mc = (l) => l === 3 ? 'SPORTPLUS' : l === 2 ? 'SPORT' : 'COMFORT';

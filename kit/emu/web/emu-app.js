@@ -105,6 +105,7 @@ function updateAmbientPreview(preview) {
 function onText(m) {
   switch (m.t) {
   case 'hello':
+    stage.classList.add('hide-hmi-back');
     S.app = m.app;
     S.cluster = m.cluster || null;        // a cluster-render preview to embed (cluster apps only)
     S.clusterApps = m.clusterApps || [];
@@ -246,7 +247,18 @@ const TILT = { ArrowUp: 'N', ArrowRight: 'E', ArrowDown: 'S', ArrowLeft: 'W' };
 // keys belong to the panel's controls while one has the focus (and to the browser with a modifier)
 const held = new Set();
 const typing = (e) => !!(e.target.closest && e.target.closest('#panel, input, select, textarea, button')) || e.metaKey || e.ctrlKey || e.altKey;
+const driveKeys = new Set(['KeyW', 'KeyS', 'ShiftLeft', 'ShiftRight', 'ControlLeft']);
+const driveHeld = new Set();
+const sendDriveKey = (code, down) => $('#clusterfr').contentWindow.postMessage(
+  { clusterDriveKey: true, code, down }, location.origin);
 document.addEventListener('keydown', (e) => {
+  if (!$('#cluster').hidden && !S.closed && driveKeys.has(e.code) &&
+      !e.target.closest?.('input, select, textarea, button') && !e.metaKey && !e.altKey &&
+      (!e.ctrlKey || e.code === 'ControlLeft')) {
+    if (!e.repeat) { driveHeld.add(e.code); sendDriveKey(e.code, true); }
+    e.preventDefault();
+    return;
+  }
   if (typing(e)) return;
   const k = e.key;
   // the app picker has the controller while it shows (the app is not on screen); BACK and HOME leave it there
@@ -270,11 +282,16 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
 });
 document.addEventListener('keyup', (e) => {
+  if (driveHeld.delete(e.code)) sendDriveKey(e.code, false);
   if (!held.delete(e.key)) return;              // (only a press or push this page sent)
   if (e.key === 'Enter') send({ t: 'ccu', press: false });
   else if (TILT[e.key]) send({ t: 'ccu', tilt: null });
 });
-window.addEventListener('blur', () => { send({ t: 'ccu', press: false }); send({ t: 'ccu', tilt: null }); });
+window.addEventListener('blur', () => {
+  driveHeld.forEach(code => sendDriveKey(code, false));
+  driveHeld.clear();
+  send({ t: 'ccu', press: false }); send({ t: 'ccu', tilt: null });
+});
 
 /* ---------------- panel: app, HMI ---------------- */
 function setStatus(s, text) {
@@ -563,6 +580,14 @@ document.querySelectorAll('input[name=dock]').forEach((r) => {
   // (click, not change: the Bottom already checked by the fallback is saved as the choice when clicked; arrow keys click too)
   r.onclick = () => { if (!r.checked) return; dockPref = r.value; store.set('mgu-emu-panel', dockPref); layout(); };
 });
+let clusterPreviewHeight = 0;
+window.addEventListener('message', (e) => {
+  const height = e.data?.clusterPreviewHeight;
+  if (e.origin !== location.origin || e.source !== $('#clusterfr').contentWindow ||
+      !Number.isFinite(height) || height < 100 || height > 3000 || height === clusterPreviewHeight) return;
+  clusterPreviewHeight = height;
+  layout();
+});
 function layout() {
   const d = dock();
   const m = $('#main'), cs = getComputedStyle(m), px = (k) => parseFloat(cs[k]) || 0;
@@ -573,7 +598,7 @@ function layout() {
   const cl = $('#cluster'), clOn = cl && !cl.hidden;
   const w = Math.max(120, Math.floor(Math.min(aw, ah * W / H)));
   if (stage.style.width !== w + 'px') stage.style.width = w + 'px';
-  if (clOn) { cl.style.width = w + 'px'; cl.style.height = Math.round(w * H / W + 46) + 'px'; }
+  if (clOn) { cl.style.width = w + 'px'; cl.style.height = (clusterPreviewHeight || Math.round(w * H / W + 150)) + 'px'; }
   m.style.overflowY = clOn ? 'auto' : '';
   m.style.justifyContent = clOn ? 'flex-start' : '';   // centred + overflow would cut the screen's top off the scroll
   spreadLog(d);

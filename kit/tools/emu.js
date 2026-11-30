@@ -439,7 +439,7 @@ function replay(ws) {
             list.push(msg(X.PIXELS, null, Buffer.concat([head, v.px])));
         }
     });
-    list.push(C.claim, C.grab, C.fps, C.show, C.frame);
+    list.push(C.claim, C.grab, C.fps, C.frame, C.show);
     ws.send({ t: 'reset', app: R.id });
     ws.send(Buffer.concat(list.filter(Boolean)));
 }
@@ -651,6 +651,31 @@ function appLog(l, s) {
 function setStatus(s, text, id) { App.status = { t: 'status', s, app: id || appId, text: text || '' }; toPages(App.status); console.log('emu: ' + (id || appId) + ' ' + s); }
 const toChild = (m) => { if (App.child && App.child.connected) App.child.send(m); };
 
+// The instrument preview runs in a separate process. Follow its BC selection and telemetry.
+if (CU) {
+    let pending = false, lastChild, lastSequence;
+    setInterval(async () => {
+        const child = App.child;
+        if (pending || !child || App.childId !== 'vclusters' || App.closed || !pages.size) return;
+        pending = true;
+        try {
+            const response = await fetch(new URL('/ctl/bc-preview', CU), {
+                method: 'POST', signal: AbortSignal.timeout(700),
+            });
+            if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return;
+            const { rightSide, sample, sequence } = await response.json();
+            if (App.child !== child || App.closed) return;
+            if (rightSide && rightSide !== App.values?.rightSide) toChild({ t: 'set', k: 'rightSide', v: rightSide });
+            if (sample && (child !== lastChild || sequence !== lastSequence)) {
+                toChild({ t: 'sig', mode: 'manual', v: sample });
+                lastChild = child;
+                lastSequence = sequence;
+            }
+        } catch (e) { /* The cluster preview may be rebuilding. */ }
+        finally { pending = false; }
+    }, 250).unref();
+}
+
 function usesClusterRenderer(id) {
     try {
         const spec = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', id, 'app.json'), 'utf8'));
@@ -751,6 +776,7 @@ function start(id) {
         // the car restarts in the background; a newly chosen app opens
         App.opened = false;
         const env = Object.assign({}, process.env, { MGU_RENDERD_SOCKET: sockAddr, MGU_EMU_CLOSED: App.closed && !App.openNext ? '1' : '' });
+        if (CU && id === 'vclusters') env.CLUSTER_PREVIEW_DIRECT_SIGNALS = '1';
         App.openNext = false;
         delete env.MGU_RENDERD_FILE;
         const ch = App.child = fork(path.join(__dirname, 'hu-stub.js'), [path.join(ROOT, 'dist', id), data], { cwd: data, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
@@ -779,7 +805,10 @@ function start(id) {
                 toChild({ t: 'sig', mode: Sig.mode, v: Sig.v });
             } else if (m.t === 'settings') {
                 // in-page taps change settings without a 'set' message: mirror the diff into the embedded cluster too
-                if (CLUSTER_URL && App.values) for (const k in m.values) if (JSON.stringify(App.values[k]) !== JSON.stringify(m.values[k])) clusterSet(k, m.values[k]);
+                if (CU && App.values) for (const k in m.values) {
+                    if (id === 'vclusters' && k === 'rightSide') continue; // The cluster process owns the BC choice.
+                    if (JSON.stringify(App.values[k]) !== JSON.stringify(m.values[k])) clusterSet(k, m.values[k]);
+                }
                 App.values = m.values; toPages(m);
             }
             else if (m.t === 'screens') {

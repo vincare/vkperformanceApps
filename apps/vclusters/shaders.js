@@ -505,9 +505,13 @@ void main() {
         float x = mix(16.0, 267.0, u_level);
         float y = mix(15.0, 13.0, u_level);
         float d = abs(p.x - x - (p.y - y) * 0.85);
-        float a = (1.0 - smoothstep(1.6, 2.8, d)) *
-            smoothstep(y - 9.0, y - 8.0, p.y) * (1.0 - smoothstep(y + 5.0, y + 6.0, p.y));
-        gl_FragColor = vec4(0.80, 0.07, 0.11, u_level < 0.0 ? 0.0 : a);
+        float trim = smoothstep(y - 10.0, y - 8.0, p.y) * (1.0 - smoothstep(y + 6.0, y + 7.0, p.y));
+        float core = (1.0 - smoothstep(2.1, 3.4, d)) * trim;
+        float halo = (1.0 - smoothstep(2.0, 7.5, d)) * trim * 0.27;
+        float trail = (1.0 - smoothstep(1.0, 3.5, abs(p.y - y))) *
+            smoothstep(16.0, 21.0, p.x) * (1.0 - smoothstep(x - 2.0, x + 1.0, p.x)) * 0.62;
+        vec3 red = mix(vec3(0.74, 0.012, 0.044), vec3(1.0, 0.26, 0.21), core);
+        gl_FragColor = vec4(red, u_level < 0.0 ? 0.0 : max(core, max(halo, trail)));
         return;
     }
     if (u_lightMarker > 0.5) {
@@ -2201,4 +2205,38 @@ void main() {
     gl_FragColor = col;
 }
 `;
-module.exports = { pngGauge: PNG_GAUGE, pngGaugeDual: PNG_GAUGE_DUAL, cornerArc: CORNER_ARC, mtachPhoto: MTACH_PHOTO, shiftbar: SHIFTBAR, arc: ARC, revbar: REVBAR, lights: LIGHTS, fill: FILL, box: BOX, grid: GRID, segbar: SEGBAR, bscale: BSCALE, mdash: MDASH, mtach: MTACH, sdash: SDASH, boxes: BOXES, atext: ATEXT, meter: METER, gmeter: GMETER, gdot: GDOT, revarc: REVARC, tiles: TILES, ribbon: RIBBON, deco: DECO, mview: MVIEW, vdash: VDASH };
+// Mirrored amber blades and a single red center. The plane stays transparent
+// outside the lit segments, including over live navigation.
+const M_SHIFT_LIGHTS = `
+precision mediump float;
+varying vec2 v_uv;
+uniform vec2 u_size;
+uniform vec3 u_levels;
+uniform float u_segments;
+
+void main() {
+    vec2 p = v_uv * u_size;
+    float y = clamp((p.y - 3.0) / (u_size.y - 6.0), 0.0, 1.0);
+    float heightMask = smoothstep(2.0, 3.5, p.y) *
+        (1.0 - smoothstep(u_size.y - 3.5, u_size.y - 2.0, p.y));
+    float x = abs(p.x - u_size.x * 0.5);
+    float center = mix(45.0, 34.0, y);
+    float edge = u_size.x * 0.5 - mix(4.0, 15.0, y);
+    float pitch = (edge - center - 2.0) / u_segments;
+    float blade = (edge - x) / pitch;
+    float within = fract(blade) * pitch;
+    float amberShape = smoothstep(0.25, 1.25, within) *
+        (1.0 - smoothstep(pitch - 1.05, pitch - 0.20, within));
+    float wing = step(0.0, blade) * (1.0 - step(u_segments, blade));
+    float lit = clamp(u_levels.x - floor(blade), 0.0, 1.0);
+    float amber = wing * amberShape * lit;
+    float red = (1.0 - smoothstep(center - 1.0, center, x)) * u_levels.y;
+
+    vec3 warm = mix(vec3(1.0, 0.56, 0.04), vec3(1.0, 0.77, 0.18), 1.0 - y);
+    vec3 scarlet = mix(vec3(1.0, 0.04, 0.025), vec3(1.0, 0.20, 0.10), pow(1.0 - y, 3.0));
+    float halo = smoothstep(0.0, 3.5, p.y) *
+        (1.0 - smoothstep(u_size.y - 3.5, u_size.y, p.y)) * 0.14;
+    gl_FragColor = vec4(mix(warm, scarlet, max(u_levels.z, step(0.001, red))), max(heightMask, halo) * (amber + red));
+}`;
+
+module.exports = { mShiftLights: M_SHIFT_LIGHTS, pngGauge: PNG_GAUGE, pngGaugeDual: PNG_GAUGE_DUAL, cornerArc: CORNER_ARC, mtachPhoto: MTACH_PHOTO, shiftbar: SHIFTBAR, arc: ARC, revbar: REVBAR, lights: LIGHTS, fill: FILL, box: BOX, grid: GRID, segbar: SEGBAR, bscale: BSCALE, mdash: MDASH, mtach: MTACH, sdash: SDASH, boxes: BOXES, atext: ATEXT, meter: METER, gmeter: GMETER, gdot: GDOT, revarc: REVARC, tiles: TILES, ribbon: RIBBON, deco: DECO, mview: MVIEW, vdash: VDASH };

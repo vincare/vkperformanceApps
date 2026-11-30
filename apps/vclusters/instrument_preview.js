@@ -39,6 +39,11 @@ function drawTextSheet(cv, entries, px, py, scale, sheetKey) {
         for (const { widget, value, inline } of entries) {
             const ink = color(THEMES.mdash, widget.color || 'fg');
             const opts = { font: widget.font, align: widget.align, spacing: widget.spacing, color: ink };
+            if (widget.fit && text.measure(value, widget.font, widget.spacing) > widget.w) {
+                opts.font = widget.fit.find(font => text.measure(value, font, widget.spacing) <= widget.w)
+                    || widget.fit[widget.fit.length - 1];
+                opts.offsetY = text.loadFont(widget.font).metrics.baseline - text.loadFont(opts.font).metrics.baseline;
+            }
             const glyphs = inline ? text.drawInline(widget.w, widget.h,
                 [{ text: value, font: widget.font, color: ink }, ...inline], widget.align)
                 : text.drawText(widget.w, widget.h, value, opts);
@@ -55,7 +60,7 @@ function drawTextSheet(cv, entries, px, py, scale, sheetKey) {
     cv.image(sheet.id, px + x * scale, py + y * scale, w * scale, h * scale);
 }
 
-function draw(cv, hud, x, y, width, height, speed, side, sport, map, category) {
+function draw(cv, hud, x, y, width, height, speed, side, sport, map, category, options) {
     if (width <= 0 || height <= 0) return;
     const layout = data.json('layouts/m340.json');
     const tiles = sport ? [] : [previews.get('ic-preview', 'left'), previews.get('ic-preview', 'right')];
@@ -73,7 +78,7 @@ function draw(cv, hud, x, y, width, height, speed, side, sport, map, category) {
         tileX += tile.w * scale;
     }
     if (sport) {
-        drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed);
+        drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed, options);
         const contour = contours[map];
         if (contour) {
             // The preview indicates the viewport. The native map stays with its live producer.
@@ -100,7 +105,31 @@ function draw(cv, hud, x, y, width, height, speed, side, sport, map, category) {
     }
 }
 
-function drawSport(cv, hud, widgets, px, py, scale, side, category, converted) {
+function drawShiftLights(cv, x, y, scale, w, h, { yellow, red, critical, segments }) {
+    const top = y + 3 * scale, bottom = y + (h - 3) * scale;
+    const cx = x + w * scale / 2;
+    const outer = [w / 2 - 4, w / 2 - 15];
+    const middle = [45, 34];
+    const pitch = outer.map((edge, i) => (edge - middle[i] - 2) / segments);
+    const coord = (edge, distance) => cx + edge * distance * scale;
+    if (red > 0) {
+        cv.quad([[coord(-1, middle[0]), top], [coord(1, middle[0]), top],
+            [coord(1, middle[1]), bottom], [coord(-1, middle[1]), bottom]], [255, 30, 16, Math.round(255 * red)]);
+    }
+    for (let i = 0; i < Math.ceil(yellow); i++) {
+        const alpha = Math.round(255 * Math.min(1, yellow - i));
+        const color = critical ? [255, 30, 16, alpha] : [255, 168, 26, alpha];
+        const a = outer.map((edge, j) => edge - pitch[j] * i - 1);
+        const b = a.map((edge, j) => edge - pitch[j] + 2);
+        for (const side of [-1, 1]) {
+            cv.quad([[coord(side, a[0]), top], [coord(side, b[0]), top],
+                [coord(side, b[1]), bottom], [coord(side, a[1]), bottom]], color);
+        }
+    }
+}
+
+function drawSport(cv, hud, widgets, px, py, scale, side, category, converted,
+    { rightSide, drivingSample, lightPreview, livePanels } = {}) {
     const selected = category === 'general' ? 'fuelConsumption' : side;
     const fuel = selected === 'fuelConsumption';
     const engine = category === 'engine';
@@ -112,8 +141,11 @@ function drawSport(cv, hud, widgets, px, py, scale, side, category, converted) {
     if (tyre || selected === 'tyre') toggles.add('leftSide=tyre');
     if (driving) toggles.add('rightSide=trip');
     if (fuel) toggles.add('leftSide=fuelConsumption');
-    if (selected === 'gmeter') toggles.add('rightSide=gmeter');
+    if (selected === 'gmeter') toggles.add('leftSide=gmeter');
+    if (rightSide) toggles.add('rightSide=' + rightSide);
     const base = new Set(['m340_photo', 'gear_stage', 'gear_bars', 'speed', 'speed_u']);
+    if (drivingSample) base.add('gear_number');
+    if (lightPreview) base.add('m340_shift_lights');
     if (converted) {
         base.add('converted_speed');
         base.add('converted_speed_u');
@@ -124,30 +156,35 @@ function drawSport(cv, hud, widgets, px, py, scale, side, category, converted) {
         return Number.isFinite(value) ? value : fallback;
     };
     const number = (kind, value, decimals = 0) => hud.unitValue(kind, value).toFixed(decimals);
-    const previewSpeed = driving ? 120 : 0;
+    const previewSpeed = drivingSample ? 140 : driving ? 120 : 0;
     const samples = {
         speed: number('speed', previewSpeed),
         speed2: String(Math.round(previewSpeed * (hud.unitLabel('speed') === 'mph' ? 1 : 0.621371))),
-        driveStage: 'P',
-        odo: number('distance', hud.trip.odo == null ? 101368 : hud.trip.odo),
-        tripDist: number('distance', hud.trip.dist == null ? 2898.1 : hud.trip.dist, 1),
-        tripSpeed: number('speed', hud.trip.speed == null ? 38.4 : hud.trip.speed, 1),
+        driveStage: drivingSample ? 'D' : 'P',
+        driveGear: '7',
     };
-    const averageFuel = 14.6;
-    if (fuel) {
+    if (driving) {
+        samples.odo = number('distance', hud.trip.odo == null ? 101368 : hud.trip.odo);
+        samples.tripDist = number('distance', hud.trip.dist == null ? 2898.1 : hud.trip.dist, 1);
+        samples.tripSpeed = number('speed', hud.trip.speed == null ? 38.4 : hud.trip.speed, 1);
+    }
+    const averageFuel = fuel && hud.fuelScaleFraction(livePanels ? hud._fuelAverageRaw() : 14.6);
+    const instantFuel = fuel && hud.fuelScaleFraction(livePanels ? hud._fuelInstantL100() : 12.4);
+    if (fuel && !livePanels) {
         samples.fuelInstantLine = hud.formatInstantFuel(12.4);
-        samples.fuelAverage = hud.formatFuelConsumption(averageFuel);
+        samples.fuelAverage = hud.formatFuelConsumption(14.6);
     }
     const resolve = template => String(template).replace(/\{\{([a-zA-Z0-9:]+)\}\}/g, (_, token) =>
         samples[token] == null ? hud._token(token) : samples[token]);
 
     const groups = [[], [], [], []];
+    const theme = THEMES.mdash;
     function drawWidget(widget) {
         let wx = widget.x;
         const top = py + widget.y * scale, sw = widget.w * scale, sh = widget.h * scale;
-        if (widget.id === 'fuel_average') {
+        if (widget.id === 'fuel_average' && averageFuel !== null) {
             widget = { ...widget, align: 'center' };
-            wx += widget.w * ((64 + 199 * hud.fuelScaleFraction(averageFuel)) / 290 - 0.5);
+            wx += widget.w * ((64 + 199 * averageFuel) / 290 - 0.5);
         }
         const left = px + wx * scale;
         if (widget.type === 'text') {
@@ -160,21 +197,45 @@ function drawSport(cv, hud, widgets, px, py, scale, side, category, converted) {
         const id = widget.type === 'artwork' ? art(widget) : null;
         if (id !== null) cv.image(id, left, top, sw, sh);
         else if (widget.type === 'fill') cv.fillRect(left, top, Math.max(1, sw), Math.max(1, sh), '#64686e');
-        else if (widget.type === 'bscale') {
+        else if (widget.type === 'mShiftLights') drawShiftLights(cv, left, top, scale, widget.w, widget.h, lightPreview);
+        else if (widget.type === 'segbar') {
+            const level = Math.round(hud._raw(widget.signal));
+            const slant = (widget.slant || 6) * scale;
+            const gap = 8 * scale;
+            const slot = (sw - slant + gap) / widget.max;
+            for (let i = 0; i < widget.max; i++) {
+                const x0 = left + i * slot, x1 = x0 + slot - gap;
+                cv.quad([[x0 + slant, top], [x1 + slant, top], [x1, top + sh], [x0, top + sh]],
+                    level === i + 1 ? hud._setupBarColor(widget, theme) : theme.track);
+            }
+        } else if (widget.type === 'gdot') {
+            const point = hud._rightGPoint();
+            if (point) cv.circle(left + sw * (0.5 + point[0] / 240), top + sh * (0.5 + point[1] / 240),
+                7 * sw / 240, '#d30920');
+        } else if (widget.type === 'bscale') {
             if (widget.lightMarker) {
-                const instant = left + sw * (64 + 199 * hud.fuelScaleFraction(12.4)) / 290;
-                const marker = left + sw * (64 + 199 * hud.fuelScaleFraction(averageFuel)) / 290;
-                cv.line(instant - sh * 0.12, top + sh * 0.25, instant + sh * 0.12, top + sh * 0.6, 1, '#949fac');
-                cv.line(marker - sh * 0.18, top + sh * 0.2, marker + sh * 0.18, top + sh * 0.7, Math.max(1, sh * 0.15), '#e9ecf2');
+                if (instantFuel !== null) {
+                    const instant = left + sw * (64 + 199 * instantFuel) / 290;
+                    cv.line(instant - sh * 0.12, top + sh * 0.25, instant + sh * 0.12, top + sh * 0.6, 1, '#949fac');
+                }
+                if (averageFuel !== null) {
+                    const marker = left + sw * (64 + 199 * averageFuel) / 290;
+                    cv.line(marker - sh * 0.18, top + sh * 0.2, marker + sh * 0.18, top + sh * 0.7, Math.max(1, sh * 0.15), '#e9ecf2');
+                }
                 return;
             }
-            const fallback = { coolant: 95, boost: 1.1, torque: 420, crankPowerKw: 185 };
-            const ratio = hud.unitScaleFraction(widget.scaleUnit, fallback[widget.signal]);
+            const fallback = { coolant: 95, boost: 1.1, crankTorqueNm: 420, crankPowerKw: 185 };
+            const bcWidget = rightSide && widget.toggle === 'rightSide=' + rightSide;
+            const live = bcWidget || livePanels;
+            const reading = live ? hud._raw(widget.signal) : fallback[widget.signal];
+            if (live && !Number.isFinite(reading)) return;
+            const ratio = hud.unitScaleFraction(widget.scaleUnit, reading);
             const marker = left + sw * (widget.sportMarker ? (16 + 251 * ratio) / 290 : 0.04 + 0.88 * ratio);
             const mid = top + sh * 0.46;
             if (!widget.sportMarker && ratio > 0) cv.line(left + sw * 0.04, mid, marker, mid, Math.max(1, sh * 0.52), '#c6c9d2');
-            cv.line(marker - sh * 0.13, mid - sh * 0.22, marker + sh * 0.13, mid + sh * 0.22,
-                Math.max(1, sh * 0.14), widget.sportMarker ? '#cc121c' : '#f1f2f4');
+            if (widget.sportMarker) cv.line(left + sw * 16 / 290, mid, marker, mid, Math.max(1, sh * 0.12), '#b71129');
+            cv.line(marker - sh * 0.16, mid - sh * 0.26, marker + sh * 0.16, mid + sh * 0.21,
+                Math.max(1, sh * 0.14), widget.sportMarker ? '#ff4439' : '#f1f2f4');
         }
     }
 

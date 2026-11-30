@@ -62,18 +62,26 @@ class Canvas {
         return this;
     }
 
-    /** Draw an opaque RGBA image (sw x sh bytes) scaled into x, y, w, h, nearest pixel. */
-    drawImage(src, sw, sh, x, y, w, h) {
+    /** Draw a straight-alpha RGBA image at nearest-pixel sampling. */
+    drawImage(src, sw, sh, x, y, w, h, opacity = 1) {
         const x0 = Math.max(0, Math.round(x)), y0 = Math.max(0, Math.round(y));
         const x1 = Math.min(this.w, Math.round(x + w)), y1 = Math.min(this.h, Math.round(y + h));
         if (x1 <= x0 || y1 <= y0) return this;
         const d = this.d, fx = sw / w, fy = sh / h;
+        const ink = [0, 0, 0, 0];
         for (let py = y0; py < y1; py++) {
             const sy = Math.min(sh - 1, ((py - y + 0.5) * fy) | 0) * sw;
             let di = (py * this.w + x0) * 4;
             for (let px = x0; px < x1; px++, di += 4) {
                 const si = (sy + Math.min(sw - 1, ((px - x + 0.5) * fx) | 0)) * 4;
-                d[di] = src[si]; d[di + 1] = src[si + 1]; d[di + 2] = src[si + 2]; d[di + 3] = 255;
+                const a = Math.round(src[si + 3] * opacity);
+                if (!a) continue;
+                if (a === 255) {
+                    d[di] = src[si]; d[di + 1] = src[si + 1]; d[di + 2] = src[si + 2]; d[di + 3] = 255;
+                } else {
+                    ink[0] = src[si]; ink[1] = src[si + 1]; ink[2] = src[si + 2]; ink[3] = a;
+                    this._blend(px, py, ink, 1);
+                }
             }
         }
         return this;
@@ -625,7 +633,7 @@ class ScaledCanvas {
     polyline(pts, width, c) { this.canvas.polyline(this._pts(pts), width * this.k, c); return this; }
     stroke(pts, width, c) { this.canvas.stroke(this._pts(pts), width * this.k, c); return this; }
     fillUnder(pts, baseY, c) { this.canvas.fillUnder(this._pts(pts), baseY * this.k, c); return this; }
-    drawImage(src, sw, sh, x, y, w, h) { const k = this.k; this.canvas.drawImage(src, sw, sh, x * k, y * k, w * k, h * k); return this; }
+    drawImage(src, sw, sh, x, y, w, h, opacity) { const k = this.k; this.canvas.drawImage(src, sw, sh, x * k, y * k, w * k, h * k, opacity); return this; }
     blit(src, x, y) { return this.drawImage(src.d, src.w, src.h, x, y, src.w, src.h); }
     text(str, x, y, size, c, opts) {
         const k = this.k, o = opts && opts.spacing ? Object.assign({}, opts, { spacing: opts.spacing * k }) : opts;

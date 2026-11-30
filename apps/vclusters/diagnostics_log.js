@@ -17,28 +17,25 @@ function read(file, previous) {
             if (previous && previous.key === key) return resolve(previous);
             fs.readFile(file, 'utf8', (error, text) => {
                 if (error) return error.code === 'ENOENT' ? resolve(null) : reject(error);
-                resolve({ key, text });
+                resolve({ key, entries: parse(text) });
             });
         });
     });
 }
 
-function parse(parts) {
+function parse(text) {
     const entries = [];
-    parts.forEach((part) => {
-        if (!part) return;
-        let entry;
-        const lines = part.text.replace(/\b[A-HJ-NPR-Z0-9]{17}\b/g, '<VIN>').split(/\r?\n/);
-        if (lines[lines.length - 1] === '') lines.pop();
-        lines.forEach((line) => {
-            const header = HEADER.exec(line);
-            if (header || !entry) {
-                entry = { source: [], lines: [] };
-                entries.push(entry);
-            }
-            entry.source.push(line);
-            entry.lines.push(header ? header[1] + ' ' + header[2] + '  ' + header[3] + '  ' + header[4] : line);
-        });
+    let entry;
+    const lines = text.replace(/\b[A-HJ-NPR-Z0-9]{17}\b/g, '<VIN>').split(/\r?\n/);
+    if (lines[lines.length - 1] === '') lines.pop();
+    lines.forEach((line) => {
+        const header = HEADER.exec(line);
+        if (header || !entry) {
+            entry = { source: [], lines: [] };
+            entries.push(entry);
+        }
+        entry.source.push(line);
+        entry.lines.push(header ? header[1] + ' ' + header[2] + '  ' + header[3] + '  ' + header[4] : line);
     });
     return entries;
 }
@@ -90,7 +87,7 @@ class DiagnosticsLog {
         if (current && older && current.key === older.key) older = null;
         if (generation !== this.generation || (current === this.parts[1] && older === this.parts[0])) return false;
         this.parts = [older, current];
-        this.entries = parse(this.parts);
+        this.entries = (older ? older.entries : []).concat(current ? current.entries : []);
         return true;
     }
 

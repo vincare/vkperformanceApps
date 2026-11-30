@@ -8,7 +8,7 @@
 Prints the log in time order (page 1 holds the newest lines, so it comes last) (a photo with several codes, or the same page twice, is fine). A page that
 didn't read is named, so you can ask for that photo again. A scanner's copied MGULOG3 text may also be saved to a .txt file and decoded.
 
-A code is either the older binary MGULOG2 format or scanner-friendly ASCII MGULOG3 text, followed by the page's log lines
+A code can contain a readable MGULOG TEXT page, or an older binary MGULOG2 / ASCII MGULOG3 page with log lines
 compressed with raw deflate and the preset dictionary kit/runtime/qrlog-dict-<n>.txt (d0: none). In a page, a time
 after the first is "+<seconds>" since the line before; the decoder writes hh:mm:ss again.
 """
@@ -24,6 +24,7 @@ except ImportError:
 
 MAGIC = b'MGULOG2 '
 MAGIC_TEXT = b'MGULOG3:'
+MAGIC_PLAIN = b'MGULOG TEXT '
 BASE45 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:'
 DICTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'runtime')
 
@@ -76,7 +77,7 @@ def codes(path):
     """The QR codes' bytes in one photo (as is, then cleaned up: grey with more contrast, sharpened, bigger)."""
     with open(path, 'rb') as f:
         raw = f.read().strip()
-    if raw.startswith(MAGIC_TEXT) or raw.startswith(MAGIC):
+    if raw.startswith((MAGIC_TEXT, MAGIC_PLAIN, MAGIC)):
         return [raw]
     if zxingcpp is None:
         raise RuntimeError('photos need: pip install zxing-cpp pillow')
@@ -96,6 +97,16 @@ def codes(path):
 
 def page(data):
     """A code's bytes -> (app version, page, pages, text) or None if it isn't a QR log code."""
+    if data.startswith(MAGIC_PLAIN):
+        try:
+            head, body = data.decode('utf-8').split('\n', 1)
+            app, version, numbers = head[len(MAGIC_PLAIN):].split()
+            n, of = (int(x) for x in numbers.split('/'))
+            if not 1 <= n <= of:
+                return None
+            return app.upper() + ' ' + version.upper(), n, of, body
+        except ValueError:
+            return None
     if data.startswith(MAGIC_TEXT):
         try:
             fields = data.decode('ascii').split(':', 5)
@@ -146,7 +157,14 @@ def main(args):
             # photos of the QR log at different times are different logs (their page 1s differ): kept apart.
             # A page other than 1 joins the log it was photographed with (the same app, version and page count).
             key = (app, of, text if n == 1 else None)
-            if n != 1:
+            if n == 1:
+                pending = (app, of, None)
+                if key not in logs and pending in logs:
+                    logs[key] = logs.pop(pending)
+            else:
+                duplicate = next((k for k in logs if k[:2] == (app, of) and logs[k].get(n) == text), None)
+                if duplicate:
+                    continue
                 key = next((k for k in logs if k[:2] == (app, of) and n not in logs[k]), key)
             logs.setdefault(key, {})[n] = text
     for (app, of, _), pages in logs.items():
@@ -158,4 +176,5 @@ def main(args):
 
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8')
     sys.exit(main(sys.argv[1:]))

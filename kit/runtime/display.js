@@ -118,6 +118,7 @@ class Display {
         const canvasScreens = (spec.screens || []).filter((s) => s.kind === 'canvas');
         this.screen = canvasScreens[0] || null;
         if (!this.screen) return;
+        this.atomicFirstFrame = this.screen.atomicFirstFrame === true;
         this.ui.onVisible((name, v) => {
             if (name === 'SETTINGS') { this._syncVisible(); if (!v) this._lost(); return; }
             if (name !== this.screen.name) return;
@@ -193,7 +194,13 @@ class Display {
         const gpu = this.gpu = new RenderClient(this.spec.id, this.log, Object.assign({ native }, file ? { file } : {}));
         gpu.on('ready', () => { if (this.gpu !== gpu) return; this._place(); this._syncVisible(); this._grab(); });
         gpu.on('tick', () => { if (this.gpu === gpu) { this.tickT = Date.now(); this.tickHandlers.forEach((fn) => fn()); } });
-        gpu.on('close', () => { if (this.gpu === gpu) { clearTimeout(this.frontTimer); this.blocked = false; this._lost(); } });
+        gpu.on('close', () => {
+            if (this.gpu !== gpu) return;
+            clearTimeout(this.frontTimer);
+            this.blocked = false;
+            if (this.atomicFirstFrame) gpu.show(false);
+            this._lost();
+        });
         gpu.on('stats', (s) => { this.gpuStats = s; });
         // mgu-render/1: the renderer shows the app only while its foreground gate has it in front. A screen
         // that stays shown here while the gate says otherwise (seen: a leftover install claiming the same
@@ -285,7 +292,7 @@ class Display {
     _ring() {
         const tl = this._tabList();
         const tabs = tl.tabs.length > 1 || tl.settings >= 0 ? tl.tabs.map((x, i) => ({ k: 'tab:' + i, tab: i })) : [];
-        const scroll = this.pageScroll && this.onScroll ? [{ k: 'scroll', scroll: true }] : [];
+        const scroll = this.pageScroll && !this.pageScroll.managed && this.onScroll ? [{ k: 'scroll', scroll: true }] : [];
         const tgts = (this.pageTargets || []).map((q) => ({ k: 'tgt:' + q.key, tgt: q }));
         const top = this.pageScroll && this.pageScroll.y != null ? this.pageScroll.y : -Infinity;
         const over = tgts.filter((p) => p.tgt.y + p.tgt.h <= top);
@@ -389,6 +396,8 @@ class Display {
             if (tilt === 'W') this._sheetResult(() => this.sheet.back());
             return;
         }
+        const listStep = tilt === 'N' ? -1 : tilt === 'S' ? 1 : tilt ? 0 : d;
+        if (listStep && this.pageScroll && this.pageScroll.managed && this.onListMove && this.onListMove(listStep)) return;
         // pushed up / down / left / right: the nearest place that way; left with nothing there goes back (leaves the app)
         if (tilt) {
             const to = this._toward(tilt, here);
@@ -528,7 +537,10 @@ class Display {
                 return;
             }
             // a finger moved on a sheet: its list follows (no tap then)
-            if (phase === 1) { this.ownDown = key; this.downAt = { x, y }; this.lastY = y; this.dragging = false; } else if (phase === 2) {
+            if (phase === 1) {
+                this.ownDown = key; this.downAt = { x, y }; this.lastY = y; this.dragging = false;
+                if (tgt && this.touchFocusTarget && this.touchFocusTarget(tgt.key)) this._focus({ k: key });
+            } else if (phase === 2) {
                 if (!this.sheet && this.pageScroll && this.onScroll && !bar && !tab && this.downAt) {
                     if (!this.dragging && Math.abs(y - this.downAt.y) > 14) this.dragging = true;
                     if (this.dragging) this._scrollBy(this.lastY - y);
@@ -610,7 +622,7 @@ class Display {
         // Where the kit runs the screen and only an HMI popup (Option, a call) covers it, the HMI's image
         // stays plain: the renderer's picture comes back when the popup goes.
         const L = this.last;
-        if (L && !this.active() && this.ui.isVisible(this.screen.name)) {
+        if (L && !this.active() && !this._waitForFirstFrame() && this.ui.isVisible(this.screen.name)) {
             const plain = this.ownable() && !this.blocked;
             const cv = new Canvas(L.w, L.h);
             if (plain) cv.clear(this.theme().bg); else play(L.frame.words(), cv);
@@ -718,6 +730,10 @@ class Display {
         if (!this.gpu) return;
         const on = this._shown();
         if (!on && this.showTimer) { clearTimeout(this.showTimer); this.showTimer = null; }
+        if (this.atomicFirstFrame) {
+            if (!on) this.gpu.show(false);
+            return; // The first frame, with its resources and placement, is queued before SHOW.
+        }
         if (on && !this.gpu.visible) {
             // the HMI zooms / slides its page in when the screen opens: the picture shows once the page
             // stands where it ends, not shifted and too big for a moment on top of the animation
@@ -734,6 +750,10 @@ class Display {
         }
         this.gpu.show(on);
         if (on) this.lastWords = null;
+    }
+
+    _waitForFirstFrame() {
+        return this.atomicFirstFrame && this.gpu && !this.blocked && (!this.gpu.ready || !this._shown());
     }
 
     /** GPU path usable for this screen right now? */
@@ -766,6 +786,7 @@ class Display {
      * Returns a promise like ui.image.
      */
     present(name, r, softImage) {
+        if (this._waitForFirstFrame()) return Promise.resolve();
         if (!(r instanceof Recorder)) return softImage(name, r);
         if (r.chrome && r.chrome.tabs) this.tabInfo = r.chrome.tabs;
         else if (r.tabInfo) this.tabInfo = r.tabInfo;
@@ -826,9 +847,15 @@ class Display {
         // unchanged frame (parked car, steady values): nothing to send - but at least one a
         // second, the renderer hides an app that goes quiet for 3 s (hung app over the HMI)
         const now = Date.now();
-        if (!force && this.lastWords && now - this.lastSent < 1000 && this.lastWords.length === w.byteLength && Buffer.from(w.buffer, w.byteOffset, w.byteLength).equals(this.lastWords)) return;
+        const reveal = this.atomicFirstFrame && !this.gpu.visible && this._shown();
+        if (!reveal && !force && this.lastWords && now - this.lastSent < 1000 && this.lastWords.length === w.byteLength && Buffer.from(w.buffer, w.byteOffset, w.byteLength).equals(this.lastWords)) return;
         this.lastSent = now;
         this.gpu.frame(out);
+        if (reveal) {
+            this.shownT = now;
+            this.softDone = false;
+            this.gpu.show(true);
+        }
         this.lastWords = Buffer.from(Buffer.from(w.buffer, w.byteOffset, w.byteLength));
         this._keep(name, out, softImage);
         this._stats();
@@ -869,7 +896,7 @@ class Display {
         if (!this.keepTimer) {
             this.keepTimer = setInterval(() => {
                 // apps that draw only on changes still send a frame every second (renderer watchdog)
-                if (this.last && this.active() && Date.now() - this.lastSent >= 1000) { this.lastSent = Date.now(); this.gpu.frame(this.last.frame); }
+                if (this.last && this.active() && (!this.atomicFirstFrame || this.gpu.visible) && Date.now() - this.lastSent >= 1000) { this.lastSent = Date.now(); this.gpu.frame(this.last.frame); }
                 this._softIfNoTick();
             }, 500);
             if (this.keepTimer.unref) this.keepTimer.unref();
@@ -883,7 +910,7 @@ class Display {
      */
     _softIfNoTick() {
         const L = this.last;
-        if (!L || this.softDone || !this.active() || !this.shownT || Date.now() - this.shownT < 2000 || (this.tickT || 0) > this.shownT) return;
+        if ((this.atomicFirstFrame && this.ownable()) || !L || this.softDone || !this.active() || !this.shownT || Date.now() - this.shownT < 2000 || (this.tickT || 0) > this.shownT) return;
         this.softDone = true;
         this.log.info('display: no frame taken by the renderer 2 s after showing - the last frame drawn in the HMI too');
         const cv = new Canvas(L.w, L.h);
@@ -892,11 +919,17 @@ class Display {
     }
 
     _stats() {
-        this.frames++;
         const now = Date.now();
+        if (this.suppressFrameStats && this.suppressFrameStats()) {
+            this.frames = 0;
+            this.statT = null;
+            return;
+        }
+        if (this.statT === null) this.statT = now;
+        this.frames++;
         if (now - this.statT >= 10000) {
             const g = this.gpuStats;
-            this.log.info('display: ' + Math.round(this.frames * 1000 / (now - this.statT)) + ' fps sent' +
+            this.log.info('display: ' + Math.round(this.frames * 1000 / (now - this.statT)) + ' UI fps sent (excluding keepalive)' +
                 (g ? ', renderer ' + g.fps + ' fps, ' + (g.avgUs / 1000).toFixed(2) + ' ms per frame (max ' + (g.maxUs / 1000).toFixed(1) + ')' : ''));
             this.frames = 0; this.statT = now;
         }

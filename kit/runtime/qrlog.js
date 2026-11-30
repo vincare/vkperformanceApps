@@ -35,6 +35,8 @@ function dictionary() {
     return dict || null;
 }
 const MAX_PAGES = 8, LINE_MAX = 300, SDK_MAX = 160, TAIL_BYTES = 128 * 1024;
+const TEXT_QR = { version: 15, ecl: 'M' };
+const MAX_TEXT_PAGES = 16;
 
 /** The log made short for the codes: the last TAIL_BYTES, times as hh:mm:ss, stack and noise lines left out. */
 function logText(file) {
@@ -129,9 +131,124 @@ function pages(text, size, head) {
     return list.map((z, i) => Buffer.from(top(i + 1, list.length) + base45(z) + '0', 'ascii'));
 }
 
+// Plain UTF-8 for phones that can copy scanned text without a separate decoder.
+function textPages(text, app, version) {
+    const heading = (page, count) => 'MGULOG TEXT ' + app + ' ' + version + ' ' + page + '/' + count + '\n';
+    const budget = qr.capacity(TEXT_QR.version, TEXT_QR.ecl) - Buffer.byteLength(heading(MAX_TEXT_PAGES, MAX_TEXT_PAGES));
+    const lines = [];
+    String(text || '(the log is empty)').split('\n').forEach(line => {
+        let part = '', bytes = 0;
+        for (const ch of line) {
+            const length = Buffer.byteLength(ch);
+            if (bytes + length > budget) { lines.push(part); part = ''; bytes = 0; }
+            part += ch;
+            bytes += length;
+        }
+        lines.push(part);
+    });
+    const result = [];
+    let end = lines.length;
+    while (end > 0 && result.length < MAX_TEXT_PAGES) {
+        let start = end - 1, bytes = Buffer.byteLength(lines[start]);
+        while (start > 0) {
+            const previous = Buffer.byteLength(lines[start - 1]) + 1;
+            if (bytes + previous > budget) break;
+            bytes += previous;
+            start--;
+        }
+        result.push(lines.slice(start, end).join('\n'));
+        end = start;
+    }
+    return result.map((body, i) => Buffer.from(heading(i + 1, result.length) + body, 'utf8'));
+}
+
+function drawCode(r, q, x, y, box) {
+    const sc = r.textScale || 1, n = q.size + 8;
+    const dev = Math.max(1, Math.floor(box * sc / n)), side = dev * n / sc;
+    const ox = Math.round((x + (box - side) / 2) * sc), oy = Math.round((y + (box - side) / 2) * sc);
+    const at = (o, k) => (o + k * dev) / sc;
+    r.fillRect(at(ox, 0), at(oy, 0), side, side, '#ffffff');
+    for (let row = 0; row < q.size; row++) {
+        for (let col = 0; col < q.size;) {
+            if (!q.get(col, row)) { col++; continue; }
+            let end = col + 1;
+            while (end < q.size && q.get(end, row)) end++;
+            r.fillRect(at(ox, col + 4), at(oy, row + 4), (end - col) * dev / sc, dev / sc, '#000000');
+            col = end;
+        }
+    }
+}
+
+function menuSheet(o) {
+    const { style, left, split, rowHeight } = o.menu;
+    let format = 'text', focus = 'next', page = 0, snapshot, list, code;
+    function load() {
+        page = 0;
+        list = format === 'text' ? textPages(snapshot, o.app, o.version) : pages(snapshot, 'medium', o.app + ' ' + o.version);
+        code = null;
+    }
+    function turn(delta) { page += delta; code = null; }
+    const refresh = () => { snapshot = logText(o.file); load(); };
+    refresh();
+    const rows = () => [
+        ['previous', 'Previous page', page > 0, () => turn(-1)],
+        ['next', 'Next page', page + 1 < list.length, () => turn(1)],
+        ['format', 'Format: ' + (format === 'text' ? 'Readable text' : 'Compact'), true,
+            () => { format = format === 'text' ? 'compact' : 'text'; load(); }],
+        ['refresh', 'Refresh logs', true, refresh],
+        ['back', 'Back', true, () => 'close'],
+    ];
+    const available = () => rows().filter(row => row[2]);
+    const repairFocus = () => {
+        const options = available();
+        if (!options.some(row => row[0] === focus)) focus = options[0][0];
+        return options;
+    };
+    return {
+        title: 'QR log',
+        animate: false,
+        draw(r) {
+            const top = TOP, bottom = 512 + (r.extra || 0) - 10;
+            const w = split - left - 27, right = split + 37, rightWidth = 1600 - right - 48;
+            r.clear('#000000');
+            style.panel(r, left, top, w, bottom - top);
+            r.fillRect(split, top, 1, bottom - top, '#30343c');
+            repairFocus();
+            const targets = [];
+            rows().forEach(([id, label, enabled, run], i) => {
+                const y = top + i * rowHeight;
+                style.row(r, left, y, w, rowHeight, id === focus);
+                r.text(label, left + 21, y + rowHeight / 2 + 10, 31, enabled ? style.text : '#70747c', style.font);
+                if (enabled) targets.push({ x: left, y, w, h: rowHeight, act: () => { focus = id; return run(); } });
+            });
+            r.text('Page ' + (page + 1) + ' of ' + list.length + ' · Newest first', left + 21,
+                top + rowHeight * 5 + 33, 24, style.secondary, style.font);
+            r.text(format === 'text' ? 'Scan and copy the text, or share a photo.' : 'Share a photo or the copied MGULOG3 text.',
+                left + 21, top + rowHeight * 5 + 66, 23, style.secondary, style.font);
+            const box = Math.min(bottom - top, rightWidth);
+            if (!code) code = qr.encode(list[page], format === 'text' ? TEXT_QR
+                : { version: SIZES.medium.version, ecl: 'L', mode: 'alphanumeric' });
+            drawCode(r, code, right + (rightWidth - box) / 2, top, box);
+            return targets;
+        },
+        move(d) {
+            const options = repairFocus();
+            const pos = options.findIndex(row => row[0] === focus);
+            focus = options[Math.max(0, Math.min(options.length - 1, pos + (d > 0 ? 1 : -1)))][0];
+        },
+        press() { return repairFocus().find(row => row[0] === focus)[3](); },
+        back() { return 'close'; },
+        top() {
+            const options = repairFocus();
+            return focus === options[0][0];
+        },
+    };
+}
+
 /** The settings' QR log sheet. opts: { file (the app's log), app (its id), version, settings (for the size) } */
 function qrLogSheet(opts) {
     const o = opts || {};
+    if (o.menu) return menuSheet(o);
     const st = { size: 'medium', page: 0, list: null, codes: {} };      // Medium each time it opens
     const load = () => {
         st.list = pages(logText(o.file), st.size, (o.app || 'app') + ' ' + (o.version || ''));
@@ -162,21 +279,9 @@ function qrLogSheet(opts) {
             const targets = [], bottom = 512 + (r.extra || 0) - 6;
             // the code: as big as the page allows, black on white with its quiet zone (4 modules). Each module a whole
             // number of screen pixels (sc: screen pixels a page pixel), so no seams between the rows to trip a reader.
-            const q = code(st.page), box = bottom - (TOP + 4), sc = r.textScale || 1, n = q.size + 8;
-            const dev = Math.max(1, Math.floor(box * sc / n)), side = dev * n / sc;
-            const ox = Math.round((40 + (box - side) / 2) * sc), oy = Math.round((TOP + 4 + (box - side) / 2) * sc);
-            const at = (o, k) => (o + k * dev) / sc;       // module edge k (with the quiet zone) in page pixels
             const x0 = 40;
-            r.fillRect(at(ox, 0), at(oy, 0), side, side, '#ffffff');
-            for (let y = 0; y < q.size; y++) {
-                for (let x = 0; x < q.size;) {
-                    if (!q.get(x, y)) { x++; continue; }
-                    let e = x;
-                    while (e < q.size && q.get(e, y)) e++;
-                    r.fillRect(at(ox, x + 4), at(oy, y + 4), (e - x) * dev / sc, dev / sc, '#000000');
-                    x = e;
-                }
-            }
+            const box = bottom - (TOP + 4);
+            drawCode(r, code(st.page), x0, TOP + 4, box);
             // the text and the buttons on the right
             const tx = x0 + box + 50, tw = 1600 - 40 - tx;
             const headingOffset = o.titleInHeader ? 46 : 0;
