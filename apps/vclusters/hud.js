@@ -3865,7 +3865,10 @@ class HudApp {
                 x.criticalSince = null;
             }
             const rpm = sample.rpm, sampledAt = this.car.rpmAt;
-            const fresh = cfg.enabled && !sample.demo && isNum(rpm) && isNum(sampledAt) &&
+            // M is a programme within the D selector position. Allow only D and M.
+            const movingInDrive = sample.stage === 'D' && this._program(sample) !== 'S' &&
+                sample.gear !== 0 && sample.gear !== -1 && this.car.speedValid && sample.speed >= 1;
+            const fresh = cfg.enabled && !sample.demo && movingInDrive && isNum(rpm) && isNum(sampledAt) &&
                 now >= sampledAt && now - sampledAt <= cfg.sampleTimeoutMs;
             const critical = fresh && rpm >= cfg.redFull;
             const dt = Math.max(0, now - (x.lightTickAt || now));
