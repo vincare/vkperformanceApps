@@ -254,6 +254,7 @@
  * Never throws out of a timer or event: the kit turns an uncaught exception into an
  * app exit, and on the car a second unexpected exit uninstalls the app.
  */
+const wazeMask = require('./waze_mask');
 const fs = require('fs');
 const path = require('path');
 const sensors = require('./sensors');
@@ -306,8 +307,9 @@ const SHEET_AREA_FRAC = 4;       // the first sheet size limit: 1/4 of the targe
 const TICK_MS = 50;              // 20 Hz: shift bar and gauges (the "fps60" setting off)
 const FAST_TICK_MS = 1000 / 60;
 const MTRACK_FADE_MS = 1000;
+const MTRACK_FADE_SETTLE_MS = 200;
 const MTRACK_LOAD_TIMEOUT_MS = 12000;
-const MTRACK_READOUTS = new Set(['speed', 'speed_u', 'converted_speed', 'converted_speed_u', 'gear_stage', 'gear_number']);
+const MTRACK_READOUTS = new Set(['speed', 'speed_u', 'converted_speed', 'converted_speed_u', 'gear_stage', 'gear_number', 'gear_bars']);
 const TEXT_MS = 200;             // text re-draws at most 5 times a second (what BMW's own readouts do)
 const TARGET_SIZES = { hud: [800, 480], panel: [1920, 720] };
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
@@ -648,6 +650,11 @@ class HudApp {
         if (ctx.onSimulatedBc) ctx.onSimulatedBc(() => this._nextBcWidget());
         this.layouts.onChange(() => this._rebuild());
         ctx.settings.onChange((key) => {
+            if (key === 'viewLeftsport' && this.setting(key) === 'waze' && this.setting('viewCentersport') === 'waze') {
+                ctx.settings.set('viewCentersport', 'off');
+            } else if (key === 'viewCentersport' && this.setting(key) === 'waze' && this.setting('viewLeftsport') === 'waze') {
+                ctx.settings.set('viewLeftsport', 'none');
+            }
             // a theme or layout picked anywhere (the page asks first, the kit's All settings list doesn't): no longer stepping aside
             if (['hudLayout', 'inComfort', 'inSport', 'inEco', 'byMode'].indexOf(key) >= 0 && this.screen.yielded) this.screen.release();
             if (PLACE_KEYS.indexOf(key) >= 0) this._guard('place', () => this._place());
@@ -818,7 +825,9 @@ class HudApp {
         if (key === 'leftSide' && this.viewProfile === 'sport') return this.setting('viewLeftsport');
         if (key === 'convertedSpeed') return this.viewProfile === 'sport' && this.setting('viewSpeedsport');
         // "mapUp": not saved, the Waze map is showing inside the theme now (the setting on, waze.js says so)
-        if (key === 'mapUp') return !!(this.mapHostLive && this.waze && this.waze.up && this.viewProfile === 'sport' && this.ctx.settings.get('viewCentersport') === 'waze');
+        if (key === 'mapUp') return !!(this.mapHostLive && this.waze && this.waze.up && this.viewProfile === 'sport' && this.mapHostRect && this.mapHostRect === this._wazeWindow());
+        if (key === 'mapCenterUp') return this.setting('mapUp') && this.mapHostRect === this.mapWindow;
+        if (key === 'mapLeftUp') return this.setting('mapUp') && this.mapHostRect === this.mapLeftWindow;
         if (key === 'oemLeftWindow') return this.setting('leftSide') === 'bmw';
         // "ribScale": not saved, the Ribbon's scale numbers to show: thousands on the bar, "c" while the camera dip is on
         if (key === 'ribScale') return String(this._barMax() / 1000) + (this._cameraOn() ? 'c' : '');
@@ -924,7 +933,7 @@ class HudApp {
         const prior = state.last;
         state.last = raw;
         this.log.info('BC: candidate ' + name + ' ' + source + ' ' +
-            (prior === undefined ? '(initial)' : prior) + ' -> ' + raw.slice(0, 220));
+            (prior === undefined ? '(initial)' : prior) + ' -> ' + raw);
     }
 
     _bcFeed(value, source) {
@@ -950,7 +959,7 @@ class HudApp {
 
     // MileageSupreme sends metres; the trip panel stores distances in kilometres.
     _odoFeed(v) {
-        if ((this.odoLogged = (this.odoLogged || 0) + 1) <= 5) this.log.info('odo: ' + JSON.stringify(v).slice(0, 200));
+        if ((this.odoLogged = (this.odoLogged || 0) + 1) <= 5) this.log.info('odo: ' + JSON.stringify(v));
         const o = v && v.mileageSupreme;
         const q = v && v.qualifierMileageSupreme;
         const qualifier = setupEnum(q, { EVENT_DATA_AVAILABLE: 0, EVENT_DATA_AVAILABLE_REDUCED: 1 });
@@ -1333,7 +1342,7 @@ class HudApp {
                     if (!m) {
                         // a value we don't know (M cars: Efficient / Sport / Sport+, issue #8): logged and shown on the
                         // Settings tab's status line, so a driver can tell us what the car sends
-                        const t = String(JSON.stringify(raw)).slice(0, 60);
+                        const t = String(JSON.stringify(raw));
                         if (t !== this.driveRaw) { this.driveRaw = t; this.log.info('drive mode not recognised: ' + t); this._status(); }
                         return;
                     }
@@ -1390,10 +1399,19 @@ class HudApp {
             this.mapHostLive = false;
             if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
         });
-        if (ci === 0) c.on('hosting', (target, into, state) => {
-            if (target !== 'map' || into !== 'panel') return;
-            this.mapHostLive = !!this.mapHostRect && !this.mapHostHidden && state === 'live';
+        if (ci === 0) c.on('host', (ev) => {
+            if (ev.target !== 'map') return;
+            // A live hosting broadcast carries the actual destination. A previous
+            // live event cannot open the other window after a position change.
+            const rect = this.mapHostRect;
+            this.mapHostLive = !!rect && !this.mapHostHidden && ev.into === 'panel' && !!ev.shown &&
+                rect[0] === ev.x && rect[1] === ev.y && rect[2] === ev.w && rect[3] === ev.h;
             if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
+        });
+        if (ci === 0) c.on('hosting', (target, into, state) => {
+            if (target !== 'map' || into !== 'panel' || state === 'live') return;
+            this.mapHostLive = false;
+            if (this.mapLive && this.mapShown) this._mapLive();
         });
         c.on('disconnected', () => {
             if (this.layoutFade) this._layerRefs().filter(r => r.ci === ci).forEach(r => this.layerStates.delete(r.key));
@@ -1435,6 +1453,13 @@ class HudApp {
             this._statusSoon();
         });
         c.on('refused', (op, ref, reason) => {
+            const fade = this.layoutFade;
+            if (op === 'animate' && fade && fade.native.has(ci + ':' + ref)) {
+                fade.fallback.add(ci + ':' + ref);
+                fade.native.delete(ci + ':' + ref);
+                this.log.warn('M-TRACK fade: renderer animation refused for layer ' + ref + tag + ', using opacity updates: ' + reason);
+                return;
+            }
             const w = this._widgetOf(ci, ref);
             this.log.warn('refused ' + op + ' on ' + ref + tag + (w ? ' (' + w + ')' : '') + ': ' + reason);
             if (!this.refused) this.refused = (w || op) + ': ' + reason;   // the first one, until the next rebuild
@@ -1497,6 +1522,11 @@ class HudApp {
         this.screen.start();
     }
 
+    _wazeWindow() {
+        if (this.setting('viewLeftsport') === 'waze') return this.mapLeftWindow;
+        return this.setting('viewCentersport') === 'waze' ? this.mapWindow : null;
+    }
+
     /** Route Waze to the native cluster or the M-TRACK window for the active driving profile. */
     _wazeWant() {
         if (!this.waze || this.layoutFade) return;
@@ -1505,10 +1535,11 @@ class HudApp {
         const available = this.started && !this.vstate.hold() && !this.claimBy && !(this.screen && this.screen.yielded);
         const canHost = sport && available && this.mapLayout &&
             this.client.ready && this.client.hostLayers && this.activeName === 'm340';
-        const hosting = canHost && selected === 'waze';
+        const window = sport && this._wazeWindow();
+        const hosting = !!(canHost && window);
         // Hide only the hosted map when SPORT is Off. Keep the producer ready for the next On.
         const hidden = !!(canHost && !hosting && this.client.hostHide);
-        const rect = (hosting || hidden) ? this.mapWindow : null;
+        const rect = hosting ? window : hidden ? this.mapWindow : null;
         if (rect !== this.mapHostRect || hidden !== this.mapHostHidden) {
             this.mapHostRect = rect;
             this.mapHostHidden = hidden;
@@ -1516,8 +1547,8 @@ class HudApp {
             if (this.mapLive && this.mapShown) this._mapLive();
             if (this.client.ready && (rect || this.client.hostLayers)) this.client.hostMap(rect, hidden);
         }
-        this.waze.want(!available || hidden || (sport && selected === 'waze' && !hosting) ? null
-            : selected === 'waze' ? (sport ? 'panel' : 'map') : 'off');
+        this.waze.want(!available || hidden || (sport && (selected === 'waze' || this.setting('viewLeftsport') === 'waze') && !hosting) ? null
+            : hosting ? 'panel' : selected === 'waze' ? 'map' : 'off');
         if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
     }
 
@@ -1892,7 +1923,7 @@ class HudApp {
             }
             let o = v;
             if (v && typeof v === 'object' && drop) { o = {}; Object.keys(v).forEach((k) => { if (drop.indexOf(k) < 0) o[k] = v[k]; }); }
-            const t = String(JSON.stringify(o)).replace(/"/g, '').slice(0, 84);
+            const t = String(JSON.stringify(o)).replace(/"/g, '');
             if (this.modeDiag[name] === t) return;
             this.modeDiag[name] = t;
             const n = this.modeDiagLogged[name] = (this.modeDiagLogged[name] || 0) + 1;
@@ -2558,12 +2589,15 @@ class HudApp {
             preloading: this.client.canPreload === true,
             start: null,
             expected: 0,
+            native: new Map(),
+            fallback: new Set(),
         } : null;
         this.activeName = name;
         this.holidayAt = this._holidayNow();     // the light string's holiday (garland.js); the minute timer rebuilds when it changes
         this.mapLayout = false;
         this.mapLive = false;
         this.mapWindow = null;
+        this.mapLeftWindow = null;
         this.mapShown = this.setting('mapUp');
         if (name === 'off') {
             this._wazeWant();
@@ -2580,8 +2614,9 @@ class HudApp {
             return;
         }
         this.problem = null;
-        const mapCover = layout.widgets.find((w) => w.holeWhen === 'mapUp');
+        const mapCover = layout.widgets.find((w) => w.holeWhen === 'mapCenterUp' || w.holeWhen === 'mapUp');
         this.mapWindow = mapCover && mapCover.hole;
+        this.mapLeftWindow = mapCover && mapCover.hole2When === 'mapLeftUp' && mapCover.hole2;
         this.mapLayout = !!mapCover;
         // "mapLive" holds only while nothing else changes with the map (a widget toggled on mapUp needs the rebuild)
         this.mapLive = layout.mapLive === true && !layout.widgets.some((w) => typeof w.toggle === 'string' && w.toggle.indexOf('mapUp') >= 0);
@@ -2668,8 +2703,9 @@ class HudApp {
         }
         let effects = 0, own = 0, sheets = 0, bytes = 0, px = 0;
         if (this.layoutFade) this.layoutFade.expected = plan.length;
-        const opacity = this.layoutFade ? 0 : 1;
         plan.forEach((e) => {
+            const members = e.kind === 'sheet' ? e.members : [e.w];
+            const opacity = this.layoutFade && !members.some(w => MTRACK_READOUTS.has(w.id) || w.class === 'alert') ? 0 : 1;
             if (e.kind === 'sheet') { sheets++; bytes += e.w * e.h * 4; px += e.w * e.h * 8; this._guard('sheet ' + e.members[0].id, () => this._createSheet(e, opacity)); }
             else {
                 if (IMAGE_TYPES[e.w.type]) { own++; px += e.w.w * e.w.h * 8; } else effects++;
@@ -2705,7 +2741,7 @@ class HudApp {
         }
         if (fade.preloading) {
             const state = this.targetState && this.targetState.state;
-            if (!connected || !['loaded', 'shown', 'lingering'].includes(state)
+            if (!connected || !isNum(this.car.data().speed) || !['loaded', 'shown', 'lingering'].includes(state)
                 || refs.some(r => r.c.hasPendingInitialPixels())) return;
             fade.preloading = false;
             refs.forEach(r => r.c.set(r.ref, { visible: true, preload: false }));
@@ -2715,16 +2751,29 @@ class HudApp {
             if (!connected || !isNum(this.car.data().speed)
                 || !refs.every(r => (this.layerStates.get(r.key) || {}).state === 'shown')) return;
             fade.start = now;
+            for (const r of refs) {
+                if (r.readout || !r.c.nativeFade) continue;
+                const anim = r.c.animate(r.ref, {
+                    property: 'uniform', name: r.effect ? 'u_layoutOpacity' : 'u_opacity',
+                    interp: 'ease_in_out', keys: '0:0 ' + MTRACK_FADE_MS + ':1',
+                });
+                if (anim) fade.native.set(r.key, anim);
+            }
         }
         const t = Math.min(1, Math.max(0, (now - fade.start) / MTRACK_FADE_MS));
         const opacity = t * t * (3 - 2 * t);
-        refs.forEach(r => {
-            const alpha = r.readout ? 1 : opacity;
-            if (r.readout && t > 0) return;
-            if (r.effect) r.c.uniform(r.ref, 'u_layoutOpacity', [alpha]);
-            else r.c.set(r.ref, { opacity: alpha });
-        });
-        if (t === 1) {
+        const complete = t === 1 && (!fade.native.size || now - fade.start >= MTRACK_FADE_MS + MTRACK_FADE_SETTLE_MS);
+        for (const r of refs) {
+            if (r.readout) continue;
+            const anim = fade.native.get(r.key);
+            if (anim && !complete) continue;
+            if (r.effect) r.c.uniform(r.ref, 'u_layoutOpacity', [opacity]);
+            else r.c.set(r.ref, { opacity });
+            if (anim) r.c.stop(r.ref, anim);
+        }
+        if (complete) {
+            this.log.info('M-TRACK fade: 1000 ms, ' + fade.native.size + ' native animations' +
+                (fade.fallback.size ? ', ' + fade.fallback.size + ' renderer fallbacks' : ''));
             this.layoutFade = null;
             if (fade.rebuildAfter) this._rebuild();
             else this._wazeWant();
@@ -2749,42 +2798,16 @@ class HudApp {
             for (let y = 0; y < w.h; y++) bmw.copy(x.bmwBackdrop, y * stride, y * stride, y * stride + halfRow);
         }
         const base = oem ? x.bmwBackdrop : x.normalBackdrop;
-        if (!this.mapWindow || !this.setting('mapUp')) return base;
+        if (!this.setting('mapUp') || !this.mapHostRect) return base;
         if (x.mapBase !== base) {
-            const [left, top, width, height] = this.mapWindow;
-            const { w } = x;
             x.mapBase = base;
-            x.mapBackdrop = Buffer.from(base);
-            // The hosted video is below this image. Only the map aperture is
-            // recomposited; the logo, dials and warning areas stay untouched.
-            const edge = (index, size) => Math.pow(Math.abs(2 * index / (size - 1) - 1), 2.6);
-            const shade = (pixel, center, radius) => Math.exp(-Math.pow((pixel - center) / radius, 2));
-            const sides = Array.from({ length: width }, (_, col) => edge(col, width));
-            const shadowX = Array.from({ length: width }, (_, col) => shade(left + col, 1000, 136));
-            for (let row = 0; row < height; row++) {
-                const y = top + row;
-                const vertical = edge(row, height);
-                const contrast = Math.max(0.26 * shade(y, 321, 47), 0.30 * shade(y, 477, 58));
-                const separator = y >= 382 && y <= 400;
-                const start = ((y - w.y) * w.w + left - w.x) * 4;
-                for (let col = 0; col < width; col++) {
-                    const i = start + col * 4;
-                    const radius = Math.pow(sides[col] + vertical, 1 / 2.6);
-                    const t = Math.min(1, Math.max(0, (radius - 0.72) / 0.28));
-                    const visibility = (1 - t * t * (3 - 2 * t)) * (1 - contrast * shadowX[col]);
-                    // Retain the baked silver line as foreground. Recover the
-                    // original colour contribution for its antialiased edges.
-                    const peak = separator ? Math.max(base[i], base[i + 1], base[i + 2]) : 0;
-                    const ink = peak > 5 ? Math.min(1, peak / 60) : 0;
-                    const opacity = 1 - visibility * (1 - ink);
-                    for (let k = 0; k < 3; k++) {
-                        x.mapBackdrop[i + k] = ink ? Math.min(255, Math.round(base[i + k] / opacity)) : 0;
-                    }
-                    x.mapBackdrop[i + 3] = Math.round(255 * opacity);
-                }
-            }
+            x.mapBackdrops = new Map();
         }
-        return x.mapBackdrop;
+        const rect = this.mapHostRect;
+        if (!x.mapBackdrops.has(rect)) {
+            x.mapBackdrops.set(rect, wazeMask.mask(base, x.w, rect, rect === this.mapLeftWindow ? 'left' : 'center'));
+        }
+        return x.mapBackdrops.get(rect);
     }
 
     /** Replace the right panel immediately. The left panel keeps its own fade. */
@@ -2989,7 +3012,7 @@ class HudApp {
         }
         const x = { w, ref, c, ci: sheet ? sheet.ci : this._connOf(w), sheet: sheet || null, last: null, lastPaint: 0, px: null };
         this.widgets.set(w.id, x);
-        if (this.layoutFade && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_layoutOpacity', [0]);
+        if (this.layoutFade && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_layoutOpacity', [opacity]);
         if (w.menuSide && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_sideOpacity', [this.layoutFade ? 1 : opacity]);
         const t = this.theme;
         if (w.type === 'atext') {
@@ -3384,7 +3407,7 @@ class HudApp {
         if (v.sink !== undefined && v.sink !== 0 && v.sink !== 'FRONT') return;
         const m = this.media || (this.media = { title: '', artist: '', elapsed: 0, total: 0, at: 0, moved: 0 });
         this.mediaLogged = (this.mediaLogged || 0) + 1;
-        if (this.mediaLogged <= 6) this.log.info('media ' + kind + ': ' + JSON.stringify(v).slice(0, 300));
+        if (this.mediaLogged <= 6) this.log.info('media ' + kind + ': ' + JSON.stringify(v));
         if (kind === 'meta') {
             const type = (t) => MEDIA_TYPES[t] || String(t || '').toUpperCase();
             const lines = [[mediaText(v.firstLineText), type(v.firstLineType)], [mediaText(v.secondLineText), type(v.secondLineType)]];
@@ -3437,7 +3460,9 @@ class HudApp {
     _mapLive() {
         this.mapShown = this.setting('mapUp');
         const setHole = () => this.widgets.forEach((x) => {
-            if (!x.sheet && x.c && x.w.holeWhen === 'mapUp') x.c.uniform(x.ref, 'u_hole', this._hole(x.w));
+            if (x.sheet || !x.c) return;
+            if (x.w.holeWhen === 'mapCenterUp' || x.w.holeWhen === 'mapUp') x.c.uniform(x.ref, 'u_hole', this._hole(x.w));
+            if (x.w.hole2When === 'mapLeftUp') x.c.uniform(x.ref, 'u_hole2', this._hole(x.w, 'hole2'));
         });
         // Seal the cover before sending the restored texture; open it only
         // after scheduling the matching artwork patch.

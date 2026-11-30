@@ -23,6 +23,7 @@ function startHud(ctx) {
         const defaultLeft = settings.item('leftSide').options.some(([id]) => id === legacyLeft) ? legacyLeft : 'none';
         // Preserve the previous shared selection on first use of each independent profile.
         if (settings.get('viewLeftsport') == null) settings.set('viewLeftsport', defaultLeft);
+        if (settings.get('viewLeftsport') === 'waze' && settings.get('viewCentersport') === 'waze') settings.set('viewCentersport', 'off');
         if (settings.get('viewProfile') === 'track') settings.set('viewProfile', 'road');
         const hud = new HudApp(ctx);
         hud.start();

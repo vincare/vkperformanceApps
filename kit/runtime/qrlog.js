@@ -156,6 +156,7 @@ function qrLogSheet(opts) {
     load();
     return {
         title: 'QR log',
+        animate: false,
         draw(r, t) {
             r.clear(t.bg);
             const targets = [], bottom = 512 + (r.extra || 0) - 6;

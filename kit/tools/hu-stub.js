@@ -204,14 +204,17 @@ function liveUi(hu, displayOf, softImage) {
 /** mgu.js ctx.loop: once per renderer tick while the GPU renderer shows the screen, else about fps a second. */
 // (a copy: must match ctx.loop in kit/runtime/mgu.js runInner, minus its gc and timing details)
 function liveLoop(hu) {
-    return (stateName, fps, fn) => {
+    return (stateName, fps, fn, options) => {
         const { ui, display, log } = hu;
         let timer = null, on = false, running = false, frames = 0, spent = 0;
+        const onDemand = options && options.onDemand;
+        let dirty = true;
         const gpuOn = () => display.active(stateName);
         const tick = async () => {
             timer = null;
-            if (!on || running) return;
+            if (!on || running || (onDemand && !dirty)) return;
             running = true;
+            dirty = false;
             const t0 = Date.now();
             try { await fn(); } catch (e) { log.error('loop ' + stateName, e); }
             running = false;
@@ -224,18 +227,19 @@ function liveLoop(hu) {
             schedule(dt);
         };
         const schedule = (dt) => {
-            if (!on || timer !== null || running) return;
+            if (!on || timer !== null || running || (onDemand && !dirty)) return;
             // the renderer ticks when it can take the next frame; 250 ms is the safety net if none comes
             if (gpuOn()) timer = setTimeout(tick, display.gpu.waiting ? 250 : 16);
             else timer = setTimeout(tick, Math.max(15, 1000 / fps - (dt || 0)));
         };
         display.onTick(() => {
-            if (!on || running) return;
+            if (!on || running || (onDemand && !dirty)) return;
             if (timer !== null) { clearTimeout(timer); timer = null; }
             if (gpuOn()) tick(); else schedule(0);
         });
         const set = (v) => {
             on = v;
+            dirty = true;
             if (on && timer === null && !running) timer = setTimeout(tick, 0);
             if (!on && timer !== null) { clearTimeout(timer); timer = null; }
         };
@@ -243,7 +247,12 @@ function liveLoop(hu) {
         if (ui.isVisible(stateName)) set(true);
         return {
             stop: () => set(false),
-            kick: () => { if (on && !running) { if (timer !== null) clearTimeout(timer); timer = setTimeout(tick, 0); } },
+            kick: () => {
+                dirty = true;
+                if (!on || running || (onDemand && timer !== null)) return;
+                if (timer !== null) clearTimeout(timer);
+                timer = setTimeout(tick, 0);
+            },
         };
     };
 }
@@ -440,10 +449,21 @@ const DEFL = { 0: 'MITTELSTELLUNG', 1: 'NORD_KURZ_GEDRUECKT', 4: 'OST_KURZ_GEDRU
 function runLive(stage, dataDir) {
     const send = (m) => { if (process.connected) process.send(m); };
     const fmt = (a) => a.map((x) => (x && x.stack) ? x.stack : (typeof x === 'object' ? JSON.stringify(x) : String(x))).join(' ');
-    const log = {};
-    ['error', 'warn', 'info', 'debug'].forEach((l) => { log[l] = (...a) => { if (l !== 'debug' || process.env.MGU_DEBUG) send({ t: 'log', l, s: fmt(a) }); }; });
-    console.log = log.info; console.info = log.info; console.warn = log.warn; console.error = log.error;
     fs.mkdirSync(dataDir, { recursive: true });
+    const logFile = path.basename(stage) === 'vclusters' ? path.join(dataDir, 'vclusters.log') : null;
+    const log = {};
+    ['error', 'warn', 'info', 'debug'].forEach((l) => {
+        log[l] = (...args) => {
+            if (l === 'debug' && !process.env.MGU_DEBUG) return;
+            const message = fmt(args);
+            send({ t: 'log', l, s: message });
+            if (logFile) try {
+                if (fs.existsSync(logFile) && fs.statSync(logFile).size > 256 * 1024) fs.renameSync(logFile, logFile + '.1');
+                fs.appendFileSync(logFile, new Date().toISOString() + ' ' + l.toUpperCase() + ' ' + message + '\n');
+            } catch (e) { /* the live stream still receives the log */ }
+        };
+    });
+    console.log = log.info; console.info = log.info; console.warn = log.warn; console.error = log.error;
     // software path frames (renderer setting "software", or before the renderer is up): a few a second
     let softCv = null, softTimer = null, softT = 0;
     const flushSoft = () => {

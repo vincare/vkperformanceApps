@@ -3,6 +3,7 @@
 const { inflateSync } = require('zlib');
 const { setImage } = require('./kit/record');
 const data = require('./hud_data');
+const { contours } = require('./waze_mask');
 const previews = require('./previews');
 const text = require('./hud_text');
 const { THEMES, color } = require('./hud_themes');
@@ -71,7 +72,18 @@ function draw(cv, hud, x, y, width, height, speed, side, sport, map, category) {
         cv.image(tile.id, tileX, py, tile.w * scale, h);
         tileX += tile.w * scale;
     }
-    if (sport) drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed);
+    if (sport) {
+        drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed);
+        const contour = contours[map];
+        if (contour) {
+            // The preview indicates the viewport. The native map stays with its live producer.
+            const trace = contour.map(([y, l]) => [px + (l + 14) * scale, py + y * scale]);
+            trace.push(...contour.slice().reverse().map(([y, l, r]) => [px + (r - 14) * scale, py + y * scale]), trace[0]);
+            cv.polyline(trace, 1, '#718096');
+            if (map === 'left') cv.text('Waze Map', px + 350 * scale, py + 344 * scale, 16, '#bdc6d3',
+                { align: 'center', literal: true });
+        }
+    }
     if (map && !sport) {
         const [mx, my, mw, mh] = [700, 146, 520, 420];
         const left = px + mx * w / 1920, top = py + my * h / 720;

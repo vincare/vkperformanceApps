@@ -25,11 +25,11 @@ const sensors = require('./sensors');
 const visible = require('./visible');
 const badges = require('./badges');
 const tz = require('./tz');
-const path = require('path');
 const instrumentArt = require('./instrument_preview');
 const menuStyle = require('./menu_style');
 const sidebar = require('./sidebar');
-const { logText, qrLogSheet } = require('./kit/qrlog');
+const { qrLogSheet } = require('./kit/qrlog');
+const { DiagnosticsLog, rows: logRows } = require('./diagnostics_log');
 
 const W = 1600, H = 520;
 const INNER_SHIFT = W * 0.02;
@@ -111,6 +111,10 @@ class Page {
         this.placeholderPage = null;
         this.diagnosticsPage = 0;
         this.diagnosticsFilter = null;
+        this.diagnosticsLog = new DiagnosticsLog(ctx.dataDir || '.', ctx.spec.id || 'vclusters');
+        this.logRead = null;
+        this.logView = null;
+        this.logError = null;
         this.unitsCategory = null;
         this.unitsSetting = null;
         this.unitsReturnKey = null;
@@ -129,10 +133,25 @@ class Page {
             };
             if (this.hud && this.hud.probeVehicleModel) this.hud.probeVehicleModel(() => this.kick());
         }
-        this.loop = ctx.loop('MAIN', 10, () => this.render());
+        const staticMenu = this.cfg.instrumentMenu;
+        this.loop = ctx.loop('MAIN', 10, () => this.render(), { onDemand: staticMenu });
+        if (staticMenu) {
+            if (ctx.display) ctx.display.onPageFocus = () => this.kick();
+            const watchLogs = (visible) => {
+                clearInterval(this.logTimer);
+                this.logTimer = visible ? setInterval(() => this.refreshDiagnostics(), 1000) : null;
+                if (this.logTimer && this.logTimer.unref) this.logTimer.unref();
+            };
+            ctx.ui.onVisible((name, visible) => { if (name === 'MAIN') watchLogs(visible); });
+            watchLogs(ctx.ui.isVisible('MAIN'));
+        }
         ctx.settings.onChange(() => this.kick());
         ctx.onLayout(() => this.kick());
-        if (this.hud) this.hud.onStatus(() => this.kick());
+        if (this.hud) this.hud.onStatus((status) => {
+            if (staticMenu && status === this.lastMenuStatus) return;
+            this.lastMenuStatus = status;
+            this.kick();
+        });
         this.render();
     }
     kick() { if (this.loop && this.loop.kick) this.loop.kick(); }
@@ -306,6 +325,8 @@ class Page {
                     }
                 }
                 this.diagnosticsPage = 0;
+                this.logView = null;
+                this.nextLogRead = 0;
                 this.kick();
             }, 'menu:' + id, 0, true);
         });
@@ -336,63 +357,73 @@ class Page {
             const floorW = width * 1.28;
             const floorTop = roadY;
             const floorH = size * 0.17;
-            const rows = 64, segments = 64;
-            for (let row = 0; row < rows; row++) {
-                const t = (row + 0.5) / rows;
-                const vertical = Math.sin(Math.PI * t);
-                const spread = 0.72 + 0.28 * t;
-                const rowW = floorW * spread;
-                const rowX = floorX + (floorW - rowW) / 2;
-                for (let seg = 0; seg < segments; seg++) {
-                    const u = (seg + 0.5) / segments;
-                    const edge = Math.min(1, u * 5, (1 - u) * 5);
-                    const feather = edge * edge * (3 - 2 * edge);
-                    const alpha = Math.round(24 * vertical * feather).toString(16).padStart(2, '0');
-                    if (alpha !== '00') cv.fillRect(rowX + rowW * seg / segments,
-                        floorTop + floorH * row / rows, rowW / segments + 0.4, floorH / rows + 0.2,
-                        '#667080' + alpha);
-                }
-            }
-
-            // Soft tire contact shadows sit on the floor, behind the untouched car PNG.
-            const shadow = (cx, cy, rx, ry, peak) => {
-                const sy = 24, sx = 48;
-                for (let iy = 0; iy < sy; iy++) {
-                    const v = ((iy + 0.5) / sy) * 2 - 1;
-                    const span = Math.sqrt(Math.max(0, 1 - v * v));
-                    for (let ix = 0; ix < sx; ix++) {
-                        const u = (ix + 0.5) / sx;
-                        const side = Math.min(1, u * 4, (1 - u) * 4);
-                        const fade = side * side * (3 - 2 * side) * span;
-                        const alpha = Math.round(peak * fade * 255).toString(16).padStart(2, '0');
-                        if (alpha !== '00') cv.fillRect(cx - rx * span + rx * span * 2 * ix / sx,
-                            cy + ry * v, rx * span * 2 / sx + 0.4, ry * 2 / sy + 0.3,
-                            '#030405' + alpha);
+            const layerTop = Math.floor(floorTop - floorH * 0.05);
+            const layerX = Math.floor(floorX);
+            const floor = G.layer('vclusters:studio-floor:' + [size, car.w, car.h, floorX - layerX, floorTop - layerTop].join(':'),
+                floorW + 2, floorH + floorTop - layerTop + 2, (layer) => {
+                    const rows = 64, segments = 64;
+                    for (let row = 0; row < rows; row++) {
+                        const t = (row + 0.5) / rows;
+                        const vertical = Math.sin(Math.PI * t);
+                        const spread = 0.72 + 0.28 * t;
+                        const rowW = floorW * spread;
+                        const rowX = floorX + (floorW - rowW) / 2;
+                        for (let seg = 0; seg < segments; seg++) {
+                            const u = (seg + 0.5) / segments;
+                            const edge = Math.min(1, u * 5, (1 - u) * 5);
+                            const feather = edge * edge * (3 - 2 * edge);
+                            const alpha = Math.round(24 * vertical * feather).toString(16).padStart(2, '0');
+                            if (alpha !== '00') layer.fillRect(rowX - layerX + rowW * seg / segments,
+                                floorTop - layerTop + floorH * row / rows, rowW / segments + 0.4, floorH / rows + 0.2,
+                                '#667080' + alpha);
+                        }
                     }
-                }
-            };
-            shadow(carX + width * 0.53, roadY + size * 0.010, width * 0.095, size * 0.010, 0.34);
-            shadow(carX + width * 0.77, roadY + size * 0.009, width * 0.075, size * 0.009, 0.28);
-            shadow(carX + width * 0.64, roadY + size * 0.022, width * 0.30, size * 0.022, 0.16);
+
+                    // Soft tire contact shadows sit on the floor, behind the untouched car PNG.
+                    const shadow = (cx, cy, rx, ry, peak) => {
+                        const sy = 24, sx = 48;
+                        for (let iy = 0; iy < sy; iy++) {
+                            const v = ((iy + 0.5) / sy) * 2 - 1;
+                            const span = Math.sqrt(Math.max(0, 1 - v * v));
+                            for (let ix = 0; ix < sx; ix++) {
+                                const u = (ix + 0.5) / sx;
+                                const side = Math.min(1, u * 4, (1 - u) * 4);
+                                const fade = side * side * (3 - 2 * side) * span;
+                                const alpha = Math.round(peak * fade * 255).toString(16).padStart(2, '0');
+                                if (alpha !== '00') layer.fillRect(cx - layerX - rx * span + rx * span * 2 * ix / sx,
+                                    cy - layerTop + ry * v, rx * span * 2 / sx + 0.4, ry * 2 / sy + 0.3,
+                                    '#030405' + alpha);
+                            }
+                        }
+                    };
+                    shadow(carX + width * 0.53, roadY + size * 0.010, width * 0.095, size * 0.010, 0.34);
+                    shadow(carX + width * 0.77, roadY + size * 0.009, width * 0.075, size * 0.009, 0.28);
+                    shadow(carX + width * 0.64, roadY + size * 0.022, width * 0.30, size * 0.022, 0.16);
+                });
+            cv.blit(floor, layerX, layerTop);
             cv.image(car.id, carX, carY, width, height);
         }
 
         // The cast shadow ends at the outside of the frame and falls onto the car.
         const shadowW = Math.round(size * 0.20);
-        const shadowRows = 32;
-        for (let row = 0; row < shadowRows; row++) {
-            const top = y + Math.round(size * row / shadowRows);
-            const bottom = y + Math.round(size * (row + 1) / shadowRows);
-            const v = (row + 0.5) / shadowRows;
-            const edge = Math.min(1, v * 8, (1 - v) * 8);
-            const taper = edge * edge * (3 - 2 * edge);
-            for (let col = 0; col < shadowW; col++) {
-                const towardFrame = (col + 0.5) / shadowW;
-                const alpha = Math.round(170 * towardFrame * towardFrame * taper);
-                if (alpha) cv.fillRect(x - shadowW + col, top, 1, bottom - top,
-                    '#000000' + alpha.toString(16).padStart(2, '0'));
+        const cast = G.layer('vclusters:preview-shadow:' + size, shadowW, size, (layer) => {
+            const shadowRows = 32;
+            for (let row = 0; row < shadowRows; row++) {
+                const top = Math.round(size * row / shadowRows);
+                const bottom = Math.round(size * (row + 1) / shadowRows);
+                const v = (row + 0.5) / shadowRows;
+                const edge = Math.min(1, v * 8, (1 - v) * 8);
+                const taper = edge * edge * (3 - 2 * edge);
+                for (let col = 0; col < shadowW; col++) {
+                    const towardFrame = (col + 0.5) / shadowW;
+                    const alpha = Math.round(170 * towardFrame * towardFrame * taper);
+                    if (alpha) layer.fillRect(col, top, 1, bottom - top,
+                        '#000000' + alpha.toString(16).padStart(2, '0'));
+                }
             }
-        }
+
+        });
+        cv.blit(cast, x - shadowW, Math.round(y));
 
         cv.fillRect(x, y, size, size, '#33343a');
         cv.fillRect(x + 1, y + 1, size - 2, size - 2, '#050507');
@@ -411,54 +442,107 @@ class Page {
         this.drawMenuBack(cv);
     }
 
+    refreshDiagnostics() {
+        if ((this.hud && this.placeholderPage !== 'Settings') || (this.ctx.display && this.ctx.display.sheet)) return;
+        if (!this.ctx.ui.isVisible('MAIN') || this.logRead || Date.now() < (this.nextLogRead || 0)) return;
+        this.nextLogRead = Date.now() + 900;
+        const log = this.diagnosticsLog;
+        const generation = log.generation;
+        this.logRead = log.refresh().then((changed) => {
+            if (log.generation !== generation) return;
+            const recovered = this.logError !== null && this.logError !== 'clear';
+            if (this.logError !== 'clear') this.logError = null;
+            if (recovered || (changed && this.diagnosticsPage === 0)) this.kick();
+        }, (err) => {
+            if (log.generation === generation && this.logError !== err.code) {
+                this.logError = err.code || 'error';
+                this.kick();
+            }
+        }).then(() => { this.logRead = null; });
+    }
+
+    confirmClearLogs() {
+        this.confirm = {
+            title: 'Clear VClusters logs?',
+            lines: ['This deletes the current and archived VClusters logs.'],
+            yes: 'Clear Logs',
+            returnFocus: 'tgt:logs-clear',
+            run: () => {
+                try {
+                    this.diagnosticsLog.clear();
+                    this.diagnosticsPage = 0;
+                    this.logView = null;
+                    this.logError = null;
+                } catch (err) {
+                    this.logError = 'clear';
+                }
+                this.nextLogRead = Date.now() + 1000;
+            },
+        };
+        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:confirm:no';
+        this.kick();
+    }
+
     diagnostics(cv, top, panelBottom) {
-        const x = INNER_LEFT, file = path.join(this.ctx.dataDir || '.', 'vclusters.log');
+        const x = INNER_LEFT + 24, width = W - x - 64;
         const font = menuStyle.font;
+        const filter = this.diagnosticsFilter;
+        const buttonY = panelBottom - 64, firstRow = top + 75, rowHeight = 29, size = 22;
+        const pageSize = Math.max(1, Math.floor((buttonY - firstRow - 12) / rowHeight) + 1);
+        this.refreshDiagnostics();
         menuStyle.panel(cv, x - 16, top, W - x - 32, panelBottom - top);
         cv.text('VClusters ' + this.ctx.spec.version + '  |  ' +
-            (this.hud ? this.hud.statusText() : 'Cluster failed to start'), x, top + 32, 22, '#c5c5c5', font);
+            (this.hud ? this.hud.statusText() : 'Cluster failed to start'), x, top + 30, 22, '#d9dde4', font);
         if (this.hud) this.drawMenuBack(cv);
 
-        const modelLog = /BMW vehicle (model|preview)|BMW current vehicle model|VehicleModelProvider/i;
-        const generalLog = /cluster-render|refused|stalled|layer .*error|Cluster failed|pixel memory|FATAL|SDK_ERROR|\bBC:|statusKombiSelection|gear selection|\btrip:|\bodo:|drive mode check FES/i;
-        const filter = this.diagnosticsFilter;
-        const bcLog = /\bBC:|statusKombiSelection/i;
-        const pattern = filter === 'model' ? modelLog : filter === 'bc' ? bcLog : null;
-        const lines = logText(file).split('\n').filter((line) =>
-            pattern ? pattern.test(line) : modelLog.test(line) || generalLog.test(line));
-        const rows = [];
-        lines.slice(-60).forEach((line) => {
-            const wrapped = line.match(/.{1,115}/g);
-            if (wrapped) rows.push(...wrapped);
+        const page = this.diagnosticsPage;
+        const view = this.logView;
+        const entries = page > 0 && view ? view.entries : this.diagnosticsLog.entries;
+        if (!view || view.entries !== entries || view.filter !== filter || view.scale !== cv.textScale || view.fontScale !== cv.fontSizeScale) {
+            this.logView = {
+                entries, filter, scale: cv.textScale, fontScale: cv.fontSizeScale,
+                read: logRows(entries, filter, width, (text) => cv.textWidth(text, size, font)),
+            };
+        }
+        const { visible, older } = this.logView.read(page, pageSize);
+        visible.forEach((row, i) => {
+            cv.text(row.text, x, firstRow + i * rowHeight, size, row.continued ? '#b4becd' : '#f1f3f7', font);
         });
-        const pageSize = 7, pages = Math.max(1, Math.ceil(rows.length / pageSize));
-        const page = Math.min(this.diagnosticsPage, pages - 1);
-        const end = rows.length - page * pageSize;
-        const visible = rows.slice(Math.max(0, end - pageSize), end);
-        if (!visible.length) visible.push(filter === 'bc' ? 'No BC messages recorded yet.'
-            : filter === 'model' ? 'No BMW model messages recorded yet.' : 'No diagnostic messages recorded yet.');
-        visible.forEach((line, i) => cv.text(line, x, top + 74 + i * 29, 21, '#f1f1f2', font));
+        if (!visible.length || this.logError) {
+            const message = this.logError === 'clear' ? 'Could not clear the VClusters logs.'
+                : this.logError ? 'Could not read the VClusters logs.'
+                : filter === 'bc' ? 'No BC button messages.' : filter === 'model' ? 'No BMW model messages.' : 'No log entries.';
+            const y = this.logError && visible.length ? top + 51 : firstRow;
+            cv.text(message, x, y, size, this.logError ? '#ffaaaa' : '#b4becd', font);
+        }
+        cv.text('UTC  |  Page ' + (page + 1) + (page === 0 ? ' | Latest' : ''), W - 64, buttonY + 30, 20, '#c4cbd5',
+            Object.assign({ align: 'right' }, font));
 
-        const buttonY = top + 296;
-        const button = (left, title, id, run) => {
-            menuStyle.row(cv, left, buttonY, 160, 48, this.ctx.display && this.ctx.display.focusKey === 'tgt:' + id);
-            cv.text(title, left + 14, buttonY + 31, 23, '#f1f1f2', font);
-            cv.target(left, buttonY, 160, 48, run, id, 0, true);
+        const button = (i, title, id, run) => {
+            const left = x + 177 * i;
+            menuStyle.row(cv, left, buttonY, 161, 52, this.ctx.display && this.ctx.display.focusKey === 'tgt:' + id);
+            cv.text(title, left + 14, buttonY + 34, 23, '#f1f1f2', font);
+            cv.target(left, buttonY, 161, 52, run, id, 0, true);
         };
-        if (page + 1 < pages) button(x, 'Older', 'logs-older', () => { this.diagnosticsPage = page + 1; this.kick(); });
-        if (page > 0) button(x + 175, 'Newer', 'logs-newer', () => { this.diagnosticsPage = page - 1; this.kick(); });
+        if (older) button(0, 'Older', 'logs-older', () => { this.diagnosticsPage = page + 1; this.kick(); });
+        if (page > 0) button(1, 'Newer', 'logs-newer', () => { this.diagnosticsPage = page - 1; this.kick(); });
         if (this.ctx.display && this.ctx.display.canSheet()) {
-            button(x + 350, 'QR log', 'logs-qr', () => {
-                this.ctx.display.openSheet(qrLogSheet({ file, app: 'vclusters', version: this.ctx.spec.version, titleInHeader: true }));
+            button(2, 'QR log', 'logs-qr', () => {
+                const sheet = qrLogSheet({
+                    file: this.diagnosticsLog.file, app: 'vclusters', version: this.ctx.spec.version, titleInHeader: true,
+                });
+                sheet.onClose = () => this.kick();
+                this.ctx.display.openSheet(sheet);
             });
         }
         [['model', 'BMW model'], ['bc', 'BC button']].forEach(([id, label], i) => {
-            button(x + 525 + i * 175, filter === id ? 'All messages' : label, 'logs-' + id, () => {
+            button(3 + i, filter === id ? 'All messages' : label, 'logs-' + id, () => {
                 this.diagnosticsFilter = filter === id ? null : id;
                 this.diagnosticsPage = 0;
                 this.kick();
             });
         });
+        button(5, 'Clear Logs', 'logs-clear', () => this.confirmClearLogs());
     }
 
     modesPage(cv, top, panelBottom) {
@@ -587,18 +671,25 @@ class Page {
                 : central === 'waze' ? (sport ? 'Show Waze in the center of M-TRACK.' : 'Choose Map view in the original BMW cluster.')
                     : 'BMW visualization is unavailable in VClusters.',
         };
-        const description = section === 'left' && side === 'oemNavi' ? 'BMW map feed is unavailable in VClusters.'
-            : descriptions[section] || 'Indicators for driving with driver assistance.';
+        const description = section === 'left' && side === 'waze' ? 'Show the live Waze map in the left display area.'
+            : section === 'left' && side === 'oemNavi' ? 'BMW map feed is unavailable in VClusters.'
+                : descriptions[section] || 'Indicators for driving with driver assistance.';
         const previewX = split + 37;
         cv.text(description, previewX, top + 34, 28, menuStyle.secondary, menuStyle.font);
         const previewTop = top + 62;
+        const mapPreview = previewSport
+            ? section === 'center' && option === 'waze' ? 'center' : side === 'waze' ? 'left' : central === 'waze' ? 'center' : null
+            : central === 'waze';
         instrumentArt.draw(cv, this.hud, previewX, previewTop, right - previewX, panelBottom - previewTop - 8,
-            previewSport && this.get('viewSpeedsport'), side, previewSport, central === 'waze',
+            previewSport && this.get('viewSpeedsport'), side, previewSport, mapPreview,
             section === 'left' && side === 'fuelConsumption' ? 'fuelConsumption' : undefined);
     }
 
     backFromMenu() {
-        if (this.confirm) this.confirm = null;
+        if (this.confirm) {
+            if (this.confirm.returnFocus && this.ctx.display) this.ctx.display.focusKey = this.confirm.returnFocus;
+            this.confirm = null;
+        }
         else if (this.placeholderPage === 'Units' && this.unitsSetting) {
             this.unitsSetting = null;
             if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:item:' + this.unitsCategory + ':' + this.unitsReturnKey;
@@ -1305,7 +1396,12 @@ class Page {
 
     /** The question chooseLayout asks, over the page: the answer button, Cancel, a tap beside it cancels. */
     drawConfirm(cv, bottom) {
-        const q = this.confirm, close = () => { this.confirm = null; this.kick(); };
+        const q = this.confirm;
+        const close = () => {
+            if (q.returnFocus && this.ctx.display) this.ctx.display.focusKey = q.returnFocus;
+            this.confirm = null;
+            this.kick();
+        };
         cv.fillRect(0, 36, W, bottom + 20, '#000000b0');
         const w = 720, h = 96 + q.lines.length * 30 + 84, x = (W - w) / 2, y = Math.max(52, (bottom + 44 - h) / 2);
         const themed = this.cfg.instrumentMenu;
@@ -1324,7 +1420,7 @@ class Page {
         if (themed) menuStyle.row(cv, yx, by, yw, bh, focus !== 'tgt:confirm:no');
         else cv.roundRect(yx, by, yw, bh, bh / 2, C.blue);
         cv.text(q.yes, yx + yw / 2, by + 33, 18, '#ffffff', Object.assign({ align: 'center' }, face));
-        cv.target(yx, by, yw, bh, () => { this.confirm = null; q.run(); this.kick(); }, 'confirm:yes', themed ? 0 : bh / 2, themed);
+        cv.target(yx, by, yw, bh, () => { close(); q.run(); }, 'confirm:yes', themed ? 0 : bh / 2, themed);
         const nw = 150, nx = yx - 16 - nw;
         if (themed) menuStyle.row(cv, nx, by, nw, bh, focus === 'tgt:confirm:no');
         else cv.roundRect(nx, by, nw, bh, bh / 2, '#ffffff14');

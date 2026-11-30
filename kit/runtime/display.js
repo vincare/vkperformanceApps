@@ -308,7 +308,9 @@ class Display {
         if (!this.sheet) this.saved = this.app;          // the app's last frame, back when the sheet closes
         this.sheetHead = false;
         this.sheet = sheet; this.sheetDown = -1;
-        if (!this.sheetTimer) this.sheetTimer = setInterval(() => this._paintSheet(), 33);   // scrolling glides
+        if (sheet.animate === false) {
+            if (this.sheetTimer) { clearInterval(this.sheetTimer); this.sheetTimer = null; }
+        } else if (!this.sheetTimer) this.sheetTimer = setInterval(() => this._paintSheet(), 33); // scrolling glides
         this._paintSheet();
         return true;
     }
@@ -407,7 +409,11 @@ class Display {
         if (press && i >= 0) {
             const p = ring[i];
             if (p.tab != null) this._openTab(p.tab);
-            else if (p.tgt) { try { Promise.resolve(p.tgt.run()).catch((e) => this.log.error('target', e)); } catch (e) { this.log.error('target', e); } this.pressed = p.k; this.pressedT = Date.now(); this._repaint(); }
+            else if (p.tgt) {
+                try { Promise.resolve(p.tgt.run()).catch((e) => this.log.error('target', e)); } catch (e) { this.log.error('target', e); }
+                this.pressed = p.k; this.pressedT = Date.now(); this._repaint();
+                setTimeout(() => this._repaint(), 320);
+            }
             else if (p.bar) this._click(p.bar);
         }
     }
@@ -468,10 +474,12 @@ class Display {
     }
     /** The controller is on place p of the ring (null: nowhere). */
     _focus(p) {
+        const previous = this.focusKey;
         this.focusKey = p ? p.k : null;
         this.focusTab = p && p.tab != null ? p.tab : null;
         this.focused = p && p.bar ? p.bar : null;
         if (this.focused) this._scroll();
+        if (!this.sheet && this.onPageFocus && previous !== this.focusKey) this.onPageFocus();
     }
 
     /**

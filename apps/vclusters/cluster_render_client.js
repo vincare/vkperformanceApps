@@ -209,6 +209,7 @@ class ClusterRender extends EventEmitter {
             this.backend = ev.backend;
             this.targets = ev.targets;
             this.canPreload = ev.backend === 'id7' && (ev.preload === 1 || ev.preload === true);
+            this.nativeFade = ev.backend === 'id7' && (ev.curves === 1 || ev.curves === true);
             this.hostLayers = ev.host_layers === 1 || ev.host_layers === true;
             this.hostHide = ev.host_hide === 1 || ev.host_hide === true;
             this.ready = true;
@@ -223,6 +224,8 @@ class ClusterRender extends EventEmitter {
             this.emit('budget', ev.cap_kb_per_s, ev.max_kb_per_s, ev.reason);
         } else if (ev.ev === 'error') {
             this.emit('refused', ev.op, ev.ref, ev.reason);
+        } else if (ev.ev === 'host') {
+            this.emit('host', ev);
         } else if (ev.ev === 'hosting') {
             this.emit('hosting', ev.target, ev.into, ev.state);
         } else if (ev.ev === 'status') {
@@ -244,10 +247,11 @@ class ClusterRender extends EventEmitter {
             if (size) {
                 const sourceW = Number(size[1]), sourceH = Number(size[2]);
                 // Center-crop before scaling, so the map keeps its aspect ratio.
-                const sw = Math.min(sourceW, Math.round(sourceH * w / h));
-                const sh = Math.min(sourceH, Math.round(sourceW * h / w));
+                // Keep 4:2:0 crop coordinates even for the phone producer.
+                const sw = Math.min(sourceW, Math.round(sourceH * w / h / 4) * 4);
+                const sh = Math.min(sourceH, Math.round(sourceW * h / w / 4) * 4);
                 if (sw >= 64 && sh >= 32) Object.assign(msg, {
-                    src_x: Math.floor((sourceW - sw) / 2), src_y: Math.floor((sourceH - sh) / 2),
+                    src_x: Math.floor((sourceW - sw) / 4) * 2, src_y: Math.floor((sourceH - sh) / 4) * 2,
                     src_w: sw, src_h: sh,
                 });
             }

@@ -699,9 +699,12 @@ async function runInner(impl) {
          * when the GPU renderer shows it, else about `fps` times a second. Set options.gpuFps
          * to cap callback ticks for apps that do not need display-rate animation. It may be a
          * number or a function returning the current cap, for page-specific frame rates.
+         * With options.onDemand, render on visibility and coalesced kick() calls.
          */
         loop(stateName, fps, fn, options) {
             let timer = null, on = false, running = false, frames = 0, spent = 0;
+            const onDemand = options && options.onDemand;
+            let dirty = true;
             const gpuFps = options && options.gpuFps;
             const gpuInterval = () => {
                 const requested = typeof gpuFps === 'function' ? gpuFps() : gpuFps;
@@ -717,8 +720,9 @@ async function runInner(impl) {
             };
             const tick = async () => {
                 timer = null;
-                if (!on || running) return;
+                if (!on || running || (onDemand && !dirty)) return;
                 running = true;
+                dirty = false;
                 const t0 = Date.now();
                 if (gpuOn()) lastGpuTick = t0;
                 try { await fn(); } catch (e) { log.error('loop ' + stateName, e); }
@@ -736,7 +740,7 @@ async function runInner(impl) {
                 schedule(dt);
             };
             const schedule = (dt) => {
-                if (!on || timer !== null || running) return;
+                if (!on || timer !== null || running || (onDemand && !dirty)) return;
                 if (gpuOn()) {
                     // the renderer sends a tick when it can take the next frame; if this frame was
                     // not sent (unchanged), look again shortly
@@ -746,7 +750,7 @@ async function runInner(impl) {
             };
             display.onTick(() => {
                 // a tick from the renderer, or the renderer went away (then back to the timer)
-                if (!on || running) return;
+                if (!on || running || (onDemand && !dirty)) return;
                 if (gpuOn() && gpuDelay() > 0) {
                     if (timer === null) timer = setTimeout(tick, gpuDelay());
                     return;
@@ -756,6 +760,7 @@ async function runInner(impl) {
             });
             const set = (v) => {
                 on = v;
+                dirty = true;
                 if (on && timer === null && !running) timer = setTimeout(tick, 0);
                 if (!on && timer !== null) { clearTimeout(timer); timer = null; }
             };
@@ -764,7 +769,8 @@ async function runInner(impl) {
             return {
                 stop: () => set(false),
                 kick: () => {
-                    if (on && !running) {
+                    dirty = true;
+                    if (on && !running && (timer === null || !onDemand)) {
                         if (timer !== null) clearTimeout(timer);
                         timer = setTimeout(tick, gpuOn() ? gpuDelay() : 0);
                     }
