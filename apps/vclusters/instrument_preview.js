@@ -103,7 +103,10 @@ function drawSport(cv, hud, widgets, px, py, scale, side, category, converted) {
     if (fuel) toggles.add('leftSide=fuelConsumption');
     if (selected === 'gmeter') toggles.add('rightSide=gmeter');
     const base = new Set(['m340_photo', 'gear_stage', 'gear_bars', 'speed', 'speed_u']);
-    if (converted) base.add('converted_speed');
+    if (converted) {
+        base.add('converted_speed');
+        base.add('converted_speed_u');
+    }
 
     const raw = (signal, fallback) => {
         const value = hud._raw(signal);

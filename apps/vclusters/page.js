@@ -34,7 +34,9 @@ const { logText, qrLogSheet } = require('./kit/qrlog');
 const W = 1600, H = 520;
 const INNER_SHIFT = W * 0.02;
 const INNER_LEFT = 55 + INNER_SHIFT;
-const INNER_SPLIT = 626 + INNER_SHIFT;
+const SETTINGS_SPLIT = 686 + INNER_SHIFT;
+const SETTINGS_ROW = 68, SETTINGS_DETAIL_ROW = 82, SETTINGS_OPTION_ROW = 63;
+const SETTINGS_LABEL = 31, SETTINGS_SUMMARY = 23;
 const MENU_BOTTOM_INSET = 10;
 const VIEW_TITLES = {
     configure: 'View in instrument cluster',
@@ -212,9 +214,8 @@ class Page {
     instrumentHeader(cv) {
         const title = this.pageTitle();
         const display = this.ctx.display;
-        const inner = !this.hud || this.instrumentOpen || !!this.placeholderPage;
         if (display) display.drawHeader = (chrome, geometry, sheet) =>
-            menuStyle.header(chrome, geometry, sheet && sheet.title || title, inner && !sheet ? geometry.width * 0.02 : 0);
+            menuStyle.header(chrome, geometry, sheet && sheet.title || title);
         if (!cv.chrome && this.nativeTitle !== title) {
             this.nativeTitle = title;
             this.ctx.ui.text('MAIN_TITLE', title);
@@ -476,7 +477,8 @@ class Page {
     drawMenuBack(cv) {
         const y = 258 + H * 0.08;
         const place = cv.chrome && cv.place;
-        const screenX = place ? 24 + place.w * 0.025 : 14 + W * 0.025;
+        const width = place ? place.w : W;
+        const screenX = (place ? 24 : 14) + width * 0.04;
         const scale = place ? place.scale : 1;
         const origin = place ? place.ox : 0;
         const x = (screenX - origin) / scale;
@@ -490,7 +492,7 @@ class Page {
         } else chevron(cv, x, y);
 
         const left = (Math.max(0, screenX - 34) - origin) / scale;
-        const right = Math.min(INNER_LEFT - 10, x + 58 / scale);
+        const right = Math.max(x + 22 / scale, Math.min(INNER_LEFT - 10, x + 58 / scale));
         cv.target(left, y - 48 / scale, right - left, 96 / scale, () => this.backFromMenu(), 'instrument-back', 0, true);
     }
 
@@ -501,7 +503,7 @@ class Page {
     }
 
     instrumentSettings(cv, top, panelBottom) {
-        const left = INNER_LEFT, split = INNER_SPLIT, right = W - 48;
+        const left = INNER_LEFT, split = SETTINGS_SPLIT, right = W - 48;
         const x = left - 10, width = split - x - 27;
         const menu = this.viewMenu;
         const profile = this.get('viewProfile');
@@ -519,16 +521,16 @@ class Page {
             let tx = x + 21;
             const mid = y + height / 2;
             if (opts.check !== undefined) {
-                menuStyle.checkbox(cv, x + 21, mid - 11, opts.check);
-                tx += 32;
+                menuStyle.checkbox(cv, x + 21, mid - 13, opts.check);
+                tx += 38;
             }
             if (opts.radio !== undefined) {
-                menuStyle.radio(cv, x + 31, mid, opts.radio);
-                tx += 32;
+                menuStyle.radio(cv, x + 33, mid, opts.radio);
+                tx += 38;
             }
-            cv.text(label, tx, opts.sub ? y + 28 : mid + 9, 27, menuStyle.text, menuStyle.font);
-            if (opts.sub) cv.text(opts.sub, tx, y + 51, 20, menuStyle.secondary, menuStyle.font);
-            if (opts.value) menuStyle.profileValue(cv, x + width - 146, mid - 17, 123, opts.value);
+            cv.text(label, tx, mid + (opts.sub ? -5 : 10), SETTINGS_LABEL, menuStyle.text, menuStyle.font);
+            if (opts.sub) cv.text(opts.sub, tx, mid + 22, SETTINGS_SUMMARY, menuStyle.secondary, menuStyle.font);
+            if (opts.value) menuStyle.profileValue(cv, x + width - 165, mid - 20, 142, opts.value);
             if (opts.next) {
                 const px = x + width - 20, py = opts.sub ? y + height - 12 : mid + 4;
                 const tip = opts.sub ? [px + 7, py - 7] : [px + 7, py - 4];
@@ -546,19 +548,24 @@ class Page {
         cv.fillRect(split, top, 1, panelHeight, '#30343c');
 
         if (!menu) {
-            row('configure', top, 60, 'Configure View', {}, () => this.openViewMenu('configure', 'profile'));
+            row('configure', top, SETTINGS_ROW, 'Configure View', {}, () => this.openViewMenu('configure', 'profile'));
         } else if (menu === 'configure') {
-            row('profile', top, 57, names.profile, { value: profile.toUpperCase() }, () => this.openViewMenu('profile', 'option:' + profile));
+            row('profile', top, SETTINGS_ROW, names.profile, { value: profile.toUpperCase() }, () => this.openViewMenu('profile', 'option:' + profile));
+            let y = top + SETTINGS_ROW;
             if (sport) {
-                row('speed', top + 57, 57, 'Converted speed', { check: this.get(speedKey) }, () => this.set(speedKey, !this.get(speedKey)));
-                row('left', top + 114, 72, names.left, { sub: this.optLabel(leftKey, selectedLeft), next: true }, () => this.openViewMenu('left', 'option:' + selectedLeft));
+                row('speed', y, SETTINGS_ROW, 'Converted speed', { check: this.get(speedKey) }, () => this.set(speedKey, !this.get(speedKey)));
+                y += SETTINGS_ROW;
+                row('left', y, SETTINGS_DETAIL_ROW, names.left, { sub: this.optLabel(leftKey, selectedLeft), next: true }, () => this.openViewMenu('left', 'option:' + selectedLeft));
+                y += SETTINGS_DETAIL_ROW;
             }
-            row('center', top + (sport ? 186 : 57), 72, names.center,
+            row('center', y, SETTINGS_DETAIL_ROW, names.center,
                 { sub: this.optLabel(centerKey, center), next: true }, () => this.openViewMenu('center', 'option:' + center));
         } else {
             const [key, selected] = menu === 'profile' ? ['viewProfile', profile] : menu === 'left' ? [leftKey, selectedLeft] : [centerKey, center];
-            this.item(key).options.forEach(([id, label], i) => {
-                row('option:' + id, top + i * 53, 53, label, { radio: id === selected }, () => {
+            const options = this.item(key).options;
+            const height = Math.min(SETTINGS_OPTION_ROW, Math.floor(panelHeight / Math.max(1, options.length)));
+            options.forEach(([id, label], i) => {
+                row('option:' + id, top + i * height, height, label, { radio: id === selected }, () => {
                     this.set(key, id);
                     if (menu === 'profile') this.openViewMenu('configure', 'profile');
                 });
@@ -639,7 +646,7 @@ class Page {
     }
 
     unitsPage(cv, top, panelBottom) {
-        const left = INNER_LEFT - 10, split = INNER_SPLIT, right = W - 48;
+        const left = INNER_LEFT - 10, split = SETTINGS_SPLIT, right = W - 48;
         const x = left, width = split - x - 27, panelHeight = panelBottom - top;
         const focus = this.ctx.display && this.ctx.display.focusKey || '';
         const group = UNIT_GROUPS.find((item) => item.id === this.unitsCategory);
@@ -653,11 +660,11 @@ class Page {
             let tx = x + 21;
             const mid = y + h / 2;
             if (checked !== undefined) {
-                menuStyle.radio(cv, x + 31, mid, checked);
-                tx += 32;
+                menuStyle.radio(cv, x + 33, mid, checked);
+                tx += 38;
             }
-            cv.text(label, tx, sub ? y + 28 : mid + 9, 27, menuStyle.text, menuStyle.font);
-            if (sub) cv.text(sub, tx, y + 51, 20, menuStyle.secondary, menuStyle.font);
+            cv.text(label, tx, mid + (sub ? -5 : 10), SETTINGS_LABEL, menuStyle.text, menuStyle.font);
+            if (sub) cv.text(sub, tx, mid + 22, SETTINGS_SUMMARY, menuStyle.secondary, menuStyle.font);
             if (next) {
                 const px = x + width - 20, py = y + h - 12;
                 cv.quad([[px, py], [px + 7, py - 7], [px + 7, py], [px, py]], menuStyle.secondary);
@@ -672,7 +679,7 @@ class Page {
         let description = 'Choose a unit category for the M-TRACK display.';
         let previewSide = null, previewSpeed = false;
         if (!group) {
-            UNIT_GROUPS.forEach((item, i) => row('cat:' + item.id, top + i * 58, 58, item.title,
+            UNIT_GROUPS.forEach((item, i) => row('cat:' + item.id, top + i * SETTINGS_ROW, SETTINGS_ROW, item.title,
                 item.keys.length + (item.keys.length === 1 ? ' setting' : ' settings'), true, undefined, () => {
                     this.unitsCategory = item.id; this.unitsSetting = null;
                     this.unitsReturnKey = null;
@@ -681,7 +688,7 @@ class Page {
         } else if (setting) {
             const resolved = this.unitValue(this.unitsSetting);
             setting.options.forEach(([value, label], i) => row('option:' + this.unitsSetting + ':' + value,
-                top + i * 53, 53, label, null, false, resolved === value, () => {
+                top + i * SETTINGS_OPTION_ROW, SETTINGS_OPTION_ROW, label, null, false, resolved === value, () => {
                     this.set(this.unitsSetting, value);
                     this.unitsReturnKey = this.unitsSetting;
                     this.unitsSetting = null;
@@ -699,7 +706,7 @@ class Page {
                 const item = UNIT_ITEMS[key], value = this.unitValue(key);
                 const selected = item.options.find((option) => option[0] === value);
                 const summary = selected ? selected[1] : String(value);
-                row('item:' + group.id + ':' + key, top + i * 72, 72, item.title, summary, true, undefined, () => {
+                row('item:' + group.id + ':' + key, top + i * SETTINGS_DETAIL_ROW, SETTINGS_DETAIL_ROW, item.title, summary, true, undefined, () => {
                     this.unitsReturnKey = key;
                     this.unitsSetting = key;
                     const selectedValue = this.unitValue(key);

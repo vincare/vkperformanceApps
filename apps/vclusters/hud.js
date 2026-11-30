@@ -3421,8 +3421,11 @@ class HudApp {
                 const textW = textRaster.measure(s, w.font, w.spacing);
                 fuelAverageX = Math.max(0, Math.min(w.w - textW, Math.round(center - textW / 2)));
             }
+            const manualGearX = w.manualGearOffset && s && this._token('driveStage') === 'M'
+                ? this.size[0] * w.manualGearOffset : 0;
+            const textX = fuelAverageX === null ? manualGearX : fuelAverageX;
             const key = inline ? JSON.stringify([s, role, ...inline.map(run => run.text)])
-                : s + '|' + role + (fuelAverageX === null ? '' : '|x' + fuelAverageX);
+                : s + '|' + role + (fuelAverageX !== null || manualGearX ? '|x' + textX : '');
             if (!force && key === x.last) return;
             x.last = key; x.lastPaint = now;
             if (inline) {
@@ -3448,7 +3451,7 @@ class HudApp {
             }
             const buf = textRaster.drawText(w.w, w.h, s, {
                 font, offsetY, color: color(this.theme, role), align: fuelAverageX === null ? w.align : 'left',
-                x: fuelAverageX === null ? 0 : fuelAverageX, spacing: w.spacing,
+                x: textX, spacing: w.spacing,
                 color2: w.color2 && role !== 'hot' ? color(this.theme, w.color2) : null,
                 glow: w.glow ? this.theme.glow : 0,
             });

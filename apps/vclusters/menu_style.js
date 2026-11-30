@@ -61,10 +61,10 @@ function titleRule(cv, x, y, w) {
     cv.fillRect(x + 6, y, w - 12, 1, '#c8ccd2');
 }
 
-function header(cv, geometry, title, inset = 0) {
+function header(cv, geometry, title) {
     const { left, height, width, titleLimit } = geometry;
     const size = 34;
-    const x = left + 18 + inset;
+    const x = left + 18;
     const end = Math.min(titleLimit, Math.max(left + 400, x + cv.textWidth(title, size, font) + 24));
     cv.fillRect(left, 0, end - left, height, '#000000');
     cv.clip(x, 0, end - x, height);
@@ -72,32 +72,32 @@ function header(cv, geometry, title, inset = 0) {
     cv.noclip();
     cv.fillRect(0, height - 4, width, 4, '#000000');
     if (left > 16) titleRule(cv, 3, height - 3, left - 7);
-    titleRule(cv, left + 7 + inset, height - 3, width - left - 27 - inset);
+    titleRule(cv, left + 7, height - 3, width - left - 27);
     return end;
 }
 
 function profileValue(cv, x, y, w, value) {
-    const h = 35;
+    const h = 40;
     cv.fillRect(x - 1, y - 1, w + 2, h + 2, '#a4253940');
     cv.fillRect(x, y, w, h, '#a02d40');
     cv.fillRect(x + 1, y + 1, w - 2, h - 2, '#110e12');
-    cv.text(value, x + w / 2, y + 25, 23, text, Object.assign({ align: 'center' }, font));
+    cv.text(value, x + w / 2, y + 29, 27, text, Object.assign({ align: 'center' }, font));
     cv.quad([[x + w - 11, y + h - 4], [x + w - 4, y + h - 11],
         [x + w - 4, y + h - 4], [x + w - 11, y + h - 4]], '#ec5968');
 }
 
 function checkbox(cv, x, y, selected) {
-    cv.fillRect(x, y, 22, 22, selected ? '#cf1836' : '#b8bac0');
+    cv.fillRect(x, y, 26, 26, selected ? '#cf1836' : '#b8bac0');
     if (selected) {
-        cv.line(x + 4, y + 11, x + 9, y + 17, 3, '#ffffff');
-        cv.line(x + 9, y + 17, x + 19, y + 4, 3, '#ffffff');
-    } else cv.fillRect(x + 1, y + 1, 20, 20, '#111115');
+        cv.line(x + 4, y + 13, x + 10, y + 20, 3.5, '#ffffff');
+        cv.line(x + 10, y + 20, x + 22, y + 5, 3.5, '#ffffff');
+    } else cv.fillRect(x + 1, y + 1, 24, 24, '#111115');
 }
 
 function radio(cv, x, y, selected) {
     const ink = selected ? '#e35364' : '#afb1b8';
-    cv.arc(x, y, 8, 10, 0, 360, ink);
-    if (selected) cv.circle(x, y, 5, ink);
+    cv.arc(x, y, 9.5, 12, 0, 360, ink);
+    if (selected) cv.circle(x, y, 6, ink);
 }
 
 module.exports = { font, text, secondary, panel, header, row, profileValue, checkbox, radio };
