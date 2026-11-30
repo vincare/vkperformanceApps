@@ -427,14 +427,31 @@ class ClusterRender extends EventEmitter {
         if (o.part) m.part = o.part;
         const key = (o.part || 0) + ':' + name;
         l.uniforms[key] = m;
+        this._sendLayerValue(ref, key, m, o.latest);
+    }
+
+    _sendLayerValue(ref, key, m, latest) {
         let pending = this.pendingUniforms.get(ref);
-        if (o.latest && this.connected && this.blocked) {
+        if (latest && this.connected && this.blocked) {
             if (!pending) this.pendingUniforms.set(ref, pending = new Map());
             pending.set(key, m);
             return;
         }
         if (pending) pending.delete(key);
         this._send(m);
+    }
+
+    /** Retarget a float animation in place. A new connection seeds the latest measurement. */
+    animateUniformTo(ref, name, from, to, duration) {
+        const l = this.layers.get(ref);
+        if (!l || l.kind !== 'effect') return;
+        if (!l.liveAnims) l.liveAnims = new Map();
+        if (!l.liveAnims.has(name)) l.liveAnims.set(name, l.nextAnim++);
+        const anim = l.liveAnims.get(name);
+        l.uniforms['0:' + name] = this._uniformMsg(ref, name, [to]);
+        const m = { op: 'animate', ref, anim, property: 'uniform', name,
+            keys: '0:' + from + ' ' + duration + ':' + to, loop: 0, interp: 'linear' };
+        this._sendLayerValue(ref, 'animate:' + anim, m, true);
     }
 
     /* The effect layer's (or mesh part's) sampler samples the asset. */

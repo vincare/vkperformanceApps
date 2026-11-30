@@ -44,7 +44,7 @@ function panel(cv, x, y, w, h) {
     cv.gradientRect(x, y, w, h, [[0, '#151619'], [0.57, '#121317'], [1, '#101014']]);
 }
 
-function row(cv, x, y, w, h, selected) {
+function row(cv, x, y, w, h, selected, arrow = false) {
     prepare();
     if (selected) {
         cv.image(selection, x, y, w, h);
@@ -55,6 +55,10 @@ function row(cv, x, y, w, h, selected) {
         cv.fillRect(x + 2, y + 1, 2, h - 3, '#73152550');
     } else {
         cv.image(divider, x, y + h - 1, w, 1);
+    }
+    if (arrow) {
+        const px = x + w - 20, center = y + h / 2;
+        cv.quad([[px, center + 4], [px + 7, center], [px, center - 4], [px, center + 4]], secondary);
     }
 }
 
@@ -67,15 +71,16 @@ function header(cv, geometry, title) {
     const { left, height, width, titleLimit } = geometry;
     const size = 34;
     const x = left + 18;
-    const end = Math.min(titleLimit, Math.max(left + 400, x + cv.textWidth(title, size, font) + 24));
-    cv.fillRect(left, 0, end - left, height, '#000000');
-    cv.clip(x, 0, end - x, height);
+    // Cover the native title even when it is longer than the current app title.
+    // The renderer reserves the strip to the right for the BMW status area.
+    cv.fillRect(left, 0, titleLimit - left, height, '#000000');
+    cv.clip(x, 0, titleLimit - x, height);
     cv.text(title, x, height / 2 + 10, size, text, font);
     cv.noclip();
     cv.fillRect(0, height - 4, width, 4, '#000000');
     if (left > 16) titleRule(cv, 3, height - 3, left - 7);
     titleRule(cv, left + 7, height - 3, width - left - 27);
-    return end;
+    return titleLimit;
 }
 
 function profileValue(cv, x, y, w, value) {

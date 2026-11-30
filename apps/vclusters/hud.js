@@ -437,12 +437,12 @@ function driveVariantOf(raw) {
     return /PLUS|EXPERT/i.test(v) ? 'plus' : /INDIVID/i.test(v) ? 'individual' : null;
 }
 
-/** Drive-mode presets. A live brake-pedal status takes priority when the vehicle reports one. */
+/** Drive-mode presets. The bottom SPORT row reflects the selected driving mode. */
 const SETUP_PRESETS = {
     eco:       { engine: 'EFFICIENT', chassis: 'COMFORT', steering: 'COMFORT', gearbox: 'EFFICIENT', brake: 'COMFORT' },
     comfort:   { engine: 'COMFORT', chassis: 'COMFORT', steering: 'COMFORT', gearbox: 'COMFORT', brake: 'COMFORT' },
-    sport:     { engine: 'SPORT', chassis: 'SPORT', steering: 'SPORT', gearbox: 'SPORT', brake: 'SPORT' },
-    sportplus: { engine: 'SPORT PLUS', chassis: 'SPORT', steering: 'SPORT', gearbox: 'SPORT PLUS', brake: 'SPORT' },
+    sport:     { engine: 'SPORT', chassis: 'SPORT', steering: 'SPORT', gearbox: 'SPORT' },
+    sportplus: { engine: 'SPORT PLUS', chassis: 'SPORT', steering: 'SPORT', gearbox: 'SPORT PLUS' },
 };
 const SETUP_LEVEL = { EFFICIENT: 1, COMFORT: 1, SPORT: 2, 'SPORT PLUS': 3, 'N/A': 0 };
 const SETUP_TEXT = { engine: ['COMFORT', 'SPORT', 'SPORT PLUS'], chassis: ['COMFORT', 'SPORT', 'SPORT PLUS'],
@@ -810,8 +810,8 @@ class HudApp {
     placeInfo() { return { x: this._offset().x, y: this._offset().y, scale: this._scale(), box: this._placedBox() }; }
 
     /** A setting's value, or its default when the saved value isn't one the schema allows. */
-    /** The gauge tick: 60 Hz while the "fps60" setting is on, the battery-friendly 20 Hz off. */
-    _tickMs() { return this.setting('fps60') ? FAST_TICK_MS : TICK_MS; }
+    /** M-TRACK stays at 60 Hz. Other layouts honor the animation setting. */
+    _tickMs() { return this.activeName === 'm340' || this.setting('fps60') ? FAST_TICK_MS : TICK_MS; }
 
     _startTicks() {
         clearTimeout(this.tickTimer);
@@ -2432,18 +2432,17 @@ class HudApp {
         const roadMode = mode === 'comfort' || mode === 'eco';
         const fesRoadPreset = roadMode && (!this.mDrive || this.fesWorks) && !this.driveVariant;
         Object.keys(SETUP_TEXT).forEach((key) => {
+            if (key === 'brake' && sport) {
+                out[key] = mode === 'sportplus' ? { t: 'SPORT PLUS', l: 2 } : { t: 'SPORT', l: 1 };
+                return;
+            }
             const fes = sport ? this.setupFes[key] : null;
             const active = (key === 'brake' && this.setupBrake) || this.setupLive[key] || this.setupMDrive[key];
             let row = active || fes;
             if (fesSport) {
                 // The FES strategy/dynamics fields mirror the stored Individual
                 // configuration. The HMI's actual mode selects Standard or Plus.
-                if (key === 'brake') {
-                    // A preset says nothing about adjustable brake-pedal support.
-                    row = this.setupBrake || (fes && fes.l === 0 ? fes : null) || active;
-                } else {
-                    row = fes && fes.l === 0 ? fes : preset[key];
-                }
+                row = fes && fes.l === 0 ? fes : preset[key];
             } else if (roadMode) {
                 // Non-M cars may stop publishing MDrive rows outside SPORT.
                 // Use the active FES preset instead of empty or cached SPORT values.
@@ -2613,11 +2612,6 @@ class HudApp {
                 if (tok.indexOf('spd:') === 0) { const v = SPEED_SCALE[us ? 'us' : 'metric'][Number(tok.slice(4))]; return v === undefined ? '' : String(v); }   // speed scale labels
                 if (tok.indexOf('temp:') === 0) { const c = Number(tok.slice(5)); return isNum(c) ? String(fahrenheit ? Math.round((c * 9 / 5 + 32) / 10) * 10 : Math.round(c)) : '--'; }   // gauge labels: °F to the 10
                 if (tok === 'setup:brake') {
-                    if (this.driveMode === 'sport') {
-                        if (this.driveVariant === 'plus') return 'SPORT PLUS';
-                        if (this.driveVariant === 'individual') return 'SPORT INDIVIDUAL';
-                        return 'SPORT';
-                    }
                     if (this.driveMode === 'eco') return 'ECO';
                     if (this.driveMode === 'comfort') return 'COMFORT';
                 }
@@ -3672,6 +3666,13 @@ class HudApp {
     _smoothRpm(now) {
         const test = this._testRpm(now);
         const raw = isNum(test) ? test : this.car.data().rpm;
+        this.rpmMeasured = raw;
+        const sampledAt = isNum(test) ? now : this.car.rpmAt;
+        if (isNum(sampledAt) && sampledAt !== this.rpmSampleAt) {
+            const gap = isNum(this.rpmSampleAt) ? sampledAt - this.rpmSampleAt : 0;
+            this.rpmSampleAt = sampledAt;
+            this.rpmFrameMs = gap > 0 && gap <= 350 ? Math.round(Math.max(34, Math.min(115, gap))) : 65;
+        }
         const dt = this.lastTickT ? Math.max(0, Math.min(500, now - this.lastTickT)) : 0;
         this.lastTickT = now;
         if (!isNum(raw)) { this.rpmF = null; this.rpmShown = null; this.rpmInput = null; return; }
@@ -4012,11 +4013,17 @@ class HudApp {
             if (x.lvls && x.lvls.length) x.c.uniform(x.ref, 'u_lvlV', lv);
         } else if (w.type === 'mtach') {
             const photo = w.finish === 'photo';
-            const rpm = photo ? this.rpmInput : this._raw('rpm');
+            const native = photo && (x.c.backend === 'id7' || x.c.backend === 'id8');
+            const rpm = photo ? (native ? this.rpmMeasured : this.rpmInput) : this._raw('rpm');
             const v = isNum(rpm) ? Math.min(1, Math.max(0, rpm / (w.max || 8000))) : 0;
             const shift = !photo && this._shift().now;
             const key = photo ? v : Math.round(v * 600) + '|' + shift;
             if (!force && key === x.last) return;
+            if (native && !this.layoutActivation && isNum(x.last) && v !== x.last) {
+                x.c.animateUniformTo(x.ref, 'u_value', x.last, v, this.rpmFrameMs || 65);
+                x.last = v;
+                return;
+            }
             x.last = key;
             x.c.uniform(x.ref, 'u_value', [v], photo ? LATEST_GAUGE_POSITION : undefined);
             if (!photo) x.c.uniform(x.ref, 'u_shiftNow', [shift ? 1 : 0]);

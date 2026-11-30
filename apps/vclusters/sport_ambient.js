@@ -9,27 +9,21 @@ const BUSES = [
 ];
 const LEASE_S = 30;
 const RENEW_MS = 12000;
-const DISCOVERY_MS = 800;
-const WRITE_MS = 450;
+const DISCOVERY_MS = 8000;
+const WRITE_MS = 2500;
+const APPLY_RETRY_MS = 1500;
 const CACHE_MS = 15000;
 const RELEASE_RETRY_MS = 750;
 
 function foundLights(bus, response) {
     const modules = [];
-    let canGroup = response.length >= 263;
     for (let i = 0; i < 26; i++) {
         const record = response.slice(3 + i * 10, 13 + i * 10);
-        if (record.length !== 10 || record[0] === 0xff || !record.some(Boolean)) continue;
-        if (!record[0] || record[4] < 1 || record[4] > 100 || record.slice(6).some(Boolean)) {
-            canGroup = false;
-            continue;
-        }
+        if (record.length !== 10 || !record[0] || record[0] === 0xff ||
+            record[4] < 1 || record[4] > 100 || record.slice(6).some(Boolean)) continue;
         modules.push({ bus, nad: i + 1, brightness: record[4] });
     }
-    if (canGroup && modules.length > 1 && modules.every(light => light.brightness === modules[0].brightness)) {
-        return { modules, group: { bus, nad: 0, brightness: modules[0].brightness, size: modules.length } };
-    }
-    return { modules };
+    return modules;
 }
 
 class SportAmbient {
@@ -37,9 +31,9 @@ class SportAmbient {
         this.ctx = ctx;
         this.changed = changed || (() => {});
         this.buses = new Map();
-        this.individualOnly = new Set();
         this.applied = new Map();
         this.status = 'Off';
+        this.applyRetry = RENEW_MS;
     }
 
     drive(mode) {
@@ -71,42 +65,43 @@ class SportAmbient {
         this.busy = true;
         this.run().catch(e => {
             this.ctx.log.warn('SPORT ambient: ' + e);
+            this.applyRetry = APPLY_RETRY_MS;
             this.setStatus('Ambient modules did not respond');
         }).then(() => {
             this.busy = false;
             if (this.pending) this.sync();
             else if (this.want() || this.applied.size) {
-                this.timer = setTimeout(() => this.sync(), this.want() ? RENEW_MS : RELEASE_RETRY_MS);
+                this.timer = setTimeout(() => this.sync(), this.want() ? this.applyRetry : RELEASE_RETRY_MS);
                 if (this.timer.unref) this.timer.unref();
             }
         });
     }
 
-    async request(service, did, payload, timeout) {
+    request(service, did, payload, timeout) {
         return this.diag.physical(BDC, service, did.concat(payload), timeout,
             r => r[0] === service + 0x40 && r[1] === did[0] && r[2] === did[1] ||
-                r[0] === 0x7f && r[1] === service, {
-                maxRetries: 1, retryBaseMs: 40, callTimeoutMs: timeout,
-                pendingTimeoutMs: timeout, hardTimeoutMs: timeout * 2,
-            });
+                r[0] === 0x7f && r[1] === service, { maxRetries: 1, pendingTimeoutMs: timeout });
     }
 
-    async discover(sport) {
-        for (const bus of BUSES) {
-            if (!this.enabled() || this.want() !== sport) return;
-            const cached = this.buses.get(bus);
-            // While an override may be active, its brightness is no longer an OEM reading.
-            if (cached && (Date.now() - cached.at < CACHE_MS ||
-                Array.from(this.applied.values()).some(light => light.bus === bus))) continue;
-            try {
-                const reply = await this.request(0x22, bus.read, [], DISCOVERY_MS);
-                if (reply && reply[0] === 0x62) {
-                    this.buses.set(bus, Object.assign({ at: Date.now() }, foundLights(bus, reply)));
-                } else if (reply && reply[2] === 0x31) {
-                    this.buses.set(bus, { at: Date.now(), modules: [] });
-                }
-            } catch (e) { this.ctx.log.warn('SPORT ambient discovery: ' + e); }
-        }
+    async discover(bus) {
+        const cached = this.buses.get(bus);
+        // Keep the OEM brightness snapshot while our override may be active.
+        if (cached && (Date.now() - cached.at < CACHE_MS ||
+            Array.from(this.applied.values()).some(light => light.bus === bus))) return cached.modules;
+        try {
+            const reply = await this.request(0x22, bus.read, [], DISCOVERY_MS);
+            if (reply && reply[0] === 0x62) {
+                const modules = foundLights(bus, reply);
+                if (modules.length) this.buses.set(bus, { at: Date.now(), modules });
+                else this.buses.delete(bus);
+                return modules;
+            }
+            if (reply && reply[2] === 0x31) {
+                this.buses.set(bus, { at: Date.now(), modules: [] });
+                return [];
+            }
+        } catch (e) { this.ctx.log.warn('SPORT ambient discovery: ' + e); }
+        return cached ? cached.modules : [];
     }
 
     async apply(light) {
@@ -120,7 +115,6 @@ class SportAmbient {
             if (reply) {
                 if (previous) this.applied.set(key, previous);
                 else this.applied.delete(key);
-                if (light.nad === 0 && (reply[2] === 0x12 || reply[2] === 0x31)) this.individualOnly.add(light.bus);
             }
         } catch (e) { this.ctx.log.warn('SPORT ambient colour: ' + e); }
         return false;
@@ -132,20 +126,7 @@ class SportAmbient {
             if (Date.now() >= light.expires) { this.applied.delete(key); continue; }
             try {
                 const reply = await this.request(0x2e, light.bus.write, [light.nad, 0, 0, 0, 0, 0, 0], WRITE_MS);
-                if (reply && reply[0] === 0x6e) {
-                    this.applied.delete(key);
-                } else if (light.nad === 0 && reply && (reply[2] === 0x12 || reply[2] === 0x31)) {
-                    const found = this.buses.get(light.bus);
-                    const busIndex = BUSES.indexOf(light.bus);
-                    for (const module of found.modules) {
-                        const moduleKey = busIndex + '/' + module.nad;
-                        if (!this.applied.has(moduleKey)) {
-                            this.applied.set(moduleKey, Object.assign({ expires: light.expires }, module));
-                        }
-                    }
-                    this.applied.delete(key);
-                    this.individualOnly.add(light.bus);
-                }
+                if (reply && reply[0] === 0x6e) this.applied.delete(key);
             } catch (e) { this.ctx.log.warn('SPORT ambient release: ' + e); }
         }
     }
@@ -165,24 +146,20 @@ class SportAmbient {
             this.diag = await new Diag(this.ctx.signals, this.ctx.log).init();
             if (!this.diag.p) throw new Error('Diagnostic link unavailable');
         }
-        await this.discover(sport);
-        if (!sport) return;
-
         let confirmed = 0, total = 0;
         for (const bus of BUSES) {
-            if (!this.want()) return;
-            const found = this.buses.get(bus);
-            if (!found) continue;
-            total += found.modules.length;
-            if (found.group && !this.individualOnly.has(bus)) {
-                if (await this.apply(found.group)) confirmed += found.group.size;
-                if (!this.individualOnly.has(bus)) continue;
-            }
-            for (const light of found.modules) {
+            if (!this.enabled() || this.want() !== sport) return;
+            const modules = await this.discover(bus);
+            if (!sport) continue;
+            total += modules.length;
+            // A group write may be acknowledged without changing the LEDs.
+            for (const light of modules) {
                 if (!this.want()) return;
                 if (await this.apply(light)) confirmed++;
             }
         }
+        if (!sport) return;
+        this.applyRetry = confirmed ? RENEW_MS : APPLY_RETRY_MS;
         if (!this.want()) return;
         this.setStatus(confirmed ? 'Red requested · ' + confirmed + ' / ' + total + ' lights acknowledged'
             : 'No active RGB lights confirmed');

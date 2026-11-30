@@ -29,6 +29,7 @@ const instrumentArt = require('./instrument_preview');
 const shiftLights = require('./mtrack_shift_lights');
 const menuStyle = require('./menu_style');
 const sidebar = require('./sidebar');
+const HardwareBack = require('./hardware_back');
 const { qrLogSheet } = require('./kit/qrlog');
 const { DiagnosticsLog, rows: logRows } = require('./diagnostics_log');
 
@@ -145,11 +146,17 @@ class Page {
             ctx.display.hideBar = true;
             ctx.display.customBackBtn = false;
             ctx.display.hideBackBtn = true;
-            ctx.display.onBack = () => {
-                if (ctx.display.sheet) ctx.display.closeSheet();
-                else this.backFromMenu();
+            const back = () => {
+                if (!ctx.display.sheet) return this.backFromMenu();
+                ctx.display.closeSheet();
                 return true;
             };
+            ctx.display.onBack = () => { back(); return true; };
+            this.hardwareBack = new HardwareBack(ctx, back, () => {
+                this.closeDiagnostics();
+                if (ctx.display.sheet && ctx.display.sheet.title === 'QR log') ctx.display.closeSheet();
+            }, () => this.kick());
+            this.hardwareBack.start();
             if (this.hud && this.hud.probeVehicleModel) this.hud.probeVehicleModel(() => this.kick());
         }
         const staticMenu = this.cfg.instrumentMenu;
@@ -175,7 +182,7 @@ class Page {
                 clearInterval(this.logTimer);
                 this.logTimer = visible ? setInterval(() => this.refreshDiagnostics(), 1000) : null;
                 if (this.logTimer && this.logTimer.unref) this.logTimer.unref();
-                if (!visible) {
+                if (!visible && !this.hardwareBack) {
                     this.closeDiagnostics();
                     if (ctx.display && ctx.display.sheet && ctx.display.sheet.title === 'QR log') ctx.display.closeSheet();
                 }
@@ -666,14 +673,10 @@ class Page {
         cv.fillRect(split, top, 1, panelHeight, '#30343c');
 
         let y = top;
-        const row = (id, title, run, next = false) => {
+        const row = (id, title, run) => {
             const key = 'tgt:' + id;
-            menuStyle.row(cv, x, y, width, SETTINGS_ROW, display && display.focusKey === key);
+            menuStyle.row(cv, x, y, width, SETTINGS_ROW, display && display.focusKey === key, true);
             cv.text(title, x + 21, y + SETTINGS_ROW / 2 + 10, SETTINGS_LABEL, menuStyle.text, menuStyle.font);
-            if (next) {
-                const px = x + width - 20, py = y + SETTINGS_ROW - 12;
-                cv.quad([[px, py], [px + 7, py - 7], [px + 7, py], [px, py]], menuStyle.secondary);
-            }
             cv.target(x, y, width, SETTINGS_ROW, () => {
                 if (display) display.focusKey = key;
                 run();
@@ -686,9 +689,15 @@ class Page {
             return;
         }
 
-        row('settings:all', LOG_TITLES.all, () => this.beginDiagnosticsPin(), true);
+        row('settings:all', LOG_TITLES.all, () => this.beginDiagnosticsPin());
+        if (this.hardwareBack) row('settings:physical-back', 'Set up physical BACK', () => this.hardwareBack.configure());
         const previewLeft = split + 37, previewRight = W - 48;
-        cv.text('Diagnostic tools require the Factory PIN.', previewLeft, top + 34, 28, menuStyle.secondary, menuStyle.font);
+        const configuring = this.hardwareBack && this.hardwareBack.setupTimer;
+        const backFocused = this.hardwareBack && display && display.focusKey === 'tgt:settings:physical-back';
+        const hint = configuring ? 'Press the physical BACK button beside the iDrive controller.'
+            : backFocused ? this.ctx.settings.get('hardwareBackButton') ? 'Physical BACK is configured.' : 'Select to identify the physical BACK button.'
+                : 'Diagnostic tools require the Factory PIN.';
+        cv.text(hint, previewLeft, top + 34, 28, menuStyle.secondary, menuStyle.font);
         const preview = this.homePreviewImages && this.homePreviewImages.settings;
         const previewTop = top + 62;
         const size = Math.min(312, panelBottom - previewTop - 8, previewRight - previewLeft);
@@ -745,7 +754,7 @@ class Page {
         }
         if (older) row('logs-older', 'Older', () => { this.diagnosticsPage = page + 1; });
         if (page > 0) row('logs-newer', 'Newer', () => { this.diagnosticsPage = page - 1; });
-        if (canQr) row('logs-qr', 'QR log', () => this.openLogQr(), true);
+        if (canQr) row('logs-qr', 'QR log', () => this.openLogQr());
         ['model', 'bc'].forEach(id => row('logs-' + id, filter === id ? 'All messages' : LOG_TITLES[id],
             () => this.setDiagnosticsFilter(filter === id ? null : id)));
         row('logs-clear', 'Clear Logs', () => this.clearLogs());
@@ -819,19 +828,15 @@ class Page {
         const all = this.get('clusterModePolicy') === 'all';
         const ambient = this.hud.sportAmbient;
         const follow = this.get('sportAmbient');
-        const row = (key, label, y, h, { action, checked, note, next }) => {
+        const row = (key, label, y, h, { action, checked, note }) => {
             const id = 'modes:' + key;
             const focused = this.ctx.display && this.ctx.display.focusKey === 'tgt:' + id;
-            menuStyle.row(cv, x, y, width, h, !!focused);
+            menuStyle.row(cv, x, y, width, h, !!focused, !!action);
             const mid = y + h / 2;
             const tx = x + (checked === undefined ? 21 : 59);
             if (checked !== undefined) menuStyle.checkbox(cv, x + 21, mid - 13, checked);
             cv.text(label, tx, mid + (note ? -5 : 10), SETTINGS_LABEL, menuStyle.text, menuStyle.font);
             if (note) cv.text(note, tx, mid + 22, SETTINGS_SUMMARY, menuStyle.secondary, menuStyle.font);
-            if (next) {
-                const px = x + width - 20, py = y + h - 12;
-                cv.quad([[px, py], [px + 7, py - 7], [px + 7, py], [px, py]], menuStyle.secondary);
-            }
             if (action) cv.target(x, y, width, h, () => {
                 if (this.ctx.display) this.ctx.display.focusKey = 'tgt:' + id;
                 action();
@@ -844,9 +849,9 @@ class Page {
         let rows, description;
         if (!section) {
             rows = [
-                ['cluster', MODES_PAGES.cluster, { note: all ? 'All driving modes' : 'Selected driving modes', next: true,
+                ['cluster', MODES_PAGES.cluster, { note: all ? 'All driving modes' : 'Selected driving modes',
                     action: () => this.openModesSection('cluster', all ? 'all' : 'selected') }],
-                ['ambient', MODES_PAGES.ambient, { note: follow ? 'On' : 'Off', next: true,
+                ['ambient', MODES_PAGES.ambient, { note: follow ? 'On' : 'Off',
                     action: () => this.openModesSection('ambient', 'toggle-ambient') }],
             ];
             description = 'Configure the cluster and cabin lighting by driving mode.';
@@ -855,7 +860,7 @@ class Page {
                 ['all', 'All driving modes', { checked: all, action: () => this.set('clusterModePolicy', 'all') }],
                 ['selected', 'Selected driving modes', { checked: !all, action: () => this.set('clusterModePolicy', 'selected') }],
             ];
-            if (!all) rows.push(['driving', 'Choose driving modes', { next: true, action: () => this.openModesSection('driving', 'Eco') }]);
+            if (!all) rows.push(['driving', 'Choose driving modes', { action: () => this.openModesSection('driving', 'Eco') }]);
             description = all ? 'M-TRACK is enabled in every driving mode.' : 'M-TRACK is enabled in the checked driving modes.';
         } else if (section === 'driving') {
             rows = [['Eco', 'ECO'], ['Comfort', 'COMFORT'], ['Sport', 'SPORT'],
@@ -870,7 +875,7 @@ class Page {
                     note: follow ? 'Sport Ambient is Enabled' : 'Sport Ambient is Disabled',
                     action: () => this.set('sportAmbient', !follow),
                 }],
-                ['red', MODES_PAGES.red, { next: true, action: () => this.openModesSection('red', 'guide') }],
+                ['red', MODES_PAGES.red, { action: () => this.openModesSection('red', 'guide') }],
             ];
             description = 'Temporary red cabin lighting in SPORT.';
         } else {
@@ -958,7 +963,7 @@ class Page {
         const row = (id, y, height, label, opts, run) => {
             const selected = this.ctx.display && this.ctx.display.focusKey === 'tgt:view:' + id;
             const highlighted = selected || (!menu && id === 'configure' && focus !== 'shiftLights');
-            menuStyle.row(cv, x, y, width, height, highlighted);
+            menuStyle.row(cv, x, y, width, height, highlighted, true);
             let tx = x + 21;
             const mid = y + height / 2;
             if (opts.check !== undefined) {
@@ -972,12 +977,6 @@ class Page {
             cv.text(label, tx, mid + (opts.sub ? -5 : 10), SETTINGS_LABEL, menuStyle.text, menuStyle.font);
             if (opts.sub) cv.text(opts.sub, tx, mid + 22, SETTINGS_SUMMARY, menuStyle.secondary, menuStyle.font);
             if (opts.value) menuStyle.profileValue(cv, x + width - 165, mid - 20, 142, opts.value);
-            if (opts.next) {
-                const px = x + width - 20, py = opts.sub ? y + height - 12 : mid + 4;
-                const tip = opts.sub ? [px + 7, py - 7] : [px + 7, py - 4];
-                const tail = opts.sub ? [px + 7, py] : [px, py - 8];
-                cv.quad([[px, py], tip, tail, [px, py]], menuStyle.secondary);
-            }
             cv.target(x, y, width, height, () => {
                 if (this.ctx.display) this.ctx.display.focusKey = 'tgt:view:' + id;
                 run();
@@ -989,7 +988,7 @@ class Page {
 
         if (!menu) {
             row('configure', top, SETTINGS_ROW, 'Configure View', {}, () => this.openViewMenu('configure', 'profile'));
-            row('shiftLights', top + SETTINGS_ROW, SETTINGS_ROW, names.shiftLights, { next: true },
+            row('shiftLights', top + SETTINGS_ROW, SETTINGS_ROW, names.shiftLights, {},
                 () => this.openViewMenu('shiftLights', 'shift-enabled'));
         } else if (menu === 'shiftLights') {
             row('shift-enabled', top, SETTINGS_ROW, 'Shift Lights', { check: lights.enabled }, () => {
@@ -998,9 +997,9 @@ class Page {
                 this.set('mTrackShiftEnabled', !lights.enabled);
             });
             row('mTrackShiftStart', top + SETTINGS_ROW, SETTINGS_DETAIL_ROW, names.mTrackShiftStart,
-                { sub: lights.yellowStart + ' RPM', next: true }, () => this.openViewMenu('mTrackShiftStart', 'rpm:' + lights.yellowStart));
+                { sub: lights.yellowStart + ' RPM' }, () => this.openViewMenu('mTrackShiftStart', 'rpm:' + lights.yellowStart));
             row('mTrackShiftEnd', top + SETTINGS_ROW + SETTINGS_DETAIL_ROW, SETTINGS_DETAIL_ROW, names.mTrackShiftEnd,
-                { sub: lights.redFull + ' RPM', next: true }, () => this.openViewMenu('mTrackShiftEnd', 'rpm:' + lights.redFull));
+                { sub: lights.redFull + ' RPM' }, () => this.openViewMenu('mTrackShiftEnd', 'rpm:' + lights.redFull));
             if (lights.enabled) row('shift-test', top + SETTINGS_ROW + SETTINGS_DETAIL_ROW * 2, SETTINGS_ROW,
                 'Test Shift Lights', {}, () => {
                     this.shiftLightsNotice = null;
@@ -1029,11 +1028,11 @@ class Page {
             if (sport) {
                 row('speed', y, SETTINGS_ROW, 'Converted speed', { check: this.get(speedKey) }, () => this.set(speedKey, !this.get(speedKey)));
                 y += SETTINGS_ROW;
-                row('left', y, SETTINGS_DETAIL_ROW, names.left, { sub: this.optLabel(leftKey, selectedLeft), next: true }, () => this.openViewMenu('left', 'option:' + selectedLeft));
+                row('left', y, SETTINGS_DETAIL_ROW, names.left, { sub: this.optLabel(leftKey, selectedLeft) }, () => this.openViewMenu('left', 'option:' + selectedLeft));
                 y += SETTINGS_DETAIL_ROW;
             }
             row('center', y, SETTINGS_DETAIL_ROW, names.center,
-                { sub: this.optLabel(centerKey, center), next: true }, () => this.openViewMenu('center', 'option:' + center));
+                { sub: this.optLabel(centerKey, center) }, () => this.openViewMenu('center', 'option:' + center));
         } else {
             const [key, selected] = menu === 'profile' ? ['viewProfile', profile] : menu === 'left' ? [leftKey, selectedLeft] : [centerKey, center];
             const options = this.item(key).options;
@@ -1197,9 +1196,9 @@ class Page {
         const setting = this.unitsSetting && UNIT_ITEMS[this.unitsSetting];
         menuStyle.panel(cv, x, top, width, panelHeight);
 
-        const row = (id, y, h, label, sub, next, checked, run) => {
+        const row = (id, y, h, label, sub, checked, run) => {
             const key = 'tgt:units:' + id;
-            menuStyle.row(cv, x, y, width, h, (this.ctx.display && this.ctx.display.focusKey === key) || (!focus && id === 'category:' + (group && group.id)));
+            menuStyle.row(cv, x, y, width, h, (this.ctx.display && this.ctx.display.focusKey === key) || (!focus && id === 'category:' + (group && group.id)), true);
             let tx = x + 21;
             const mid = y + h / 2;
             if (checked !== undefined) {
@@ -1208,10 +1207,6 @@ class Page {
             }
             cv.text(label, tx, mid + (sub ? -5 : 10), SETTINGS_LABEL, menuStyle.text, menuStyle.font);
             if (sub) cv.text(sub, tx, mid + 22, SETTINGS_SUMMARY, menuStyle.secondary, menuStyle.font);
-            if (next) {
-                const px = x + width - 20, py = y + h - 12;
-                cv.quad([[px, py], [px + 7, py - 7], [px + 7, py], [px, py]], menuStyle.secondary);
-            }
             cv.target(x, y, width, h, () => {
                 if (this.ctx.display) this.ctx.display.focusKey = key;
                 run();
@@ -1223,11 +1218,11 @@ class Page {
         let previewSide = null, previewSpeed = false;
         if (!this.unitsSection) {
             description = 'Choose a settings page.';
-            row('section:general', top, SETTINGS_ROW, 'General Units', null, true, undefined, () => {
+            row('section:general', top, SETTINGS_ROW, 'General Units', null, undefined, () => {
                 this.unitsSection = 'general';
                 if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:cat:driving';
             });
-            row('section:power', top + SETTINGS_ROW, SETTINGS_ROW, 'Increase Power', null, true, undefined, () => {
+            row('section:power', top + SETTINGS_ROW, SETTINGS_ROW, 'Increase Power', null, undefined, () => {
                 this.unitsSection = 'power';
                 if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:scale:powerScaleHp';
             });
@@ -1240,7 +1235,7 @@ class Page {
                 this.menuRows(cv, key, steps.map(value => 'tgt:units:range:' + key + ':' + value),
                     x, top, width, panelHeight, (i, y, height) => {
                     const value = steps[i];
-                    row('range:' + key + ':' + value, y, height, value + ' ' + unit, null, false, value === this.get(key), () => {
+                    row('range:' + key + ':' + value, y, height, value + ' ' + unit, null, value === this.get(key), () => {
                         this.menuList = null;
                         this.set(key, value);
                         this.powerScale = null;
@@ -1251,7 +1246,7 @@ class Page {
                 Object.keys(POWER_SCALES).forEach((key, i) => {
                     const [label, unit] = POWER_SCALES[key];
                     row('scale:' + key, top + i * SETTINGS_DETAIL_ROW, SETTINGS_DETAIL_ROW, label,
-                        this.get(key) + ' ' + unit, true, undefined, () => {
+                        this.get(key) + ' ' + unit, undefined, () => {
                             this.powerScale = key;
                             if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:range:' + key + ':' + this.get(key);
                         });
@@ -1259,7 +1254,7 @@ class Page {
             }
         } else if (!group) {
             UNIT_GROUPS.forEach((item, i) => row('cat:' + item.id, top + i * SETTINGS_ROW, SETTINGS_ROW, item.title,
-                item.keys.length + (item.keys.length === 1 ? ' setting' : ' settings'), true, undefined, () => {
+                item.keys.length + (item.keys.length === 1 ? ' setting' : ' settings'), undefined, () => {
                     this.unitsCategory = item.id; this.unitsSetting = null;
                     this.unitsReturnKey = null;
                     if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:item:' + item.id + ':' + item.keys[0];
@@ -1270,7 +1265,7 @@ class Page {
                 setting.options.map(([value]) => 'tgt:units:option:' + this.unitsSetting + ':' + value),
                 x, top, width, panelHeight, (i, y, height) => {
                 const [value, label] = setting.options[i];
-                row('option:' + this.unitsSetting + ':' + value, y, height, label, null, false, resolved === value, () => {
+                row('option:' + this.unitsSetting + ':' + value, y, height, label, null, resolved === value, () => {
                     this.menuList = null;
                     this.set(this.unitsSetting, value);
                     this.unitsReturnKey = this.unitsSetting;
@@ -1290,7 +1285,7 @@ class Page {
                 const item = UNIT_ITEMS[key], value = this.unitValue(key);
                 const selected = item.options.find((option) => option[0] === value);
                 const summary = selected ? selected[1] : String(value);
-                row('item:' + group.id + ':' + key, top + i * SETTINGS_DETAIL_ROW, SETTINGS_DETAIL_ROW, item.title, summary, true, undefined, () => {
+                row('item:' + group.id + ':' + key, top + i * SETTINGS_DETAIL_ROW, SETTINGS_DETAIL_ROW, item.title, summary, undefined, () => {
                     this.unitsReturnKey = key;
                     this.unitsSetting = key;
                     const selectedValue = this.unitValue(key);

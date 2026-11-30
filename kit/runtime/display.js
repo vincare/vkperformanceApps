@@ -515,7 +515,16 @@ class Display {
             const pl = this.place, sx = x * pl.scale + pl.ox, sy = y * pl.scale + pl.oy;
             const bar = sy >= pl.h - this.barH() ? this.buttons().find((b) => sx >= b.x - this.barOff - pl.x && sx < b.x - this.barOff - pl.x + b.w) : null;
             const pageBack = this.hideBackBtn && !this.sheet && (this.pageTargets || []).some((target) => target.key === 'instrument-back' && inside(target));
-            const backBtn = !bar && !pageBack && (this.customBackBtn || this.hideBackBtn) && sx >= 0 && sx < 140 && sy >= this.headH() && sy < HMI.colEnd - pl.y;
+            const railWidth = this.sidebarWidth();
+            const railDown = phase === 1 && this.hideBackBtn && !this.customBackBtn && !bar && !pageBack &&
+                railWidth > 0 && sx < railWidth && sy >= this.headH() - 1;
+            if (railDown || (phase !== 1 && this.ownDown === 'side-rail')) {
+                this.ownDown = phase === 3 ? null : 'side-rail';
+                this.downAt = null;
+                this.dragging = false;
+                return;
+            }
+            const backBtn = !bar && !pageBack && this.customBackBtn && sx >= 0 && sx < 140 && sy >= this.headH() && sy < HMI.colEnd - pl.y;
             if (backBtn) {
                 if (phase === 1) this.ownDown = 'backBtn';
                 else if (phase === 3 && this.ownDown === 'backBtn') { this.ownDown = null; if (this.customBackBtn) this._back(); }
@@ -597,12 +606,14 @@ class Display {
         // app's area: the whole row is the app's, as a tap there must not count as the HMI's (mgu-render closes)
         const he = HMI.status.h ? this.headEnd : W;
         if (this.own()) {
-            // header (tabs), page and the slim bar: the back column and the status corner stay the HMI's (unless customBackBtn claims the back area below the home cell)
-            const rects = [{ x: hx, y: 0, w: he - hx, h: this.headH() }, { x: hx, y: this.headH(), w: W - hx, h: pl.h - this.headH() }];
-            if ((this.customBackBtn || this.hideBackBtn) && hx > 0) {
-                // A hidden Back column still belongs to the app below the Home cell, all the way to
-                // the bottom. An unclaimed tap there makes the input gate close the app.
-                const top = this.headH(), bottom = this.hideBackBtn ? pl.h : HMI.colEnd - pl.y;
+            const hideRail = this.hideBackBtn && hx > 0;
+            // Pad the outside edge and overlap the header seam by one screen pixel.
+            // The renderer converts claims to float32 logical coordinates before mapping them back.
+            const left = hideRail ? -1 : hx, bodyTop = this.headH() - (hideRail ? 1 : 0);
+            const rects = [{ x: hx, y: 0, w: he - hx, h: this.headH() },
+                { x: left, y: bodyTop, w: W - left, h: pl.h - bodyTop }];
+            if (this.customBackBtn && !hideRail && hx > 0) {
+                const top = this.headH(), bottom = HMI.colEnd - pl.y;
                 if (bottom > top) rects.push({ x: 0, y: top, w: Math.max(hx, Math.min(140, W)), h: bottom - top });
             }
             this.gpu.claim(rects.map(logical));
@@ -820,10 +831,10 @@ class Display {
                 };
                 out = this._compose();
             } else { this.app = null; this._reach(r.extraUsed); }
-            this._send(name, out, softImage, false);
             if (this.place.full && r.chrome) this._claimTabs(this.chromeRec.tabRects, null);
             else if (this.own()) this._claimTabs(null, null);
             else this._claimTabs(r.tabRects, r);
+            this._send(name, out, softImage, false);
             // the HMI's own image under the renderer's surface: a plain background, once
             const t = this.theme();
             if (this.bgShown !== t.bg) {

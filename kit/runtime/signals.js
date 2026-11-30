@@ -73,6 +73,8 @@ function loadConfig(iface) {
  * Build a proxy and subscribe to fields. handlers = { fieldName: fn(value) }.
  * Also does an initial getValue() for fields that have a getter, so values
  * show up without waiting for the next change.
+ * opts.preferEvents: fields whose notifications take over from getters until
+ * the provider reconnects, including when a getter reply is still in flight.
  * opts.pollMs: also re-read those fields that often while the provider is available - for
  * fields a car may not notify (BMW's x_call only ever reads TPMS, it never subscribes).
  */
@@ -80,6 +82,10 @@ async function watch(iface, instance, handlers, log, opts) {
     let stopped = false, pollTimer = null, availabilitySeen = false;
     const res = { iface, available: false, proxy: null, error: null, shutdown: () => Promise.resolve() };
     const fields = Object.keys(handlers || {});
+    const preferEvents = new Set((opts && opts.preferEvents) || []);
+    const deliveredEvents = new Set();
+    const pendingGetters = new Map();
+    let availabilityEpoch = 0;
     const diagnostic = (stage, detail) => {
         if (!opts || typeof opts.onDiagnostic !== 'function') return;
         try { opts.onDiagnostic({ iface, instance: String(instance), stage, detail: detail || {} }); }
@@ -116,6 +122,11 @@ async function watch(iface, instance, handlers, log, opts) {
         const notifyAvailability = (available) => {
             if (stopped) return;
             const changed = !availabilitySeen || res.available !== !!available;
+            if (availabilitySeen && changed) {
+                availabilityEpoch++;
+                deliveredEvents.clear();
+                pendingGetters.clear();
+            }
             res.available = !!available;
             availabilitySeen = true;
             if (changed) diagnostic('provider_availability', { available: res.available });
@@ -127,9 +138,14 @@ async function watch(iface, instance, handlers, log, opts) {
         };
         const fetchAll = () => fields.forEach((f) => {
             if (!stopped && res.available && cfg.fields && cfg.fields[f] && cfg.fields[f].getter) {
+                const eventFirst = preferEvents.has(f);
+                if (eventFirst && (deliveredEvents.has(f) || pendingGetters.has(f))) return;
+                const epoch = availabilityEpoch;
+                if (eventFirst) pendingGetters.set(f, epoch);
                 diagnostic('getter_started', { field: f });
                 p.getValue(f, 3000).then((v) => {
                     if (!stopped && res.available && handlers[f]) {
+                        if (eventFirst && (epoch !== availabilityEpoch || deliveredEvents.has(f))) return;
                         diagnostic('payload_received', { field: f, source: 'getter' });
                         handlers[f](v, 'getter');
                     }
@@ -137,6 +153,8 @@ async function watch(iface, instance, handlers, log, opts) {
                     const error = String(e && e.message || e);
                     diagnostic('getter_error', { field: f, error });
                     if ((!opts || typeof opts.onDiagnostic !== 'function') && log) log.warn('get ' + iface + '.' + f + ': ' + error);
+                }).then(() => {
+                    if (pendingGetters.get(f) === epoch) pendingGetters.delete(f);
                 });
             }
         });
@@ -170,6 +188,7 @@ async function watch(iface, instance, handlers, log, opts) {
             try {
                 await callWithTimeout(() => p.subscribe({ name: f, onReceive: (v) => {
                     if (stopped || !handlers[f]) return;
+                    if (preferEvents.has(f)) deliveredEvents.add(f);
                     diagnostic('payload_received', { field: f, source: 'event' });
                     try { handlers[f](v, 'event'); } catch (e) {
                         diagnostic('payload_handler_error', { field: f, error: String(e && e.message || e) });

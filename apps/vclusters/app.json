@@ -4,7 +4,7 @@
   "sideTitle": false,
   "title": "VClusters",
   "description": "VClusters: a BMW M3/M4 G80/G82-inspired digital instrument cluster with twin 0–8 rev blades, central gear and speed, M setup rows, side gauges, and the existing live vehicle data.",
-  "version": "1.1.53",
+  "version": "1.1.54",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "loggingId": "VCL1",
   "autostart": true,
@@ -19,6 +19,10 @@
     "cluster-render": "0.8.14"
   },
   "signals": {
+    "de.bmw.infotainment.controlelements.FrontCCU": {
+      "statusPushButtonsState": "s",
+      "_optional": "physical BACK for MViews navigation"
+    },
     "de.bmw.infotainment.video.vehiclemodelprovider.VehicleModelProvider": {
       "currentModel": "rs",
       "_methods": ["requestModelData"],
@@ -143,6 +147,7 @@
     }
   ],
   "settings": [
+    { "key": "hardwareBackButton", "label": "Physical BACK", "type": "number", "default": 0, "steps": [0, 1, 2, 3, 4, 5, 6, 7, 8], "hidden": true },
     { "key": "powerScaleHp", "label": "Power scale", "type": "number", "default": 550, "aliases": {"536": 550}, "steps": [200, 250, 300, 350, 400, 450, 500, 550, 650, 800, 1000, 1200], "hidden": true },
     { "key": "torqueScaleNm", "label": "Torque scale", "type": "number", "default": 640, "steps": [200, 300, 400, 500, 550, 600, 640, 750, 900, 1000, 1200, 1500], "hidden": true },
     { "key": "clusterModePolicy", "label": "M-View Cluster", "type": "choice", "default": "selected", "options": [["all", "All driving modes"], ["selected", "Selected driving modes"]], "hidden": true },
