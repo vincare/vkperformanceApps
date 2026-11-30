@@ -435,8 +435,8 @@ function driveVariantOf(raw) {
     return /PLUS|EXPERT/i.test(v) ? 'plus' : /INDIVID/i.test(v) ? 'individual' : null;
 }
 
-/** Sample rows for the simulator. On the car every system needs its own reported value. */
-const DEMO_SETUP = {
+/** Fixed drive-mode presets, also used for the simulator. Vehicle brake support comes from its own signals. */
+const SETUP_PRESETS = {
     eco:       { engine: 'EFFICIENT', chassis: 'COMFORT', steering: 'COMFORT', gearbox: 'EFFICIENT', brake: 'COMFORT' },
     comfort:   { engine: 'COMFORT', chassis: 'COMFORT', steering: 'COMFORT', gearbox: 'COMFORT', brake: 'COMFORT' },
     sport:     { engine: 'SPORT', chassis: 'SPORT', steering: 'SPORT', gearbox: 'SPORT', brake: 'SPORT' },
@@ -2335,14 +2335,28 @@ class HudApp {
         return Math.round(scaleFrac(us ? v * 0.621371 : v, SPEED_SCALE[us ? 'us' : 'metric']) * 8);
     }
 
-    /** Prefer active per-system display values. A missing row is shown as -- on the car. */
+    /** Display the active preset, or the component settings for an Individual profile. */
     _setup() {
         const mode = this.driveMode === 'sport' && this.driveVariant === 'plus' ? 'sportplus' : this.driveMode;
-        const out = this.car.data().demo ? Object.assign({}, DEMO_SETUP[mode]) : {};
+        const demo = this.car.data().demo;
+        const preset = SETUP_PRESETS[mode] || {};
+        const out = demo ? Object.assign({}, preset) : {};
+        const fesSport = this.fesWorks && this.driveMode === 'sport';
+        const individual = this.driveVariant === 'individual';
         Object.keys(SETUP_TEXT).forEach((key) => {
-            const fes = this.driveMode === 'sport' && this.setupFes[key];
-            const mDrive = (key === 'brake' && this.setupBrake) || this.setupLive[key] || this.setupMDrive[key];
-            const row = (this.fesWorks && fes) || mDrive || fes;
+            const fes = this.driveMode === 'sport' ? this.setupFes[key] : null;
+            const active = (key === 'brake' && this.setupBrake) || this.setupLive[key] || this.setupMDrive[key];
+            let row = active || fes;
+            if (fesSport) {
+                // The FES strategy/dynamics fields mirror the stored Individual
+                // configuration. The HMI's actual mode selects Standard or Plus.
+                if (key === 'brake') {
+                    // A preset says nothing about adjustable brake-pedal support.
+                    row = this.setupBrake || (individual || (fes && fes.l === 0) ? fes : null) || active;
+                } else {
+                    row = individual || (fes && fes.l === 0) ? fes : preset[key];
+                }
+            }
             if (row) out[key] = row;
         });
         return out;
