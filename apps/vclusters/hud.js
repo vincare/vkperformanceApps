@@ -306,10 +306,8 @@ const PIXEL_BYTES = 16 * 1024 * 1024;   // cluster-render's pixel memory for eve
 const SHEET_AREA_FRAC = 4;       // the first sheet size limit: 1/4 of the target area (see the header)
 const TICK_MS = 50;              // 20 Hz: shift bar and gauges (the "fps60" setting off)
 const FAST_TICK_MS = 1000 / 60;
-const MTRACK_FADE_MS = 1000;
-const MTRACK_FADE_SETTLE_MS = 200;
 const MTRACK_LOAD_TIMEOUT_MS = 12000;
-const MTRACK_SOLID_LAYERS = new Set(['m340_cover', 'speed', 'speed_u', 'converted_speed', 'converted_speed_u', 'gear_stage', 'gear_number', 'gear_bars']);
+const MTRACK_UPLOAD_CHECK_MS = 100;
 const TEXT_MS = 200;             // text re-draws at most 5 times a second (what BMW's own readouts do)
 const TARGET_SIZES = { hud: [800, 480], panel: [1920, 720] };
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
@@ -667,7 +665,7 @@ class HudApp {
             }
             else if (LIVE_KEYS.indexOf(key) >= 0) this.widgets.forEach((x) => { x.last = null; });
             else if (this.sideMenus && this.sideMenus[key]) {
-                if (key === 'rightSide' && this.client.ready && !this.layoutFade) {
+                if (key === 'rightSide' && this.client.ready && !this.layoutActivation) {
                     this._guard('right panel', () => this._tickSideMenus(Date.now()));
                 }
                 this._status();
@@ -812,7 +810,7 @@ class HudApp {
                 this._guard('tick', () => this._tick());
                 if (this.tickTimer !== timer) return;
                 const now = process.uptime() * 1000;
-                const period = this.layoutFade && this.layoutFade.start !== null ? FAST_TICK_MS : this._tickMs();
+                const period = this._tickMs();
                 next += period * Math.max(1, Math.floor((now - next) / period) + 1);
                 schedule();
             }, delay);
@@ -1393,7 +1391,11 @@ class HudApp {
 
     _wireClientEvents(c, ci) {
         const tag = ci ? ' [connection ' + (ci + 1) + ']' : '';
-        c.on('ready', () => { this.log.info('cluster-render ready' + tag + ' (backend=' + c.backend + ')'); if (ci === 0) this._rebuild(); else this._status(); });
+        c.on('ready', () => {
+            this.log.info('cluster-render ready' + tag + ' (backend=' + c.backend + ')');
+            if (ci === 0) this._rebuild(false, this.activeName === 'm340');
+            else this._status();
+        });
         if (ci === 0) c.on('refused', (op) => {
             if (op !== 'host') return;
             this.mapHostLive = false;
@@ -1414,6 +1416,10 @@ class HudApp {
             if (this.mapLive && this.mapShown) this._mapLive();
         });
         c.on('disconnected', () => {
+            if (this.layoutActivation) {
+                this.layoutActivation.imageCounts = null;
+                this.layoutActivation.uploadsReady = false;
+            }
             const prefix = ci + ':';
             this.layerStates.forEach((state, key) => {
                 if (!key.startsWith(prefix)) return;
@@ -1439,7 +1445,7 @@ class HudApp {
             st.reason = reason;
             this.layerStates.set(key, st);
             const name = () => { const w = this._widgetOf(ci, ref); return 'layer ' + ref + tag + (w ? ' (' + w + ')' : ''); };
-            const preloading = this.layoutFade && this.layoutFade.start === null &&
+            const preloading = this.layoutActivation &&
                 (reason === 'target loading' || reason === 'target loaded');
             if (changed && (state === 'error' || (state === 'waiting' && !preloading))) {
                 this.log.warn(name() + ' ' + state + (reason ? ': ' + reason : ''));
@@ -1467,13 +1473,6 @@ class HudApp {
             this._statusSoon();
         });
         c.on('refused', (op, ref, reason) => {
-            const fade = this.layoutFade;
-            if (op === 'animate' && fade && fade.native.has(ci + ':' + ref)) {
-                fade.fallback.add(ci + ':' + ref);
-                fade.native.delete(ci + ':' + ref);
-                this.log.warn('M-TRACK fade: renderer animation refused for layer ' + ref + tag + ', using opacity updates: ' + reason);
-                return;
-            }
             const w = this._widgetOf(ci, ref);
             this.log.warn('refused ' + op + ' on ' + ref + tag + (w ? ' (' + w + ')' : '') + ': ' + reason);
             if (!this.refused) this.refused = (w || op) + ': ' + reason;   // the first one, until the next rebuild
@@ -1481,8 +1480,13 @@ class HudApp {
         });
         c.on('budget', (capKb, maxKb, reason) => this.log.info('budget' + tag + ' ' + capKb + '/' + maxKb + ' kb/s (' + reason + ')'));
         c.on('status', (text) => {
-            this.log.info('cluster-render status: ' + text);
-            this._stallsFromStatus(text);
+            const activation = this.layoutActivation;
+            if (ci === 0 && activation && activation.imageCounts) {
+                activation.uploadsReady = this._activationImagesWritten(text, activation.imageCounts);
+            } else {
+                this.log.info('cluster-render status: ' + text);
+                this._stallsFromStatus(text);
+            }
             const ids = sceneIdsOf(text);
             if (!ids) return;
             const apart = ids.panel !== ids.hud;
@@ -1506,7 +1510,7 @@ class HudApp {
             const shown = lines.filter((l) => re.test(l.trim())).length;
             const mine = this._layerRefs().filter((r) => r.ci === ci).length;
             if (!mine || shown < mine) return;
-            if (this.layoutFade) return; // activation waits for the new layers' individual acknowledgements
+            if (this.layoutActivation) return; // activation waits for the new layers' individual acknowledgements
             this.layerStates.forEach((st, key) => {
                 if (key.indexOf(ci + ':') !== 0 || st.state !== 'stalled') return;
                 clearTimeout(this.stallTimers.get(key)); this.stallTimers.delete(key);
@@ -1543,7 +1547,7 @@ class HudApp {
 
     /** Route Waze to the native cluster or the M-TRACK window for the active driving profile. */
     _wazeWant() {
-        if (!this.waze || this.layoutFade) return;
+        if (!this.waze || this.layoutActivation) return;
         const sport = this.viewProfile === 'sport';
         const selected = this.setting(sport ? 'viewCentersport' : 'viewCenterroad');
         const available = this.started && !this.vstate.hold() && !this.claimBy && !(this.screen && this.screen.yielded);
@@ -1812,11 +1816,9 @@ class HudApp {
             const key = x.ci + ':' + x.ref;
             if (!seen[key]) {
                 seen[key] = true;
-                const members = x.sheet ? x.sheet.members : [x.w];
                 refs.push({
                     c: x.c, ci: x.ci, ref: x.ref, key,
                     effect: !x.sheet && !IMAGE_TYPES[x.w.type],
-                    solid: members.some(w => MTRACK_SOLID_LAYERS.has(w.id) || w.class === 'alert'),
                 });
             }
         });
@@ -2591,17 +2593,17 @@ class HudApp {
 
     /* ---------------- layers ---------------- */
 
-    _rebuild(forceOff = false) {
-        this._guard('rebuild', () => this._rebuildInner(forceOff));
+    _rebuild(forceOff = false, restartActivation = false) {
+        this._guard('rebuild', () => this._rebuildInner(forceOff, restartActivation));
         this._status();
     }
 
-    _rebuildInner(forceOff) {
+    _rebuildInner(forceOff, restartActivation) {
         if (!this.client.ready) return; // the 'ready' handler calls us again
         if (!forceOff && this._vehKeep()) return;
         const name = forceOff ? 'off' : this._layoutName();
-        if (this.layoutFade && name === this.activeName) {
-            this.layoutFade.rebuildAfter = true;
+        if (this.layoutActivation && name === this.activeName && !restartActivation) {
+            this.layoutActivation.rebuildAfter = true;
             return;
         }
         this._layerRefs().forEach((r) => r.c.drop(r.ref));
@@ -2616,14 +2618,14 @@ class HudApp {
         this.refused = null;
         clearTimeout(this.statusAskT); this.statusAskT = null;
         this.car.setRedline(this.setting('redline'));
-        const activating = name === 'm340' && this.activeName !== name;
-        this.layoutFade = activating ? {
+        const activating = name === 'm340' && (restartActivation || this.activeName !== name);
+        this.layoutActivation = activating ? {
             deadline: process.uptime() * 1000 + MTRACK_LOAD_TIMEOUT_MS,
             preloading: this.client.canPreload === true,
-            start: null,
             expected: 0,
-            native: new Map(),
-            fallback: new Set(),
+            imageCounts: null,
+            uploadsReady: false,
+            nextUploadCheck: 0,
         } : null;
         this.activeName = name;
         this.holidayAt = this._holidayNow();     // the light string's holiday (garland.js); the minute timer rebuilds when it changes
@@ -2640,7 +2642,7 @@ class HudApp {
         }
         let layout;
         try { layout = this.layouts.load(name); } catch (e) {
-            this.layoutFade = null;
+            this.layoutActivation = null;
             this.problem = e.message;
             this.log.warn('layout "' + name + '" unusable (' + e.message + '); showing nothing');
             this._wazeWant();
@@ -2735,10 +2737,9 @@ class HudApp {
             plan = this._plan(shown, maxPx, waste);
         }
         let effects = 0, own = 0, sheets = 0, bytes = 0, px = 0;
-        if (this.layoutFade) this.layoutFade.expected = plan.length;
+        if (this.layoutActivation) this.layoutActivation.expected = plan.length;
+        const opacity = this.layoutActivation ? 0 : 1;
         plan.forEach((e) => {
-            const members = e.kind === 'sheet' ? e.members : [e.w];
-            const opacity = this.layoutFade && !members.some(w => MTRACK_SOLID_LAYERS.has(w.id) || w.class === 'alert') ? 0 : 1;
             if (e.kind === 'sheet') { sheets++; bytes += e.w * e.h * 4; px += e.w * e.h * 8; this._guard('sheet ' + e.members[0].id, () => this._createSheet(e, opacity)); }
             else {
                 if (IMAGE_TYPES[e.w.type]) { own++; px += e.w.w * e.w.h * 8; } else effects++;
@@ -2762,55 +2763,66 @@ class HudApp {
         this.statusAskT = setTimeout(() => { this.statusAskT = null; this._guard('status request', () => this.client.status()); }, STATUS_ASK_MS);
     }
 
-    _tickLayoutFade(now) {
-        const fade = this.layoutFade;
+    /** A shown image may still be waiting for its initial GPU write. The native
+     * renderer's status reports committed writes under each image layer. */
+    _activationImagesWritten(text, expected) {
+        const lines = String(text).split('\n');
+        const written = new Map();
+        for (let i = 0; i + 1 < lines.length; i++) {
+            const match = /^layer \d+ image of (\S+) on panel,.*: shown$/.exec(lines[i].trim());
+            if (!match || !expected.has(match[1]) || !/^\s*[1-9]\d* writes,/.test(lines[i + 1])) continue;
+            written.set(match[1], (written.get(match[1]) || 0) + 1);
+        }
+        return Array.from(expected).every(([app, count]) => written.get(app) === count);
+    }
+
+    _tickLayoutActivation(now) {
+        const activation = this.layoutActivation;
         const refs = this._layerRefs();
-        const connected = fade.expected > 0 && refs.length === fade.expected && refs.every(r => r.c.ready);
+        const connected = activation.expected > 0 && refs.length === activation.expected && refs.every(r => r.c.ready);
         const failed = this.refused || refs.some(r => (this.layerStates.get(r.key) || {}).state === 'error');
-        if (failed || (fade.start === null ? now >= fade.deadline : !connected)) {
-            this.log.warn('M-TRACK fade: layout not ready; returning to BMW cluster');
+        if (failed || now >= activation.deadline) {
+            this.log.warn('M-TRACK activation: layout not ready; returning to BMW cluster');
             this._rebuild(true);
             return;
         }
-        if (fade.preloading) {
+        if (!connected || !isNum(this.car.data().speed) || refs.some(r => r.c.hasPendingInitialPixels())) return;
+        if (activation.preloading) {
             const state = this.targetState && this.targetState.state;
-            if (!connected || !isNum(this.car.data().speed) || !['loaded', 'shown', 'lingering'].includes(state)
-                || refs.some(r => r.c.hasPendingInitialPixels())) return;
-            fade.preloading = false;
+            if (!['loaded', 'shown', 'lingering'].includes(state)) return;
+            activation.preloading = false;
+            // The BMW graphics are still visible while the transparent scene uploads.
             refs.forEach(r => r.c.set(r.ref, { visible: true, preload: false }));
             return;
         }
-        if (fade.start === null) {
-            if (!connected || !isNum(this.car.data().speed)
-                || !refs.every(r => (this.layerStates.get(r.key) || {}).state === 'shown')) return;
-            fade.start = now;
-            for (const r of refs) {
-                if (r.solid || !r.c.nativeFade) continue;
-                const anim = r.c.animate(r.ref, {
-                    property: 'uniform', name: r.effect ? 'u_layoutOpacity' : 'u_opacity',
-                    interp: 'ease_in_out', keys: '0:0 ' + MTRACK_FADE_MS + ':1',
+        if (!refs.every(r => (this.layerStates.get(r.key) || {}).state === 'shown')) return;
+        if (this.client.backend === 'id7') {
+            if (!activation.imageCounts) {
+                activation.imageCounts = new Map();
+                refs.filter(r => !r.effect).forEach(r => {
+                    activation.imageCounts.set(r.c.app, (activation.imageCounts.get(r.c.app) || 0) + 1);
                 });
-                if (anim) fade.native.set(r.key, anim);
+            }
+            if (!activation.uploadsReady && activation.imageCounts.size) {
+                if (now >= activation.nextUploadCheck) {
+                    activation.nextUploadCheck = now + MTRACK_UPLOAD_CHECK_MS;
+                    this.client.status();
+                }
+                return;
             }
         }
-        const t = Math.min(1, Math.max(0, (now - fade.start) / MTRACK_FADE_MS));
-        const opacity = t * t * (3 - 2 * t);
-        const complete = t === 1 && (!fade.native.size || now - fade.start >= MTRACK_FADE_MS + MTRACK_FADE_SETTLE_MS);
+        if (activation.rebuildAfter) {
+            this._rebuild(false, true);
+            return;
+        }
         for (const r of refs) {
-            if (r.solid) continue;
-            const anim = fade.native.get(r.key);
-            if (anim && !complete) continue;
-            if (r.effect) r.c.uniform(r.ref, 'u_layoutOpacity', [opacity]);
-            else r.c.set(r.ref, { opacity });
-            if (anim) r.c.stop(r.ref, anim);
+            if (r.effect) r.c.uniform(r.ref, 'u_layoutVisible', [1]);
+            else r.c.set(r.ref, { opacity: 1 });
         }
-        if (complete) {
-            this.log.info('M-TRACK fade: 1000 ms configured, ' + fade.native.size + ' native animations requested' +
-                (fade.fallback.size ? ', ' + fade.fallback.size + ' renderer fallbacks' : ''));
-            this.layoutFade = null;
-            if (fade.rebuildAfter) this._rebuild();
-            else this._wazeWant();
-        }
+        this.layoutActivation = null;
+        this.log.info('M-TRACK activation: layout revealed in one step');
+        this._wazeWant();
+        this._status();
     }
 
     _artworkPixels(w, name) {
@@ -2963,7 +2975,7 @@ class HudApp {
     _createSheet(s, opacity = 1) {
         const c = this._clientAt(s.conn);
         const opts = { target: this.target, klass: s.klass, z: s.z, x: s.x, y: s.y, w: s.w, h: s.h, iw: s.w, ih: s.h, opacity };
-        if (this.layoutFade && this.layoutFade.preloading) Object.assign(opts, { visible: false, preload: true });
+        if (this.layoutActivation && this.layoutActivation.preloading) Object.assign(opts, { visible: false, preload: true });
         const ref = c.image(opts);
         if (!ref) { this.log.warn('sheet ' + s.klass + '/' + s.z + ' at ' + s.x + ',' + s.y + ' ' + s.w + 'x' + s.h + ': layer refused'); return; }
         s.ref = ref; s.c = c; s.ci = s.conn;
@@ -3026,7 +3038,7 @@ class HudApp {
         else {
             c = this._clientAt(this._connOf(w));
             const base = { target: this.target, klass: w.class || 'content', z: w.z || 0, x: w.x, y: w.y, w: w.w, h: w.h };
-            if (this.layoutFade && this.layoutFade.preloading) Object.assign(base, { visible: false, preload: true });
+            if (this.layoutActivation && this.layoutActivation.preloading) Object.assign(base, { visible: false, preload: true });
             if (IMAGE_TYPES[w.type]) ref = c.image(Object.assign({ iw: w.w, ih: w.h, opacity }, w.type === 'nav' ? this._navImage(w) : null, base));
             else {
                 const shader = w.type === 'arc' && w.finish === 'pngGauge' ? shaders.pngGauge
@@ -3036,8 +3048,8 @@ class HudApp {
                 let fs = w.type === 'swatch' ? calibration.SWATCH : shader;
                 if (w.menuSide) fs = fs.replace(/void\s+main\s*\(/, 'void drawSide(') +
                     '\n uniform float u_sideOpacity; void main() { drawSide(); gl_FragColor.a *= u_sideOpacity; }';
-                if (this.layoutFade) fs = fs.replace(/void\s+main\s*\(/, 'void drawLayout(') +
-                    '\n uniform float u_layoutOpacity; void main() { drawLayout(); gl_FragColor.a *= u_layoutOpacity; }';
+                if (this.layoutActivation) fs = fs.replace(/void\s+main\s*\(/, 'void drawLayout(') +
+                    '\n uniform float u_layoutVisible; void main() { drawLayout(); gl_FragColor.a *= u_layoutVisible; }';
                 ref = c.effect(Object.assign({ fs }, base));
             }
             if (!ref) { this.log.warn('widget "' + w.id + '": layer refused'); return; }
@@ -3045,8 +3057,8 @@ class HudApp {
         }
         const x = { w, ref, c, ci: sheet ? sheet.ci : this._connOf(w), sheet: sheet || null, last: null, lastPaint: 0, px: null };
         this.widgets.set(w.id, x);
-        if (this.layoutFade && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_layoutOpacity', [opacity]);
-        if (w.menuSide && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_sideOpacity', [this.layoutFade ? 1 : opacity]);
+        if (this.layoutActivation && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_layoutVisible', [opacity]);
+        if (w.menuSide && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_sideOpacity', [this.layoutActivation ? 1 : opacity]);
         const t = this.theme;
         if (w.type === 'atext') {
             const a = this._atlas(w.font, x.ci);
@@ -3518,7 +3530,7 @@ class HudApp {
         const b = this._boost();
         if (isNum(b) && (!isNum(this.boostPeak) || b > this.boostPeak)) this.boostPeak = b;
         if (!this.client.ready) return;
-        if (!this.layoutFade && this.sideMenus) this._guard('side menus', () => this._tickSideMenus(now));
+        if (!this.layoutActivation && this.sideMenus) this._guard('side menus', () => this._tickSideMenus(now));
         // shift light: blink the whole bar at 8 Hz once the rpm reaches the redline
         const rpm = this._raw('rpm');
         const flashing = isNum(rpm) && rpm >= this.setting('redline') - 150;
@@ -3526,7 +3538,7 @@ class HudApp {
         // the count-in's latched flash: the shift bars and arcs flash with it at 5 Hz (shift_cue.js)
         if (!flashing && this._countIn() && this.cue.now.shift) this.flash = this.cue.blink(now);
         this.widgets.forEach((x) => this._guard('widget ' + x.w.id, () => this._update(x, now, false)));
-        if (this.layoutFade) this._guard('layout fade', () => this._tickLayoutFade(process.uptime() * 1000));
+        if (this.layoutActivation) this._guard('layout activation', () => this._tickLayoutActivation(process.uptime() * 1000));
     }
 
     /** This drive's distance and moving time (the car's own data only; standing still doesn't count). */

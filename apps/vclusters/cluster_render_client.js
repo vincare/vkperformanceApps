@@ -209,7 +209,6 @@ class ClusterRender extends EventEmitter {
             this.backend = ev.backend;
             this.targets = ev.targets;
             this.canPreload = ev.backend === 'id7' && (ev.preload === 1 || ev.preload === true);
-            this.nativeFade = ev.backend === 'id7' && (ev.curves === 1 || ev.curves === true);
             this.hostLayers = ev.host_layers === 1 || ev.host_layers === true;
             this.hostHide = ev.host_hide === 1 || ev.host_hide === true;
             this.ready = true;
