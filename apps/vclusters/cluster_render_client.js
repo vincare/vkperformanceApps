@@ -119,6 +119,7 @@ class ClusterRender extends EventEmitter {
         this.layers = new Map();     /* ref -> { kind, opts, uniforms, parts, binds, anims, image, dirty, whole } */
         this.nextRef = 1;
         this.pendingFrames = new Map();   /* ref -> frame message waiting for the socket */
+        this.pendingUniforms = new Map(); /* animated layer ref -> latest value per uniform */
         this.blocked = false;
         this.inbuf = Buffer.alloc(0);
         this.backend = '';
@@ -137,6 +138,7 @@ class ClusterRender extends EventEmitter {
         if (this.sock) this.sock.destroy();
         this.sock = null;
         this.ready = false;
+        this.pendingUniforms.clear();
     }
 
     _open() {
@@ -178,6 +180,7 @@ class ClusterRender extends EventEmitter {
             this.ready = false;
             this.connected = false;
             this.pendingFrames.clear();
+            this.pendingUniforms.clear();
             if (wasReady) this.emit('disconnected');
             if (this.closed) return;
             const ms = BACKOFF_MS[Math.min(this.backoff, BACKOFF_MS.length - 1)];
@@ -266,10 +269,17 @@ class ClusterRender extends EventEmitter {
         if (!this.sock.write(m)) this.blocked = true;
     }
 
-    /* Writes frames while the socket takes them: image changes first, then
-     * the newest video frame of each layer. */
+    /* Send the latest gauge positions before additional texture uploads. */
     _pump() {
         if (!this.sock || !this.ready) return;
+        for (const [ref, uniforms] of this.pendingUniforms) {
+            for (const [key, msg] of uniforms) {
+                if (this.blocked) return;
+                uniforms.delete(key);
+                this._send(msg);
+            }
+            this.pendingUniforms.delete(ref);
+        }
         this.layers.forEach((l, ref) => {
             if (this.blocked || (l.kind !== 'image' && l.kind !== 'asset') || !(l.whole || l.dirty.length)) return;
             const rects = l.whole ? [] : l.dirty;
@@ -402,7 +412,8 @@ class ClusterRender extends EventEmitter {
 
     /* values: 1-4 numbers; or, with opts.type ('float', 'vec2', 'vec3',
      * 'vec4', 'mat4'), whole elements of it, up to 1024 numbers: an array
-     * uniform. opts.part: a mesh layer's part. */
+     * uniform. opts.part: a mesh layer's part. opts.latest: coalesce a moving
+     * value while the socket is blocked. */
     uniform(ref, name, values, opts) {
         const l = this.layers.get(ref);
         const o = opts || {};
@@ -414,7 +425,15 @@ class ClusterRender extends EventEmitter {
             m.type = o.type;
         } else if ((l.kind !== 'effect' && l.kind !== 'mesh') || values.length > 4) return;
         if (o.part) m.part = o.part;
-        l.uniforms[(o.part || 0) + ':' + name] = m;
+        const key = (o.part || 0) + ':' + name;
+        l.uniforms[key] = m;
+        let pending = this.pendingUniforms.get(ref);
+        if (o.latest && this.connected && this.blocked) {
+            if (!pending) this.pendingUniforms.set(ref, pending = new Map());
+            pending.set(key, m);
+            return;
+        }
+        if (pending) pending.delete(key);
         this._send(m);
     }
 
@@ -510,6 +529,7 @@ class ClusterRender extends EventEmitter {
         this.layers.forEach((l) => Object.keys(l.binds).forEach((k) => { sampled = sampled || l.binds[k].asset === ref; }));
         if (!sampled) this.layers.delete(ref);
         this.pendingFrames.delete(ref);
+        this.pendingUniforms.delete(ref);
         this._send({ op: 'drop', ref: ref });
     }
 

@@ -308,6 +308,8 @@ const PIXEL_BYTES = 16 * 1024 * 1024;   // cluster-render's pixel memory for eve
 const SHEET_AREA_FRAC = 4;       // the first sheet size limit: 1/4 of the target area (see the header)
 const TICK_MS = 50;              // 20 Hz: shift bar and gauges (the "fps60" setting off)
 const FAST_TICK_MS = 1000 / 60;
+const MTRACK_GAUGE_RESPONSE_MS = 32;
+const LATEST_GAUGE_POSITION = { latest: true };
 const MTRACK_LOAD_TIMEOUT_MS = 12000;
 const MTRACK_UPLOAD_CHECK_MS = 100;
 const TEXT_MS = 200;             // text re-draws at most 5 times a second (what BMW's own readouts do)
@@ -435,7 +437,7 @@ function driveVariantOf(raw) {
     return /PLUS|EXPERT/i.test(v) ? 'plus' : /INDIVID/i.test(v) ? 'individual' : null;
 }
 
-/** Fixed drive-mode presets, also used for the simulator. Vehicle brake support comes from its own signals. */
+/** Drive-mode presets. A live brake-pedal status takes priority when the vehicle reports one. */
 const SETUP_PRESETS = {
     eco:       { engine: 'EFFICIENT', chassis: 'COMFORT', steering: 'COMFORT', gearbox: 'EFFICIENT', brake: 'COMFORT' },
     comfort:   { engine: 'COMFORT', chassis: 'COMFORT', steering: 'COMFORT', gearbox: 'COMFORT', brake: 'COMFORT' },
@@ -606,7 +608,7 @@ class HudApp {
         this.atlases = new Map();        // "<conn>:<font>" -> { ref, c, ci, cols, rows, cellW, cellH, chars, bytes }: R8 assets, kept across rebuilds
         this.targetState = null;         // { state, holder, reason } of our target
         this.rpmF = null; this.rpmShown = null; this.lastTickT = 0;
-        this.rpmInput = null; this._sigRaw = null; this._sigAt = 0; this._sigRate = null;
+        this.rpmInput = null;
         this.themeName = null;
         this.flash = false;
         this.problem = null;             // why nothing shows (a bad layout), for the status line
@@ -2427,6 +2429,8 @@ class HudApp {
         const preset = SETUP_PRESETS[mode] || {};
         const out = demo ? Object.assign({}, preset) : {};
         const fesSport = this.fesWorks && sport;
+        const roadMode = mode === 'comfort' || mode === 'eco';
+        const fesRoadPreset = roadMode && (!this.mDrive || this.fesWorks) && !this.driveVariant;
         Object.keys(SETUP_TEXT).forEach((key) => {
             const fes = sport ? this.setupFes[key] : null;
             const active = (key === 'brake' && this.setupBrake) || this.setupLive[key] || this.setupMDrive[key];
@@ -2440,6 +2444,10 @@ class HudApp {
                 } else {
                     row = fes && fes.l === 0 ? fes : preset[key];
                 }
+            } else if (roadMode) {
+                // Non-M cars may stop publishing MDrive rows outside SPORT.
+                // Use the active FES preset instead of empty or cached SPORT values.
+                if (!row || (fesRoadPreset && row.l !== 0 && !(key === 'brake' && this.setupBrake))) row = preset[key];
             }
             if (row) out[key] = row;
         });
@@ -2604,6 +2612,15 @@ class HudApp {
             default:
                 if (tok.indexOf('spd:') === 0) { const v = SPEED_SCALE[us ? 'us' : 'metric'][Number(tok.slice(4))]; return v === undefined ? '' : String(v); }   // speed scale labels
                 if (tok.indexOf('temp:') === 0) { const c = Number(tok.slice(5)); return isNum(c) ? String(fahrenheit ? Math.round((c * 9 / 5 + 32) / 10) * 10 : Math.round(c)) : '--'; }   // gauge labels: °F to the 10
+                if (tok === 'setup:brake') {
+                    if (this.driveMode === 'sport') {
+                        if (this.driveVariant === 'plus') return 'SPORT PLUS';
+                        if (this.driveVariant === 'individual') return 'SPORT INDIVIDUAL';
+                        return 'SPORT';
+                    }
+                    if (this.driveMode === 'eco') return 'ECO';
+                    if (this.driveMode === 'comfort') return 'COMFORT';
+                }
                 if (tok.indexOf('setup:') === 0) { const s = this._setup(), e = s && s[tok.slice(6)]; const t = e && e.t !== undefined ? e.t : e; return t || '--'; }
                 if (tok.indexOf('signal:') === 0) { const v = this._raw(tok.slice(7)); return isNum(v) ? (Math.round(v * 10) / 10).toString() : '--'; }
                 return '{{' + tok + '}}';
@@ -3651,35 +3668,19 @@ class HudApp {
         return this.tripMs >= 60000 ? this.tripKm / (this.tripMs / 3600000) : null;
     }
 
-    /** BMW-like tach: a 120 ms filter, and a readout that moves in 50 rpm steps, only by 40 rpm or more.
-     * The car notifies rpm at its own rate, so rpmInput (what the photo needles draw) is extrapolated
-     * between samples along the recent slew rate - the needle glides instead of stepping at signal rate. */
+    /** The M-TRACK needle follows the most recent measurement between car notifications. */
     _smoothRpm(now) {
         const test = this._testRpm(now);
         const raw = isNum(test) ? test : this.car.data().rpm;
-        const dt = this.lastTickT ? Math.min(500, now - this.lastTickT) : 0;
+        const dt = this.lastTickT ? Math.max(0, Math.min(500, now - this.lastTickT)) : 0;
         this.lastTickT = now;
         if (!isNum(raw)) { this.rpmF = null; this.rpmShown = null; this.rpmInput = null; return; }
-        if (isNum(test)) {
-            this.rpmInput = raw;
-            this._sigRaw = raw; this._sigAt = now; this._sigRate = 0;
-        } else {
-            if (raw !== this._sigRaw) {
-                const gap = isNum(this._sigRaw) ? now - (this._sigAt || now) : 0;
-                if (gap > 20 && gap < 1500) {
-                    const inst = (raw - this._sigRaw) / gap;          // rpm per ms between samples
-                    this._sigRate = isNum(this._sigRate) ? this._sigRate + (inst - this._sigRate) * 0.45 : inst;
-                }
-                this._sigRaw = raw; this._sigAt = now;
-            }
-            const stale = now - (this._sigAt || now);
-            const pred = stale <= 350 ? raw + (this._sigRate || 0) * Math.min(stale, 200) : raw;
-            const target = Math.max(0, pred);
-            this.rpmInput = isNum(this.rpmInput)
-                ? this.rpmInput + (target - this.rpmInput) * (1 - Math.exp(-dt / 60))
-                : target;
-        }
-        this.rpmF = isNum(this.rpmF) ? this.rpmF + (this.rpmInput - this.rpmF) * (1 - Math.exp(-dt / 120)) : this.rpmInput;
+        const target = Math.max(0, raw);
+        if (isNum(test) || !isNum(this.rpmInput)) this.rpmInput = target;
+        else this.rpmInput += (target - this.rpmInput) * (1 - Math.exp(-dt / MTRACK_GAUGE_RESPONSE_MS));
+        if (Math.abs(this.rpmInput - target) < 1) this.rpmInput = target;
+        // Keep the 120 ms filter and 50 rpm steps used by the other tach styles and text readouts.
+        this.rpmF = isNum(this.rpmF) ? this.rpmF + (target - this.rpmF) * (1 - Math.exp(-dt / 120)) : target;
         if (!isNum(this.rpmShown) || Math.abs(this.rpmF - this.rpmShown) >= 40) this.rpmShown = Math.max(0, Math.round(this.rpmF / 50) * 50);
     }
 
@@ -4011,13 +4012,13 @@ class HudApp {
             if (x.lvls && x.lvls.length) x.c.uniform(x.ref, 'u_lvlV', lv);
         } else if (w.type === 'mtach') {
             const photo = w.finish === 'photo';
-            const rpm = photo && this.setting('fps60') ? this.rpmInput : this._raw('rpm');
+            const rpm = photo ? this.rpmInput : this._raw('rpm');
             const v = isNum(rpm) ? Math.min(1, Math.max(0, rpm / (w.max || 8000))) : 0;
             const shift = !photo && this._shift().now;
             const key = photo ? v : Math.round(v * 600) + '|' + shift;
             if (!force && key === x.last) return;
             x.last = key;
-            x.c.uniform(x.ref, 'u_value', [v]);
+            x.c.uniform(x.ref, 'u_value', [v], photo ? LATEST_GAUGE_POSITION : undefined);
             if (!photo) x.c.uniform(x.ref, 'u_shiftNow', [shift ? 1 : 0]);
         } else if (w.type === 'segbar') {
             const v = this._raw(w.signal);
@@ -4034,15 +4035,17 @@ class HudApp {
             if (isNum(v) && w.conv === 'psi') v = v * 14.5037738;         // bar -> psi (relative boost, as FES reports it)
             const lvl = !isNum(v) ? 0 : w.scaleUnit ? this.unitScaleFraction(w.scaleUnit, v)
                 : Math.min(1, Math.max(0, (v - (w.min || 0)) / ((w.max || 1) - (w.min || 0))));
-            // the fill glides between SOME/IP frames like the rev needle does (a ~90 ms exp filter),
-            // instead of stepping at the event's own rate
-            const dt = x.smT ? Math.min(250, now - x.smT) : 0;
+            const dt = x.smT ? Math.max(0, Math.min(250, now - x.smT)) : 0;
             x.smT = now;
             const unit = w.lightMarker ? this.unitLabel('fuelConsumption') : w.scaleUnit && this.unitLabel(w.scaleUnit);
             const scaleKey = unit + (w.sportMarker ? ':' + this.unitScaleTicks(w.scaleUnit)[2] : '');
             const rescale = scaleKey !== x.scaleLabel;
             x.scaleLabel = scaleKey;
-            x.sm = x.sm === undefined || force || rescale ? lvl : x.sm + (lvl - x.sm) * (1 - Math.exp(-dt / 90));
+            const response = w.sportMarker ? MTRACK_GAUGE_RESPONSE_MS : 90;
+            const sportSignalChanged = w.sportMarker && isNum(v) !== x.markerValid;
+            if (w.sportMarker) x.markerValid = isNum(v);
+            x.sm = x.sm === undefined || force || rescale || sportSignalChanged
+                ? lvl : x.sm + (lvl - x.sm) * (1 - Math.exp(-dt / response));
             if (Math.abs(x.sm - lvl) < 0.0006) x.sm = lvl;                // settle on the reading itself
             if (w.lightMarker) {
                 const average = isNum(v) ? lvl : -1;
@@ -4058,10 +4061,10 @@ class HudApp {
                 return;
             }
             const hideIndicator = !isNum(v) && (w.sportMarker || w.toggle === 'rightSide=engine');
-            const key = hideIndicator ? -1 : Math.round(x.sm * 400);
+            const key = hideIndicator ? -1 : w.sportMarker ? x.sm : Math.round(x.sm * 400);
             if (!force && key === x.last) return;
             x.last = key;
-            x.c.uniform(x.ref, 'u_level', [key < 0 ? -1 : x.sm]);
+            x.c.uniform(x.ref, 'u_level', [key < 0 ? -1 : x.sm], w.sportMarker ? LATEST_GAUGE_POSITION : undefined);
         } else if (w.type === 'revbar') {
             const rpm = this._raw('rpm'), sp = this._shift();
             const v = isNum(rpm) ? Math.round(Math.max(0, rpm) / 10) * 10 : 0;
