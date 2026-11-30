@@ -564,15 +564,19 @@ function runLive(stage, dataDir) {
                 statusMConfigurationGRBMDrive: v.setup.gearbox || 'D1', statusMConfigurationDSCMDrive: 'DSC_ON',
             });
         }
-        // TRIP DATA sim feed: odometer km + the INDIVIDUAL counter (0.1 km / 0.1 km/h raws)
+        // TRIP DATA: an odometer in metres and the INDIVIDUAL counter in tenths.
         if (v.odo !== undefined)
-            hu.feed('de.bmw.infrastructure.MileageSupreme', 'mileageSupreme', { mileageSupreme: Math.round(v.odo), qualifierMileageSupreme: 'VALID' });
+            hu.feed('de.bmw.infrastructure.MileageSupreme', 'mileageSupreme', {
+                mileageSupreme: Math.round(v.odo * 1000), qualifierMileageSupreme: 'EVENT_DATA_AVAILABLE',
+            });
         if (v.tripDist !== undefined || v.tripAvg !== undefined)
             hu.feed('de.bmw.infotainment.resetlogic.ResetLogic3', 'bcDataAll', {
+                activeResetLogic: 1,
+                bcUnits: { tachoDigital: 'KILOMETERS' },
                 bcData3: [{
                     resetOption: 'INDIVIDUAL',
-                    counterDistance: Math.round((v.tripDist || 0) * 10),
-                    speedAverage: Math.round((v.tripAvg || 0) * 10),
+                    counterDistance: v.tripDist == null ? 0xffffffff : Math.round(v.tripDist * 10),
+                    speedAverage: v.tripAvg == null ? 0xffff : Math.round(v.tripAvg * 10),
                 }],
             });
     }

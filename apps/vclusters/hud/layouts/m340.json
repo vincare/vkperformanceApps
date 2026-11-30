@@ -18,7 +18,7 @@
    "oemStripTrim": true,
    "holeInset": 0,
    "holeRadius": 0,
-   "hole": [754, 120, 412, 138],
+   "hole": [728, 140, 464, 416],
    "holeWhen": "mapUp",
    "hole3": [
     268,

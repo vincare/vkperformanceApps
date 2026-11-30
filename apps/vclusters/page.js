@@ -420,7 +420,7 @@ class Page {
         if (this.hud) this.drawMenuBack(cv);
 
         const modelLog = /BMW vehicle (model|preview)|BMW current vehicle model|VehicleModelProvider/i;
-        const generalLog = /cluster-render|refused|stalled|layer .*error|Cluster failed|pixel memory|FATAL|SDK_ERROR|\bBC:|statusKombiSelection|gear selection/i;
+        const generalLog = /cluster-render|refused|stalled|layer .*error|Cluster failed|pixel memory|FATAL|SDK_ERROR|\bBC:|statusKombiSelection|gear selection|\btrip:|\bodo:|drive mode check FES/i;
         const filter = this.diagnosticsFilter;
         const bcLog = /\bBC:|statusKombiSelection/i;
         const pattern = filter === 'model' ? modelLog : filter === 'bc' ? bcLog : null;

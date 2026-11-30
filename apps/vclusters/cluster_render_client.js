@@ -50,7 +50,7 @@ const FRAME_T = 0x46;   /* 'F' */
 const MESH_T = 0x4d;    /* 'M' */
 const MAX_DIRTY = 16;
 const BACKOFF_MS = [250, 500, 1000, 2000];
-const SET_KEYS = ['klass', 'z', 'x', 'y', 'w', 'h', 'visible', 'exclusive', 'prewarm', 'contend', 'guide_hold',
+const SET_KEYS = ['klass', 'z', 'x', 'y', 'w', 'h', 'visible', 'exclusive', 'prewarm', 'preload', 'contend', 'guide_hold',
     'opacity', 'rotate', 'sx', 'sy', 'px', 'py'];
 const MESH_KEYS = ['projection', 'fov', 'ortho_h', 'near', 'far', 'cx', 'cy', 'cz', 'crx', 'cry', 'crz'];
 const UNIFORM_WIDTH = { float: 1, vec2: 2, vec3: 3, vec4: 4, mat4: 16 };
@@ -208,6 +208,7 @@ class ClusterRender extends EventEmitter {
         if (ev.ev === 'hello') {
             this.backend = ev.backend;
             this.targets = ev.targets;
+            this.canPreload = ev.backend === 'id7' && (ev.preload === 1 || ev.preload === true);
             this.hostLayers = ev.host_layers === 1 || ev.host_layers === true;
             this.hostHide = ev.host_hide === 1 || ev.host_hide === true;
             this.ready = true;
@@ -384,6 +385,16 @@ class ClusterRender extends EventEmitter {
         this._setFields(m, opts);
         if (l.kind === 'mesh') MESH_KEYS.forEach((k) => { if (opts[k] !== undefined) m[k] = opts[k]; });
         this._send(m);
+    }
+
+    // Before showing a preloaded scene, make sure the first pixel buffers
+    // have left the client. The renderer's layer events confirm readiness.
+    hasPendingInitialPixels() {
+        if (this.blocked) return true;
+        for (const layer of this.layers.values()) {
+            if (layer.whole) return true;
+        }
+        return false;
     }
 
     /* values: 1-4 numbers; or, with opts.type ('float', 'vec2', 'vec3',

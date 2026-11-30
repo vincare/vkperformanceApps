@@ -72,9 +72,8 @@ function draw(cv, hud, x, y, width, height, speed, side, sport, map, category) {
         tileX += tile.w * scale;
     }
     if (sport) drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed);
-    if (map) {
-        const cover = layout.widgets.find((widget) => widget.holeWhen === 'mapUp');
-        const [mx, my, mw, mh] = sport ? cover.hole : [700, 146, 520, 420];
+    if (map && !sport) {
+        const [mx, my, mw, mh] = [700, 146, 520, 420];
         const left = px + mx * w / 1920, top = py + my * h / 720;
         const right = left + mw * w / 1920, bottom = top + mh * h / 720;
         const ink = '#b5b7be';

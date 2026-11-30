@@ -305,6 +305,9 @@ const PIXEL_BYTES = 16 * 1024 * 1024;   // cluster-render's pixel memory for eve
 const SHEET_AREA_FRAC = 4;       // the first sheet size limit: 1/4 of the target area (see the header)
 const TICK_MS = 50;              // 20 Hz: shift bar and gauges (the "fps60" setting off)
 const FAST_TICK_MS = 1000 / 60;
+const MTRACK_FADE_MS = 1000;
+const MTRACK_LOAD_TIMEOUT_MS = 12000;
+const MTRACK_READOUTS = new Set(['speed', 'speed_u', 'converted_speed', 'converted_speed_u', 'gear_stage', 'gear_number']);
 const TEXT_MS = 200;             // text re-draws at most 5 times a second (what BMW's own readouts do)
 const TARGET_SIZES = { hud: [800, 480], panel: [1920, 720] };
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
@@ -314,7 +317,7 @@ const PLACE_KEYS = ['hudX', 'hudY', 'hudScale'];
 // (0.17.4: "Leave BMW's bottom strip clear" is gone. Since 0.17.0 every cluster theme ends above BMW's strip anyway;
 // its squeeze to 662 / 720 only lifted the theme off the bottoms of BMW's own gauges, car photo Nov 14 2026.)
 // settings that only change what a text shows (the next tick paints it), no rebuild
-const BC_WIDGETS = ['setup', 'engine', 'trip', 'gmeter'];
+const BC_WIDGETS = ['setup', 'engine', 'trip', 'gmeter', 'powerTorque'];
 const BC_STALK_MASK = 0x40;       // observed on a BMW M340i G20
 const LIVE_KEYS = ['warnOil', 'warnCoolant', 'warnBoost', 'badge', 'badgeBMW', 'gFlipLat', 'gFlipLong', 'gRange', 'gTrail'];
 const UNIT_KEYS = new Set(['units', 'speedUnits', 'distanceUnits', 'tempUnits', 'pressureUnits', 'boostUnits',
@@ -469,6 +472,20 @@ function setupRow(sys, idx) {
     return { t: SETUP_TEXT[sys][idx - 1], l: Math.min(idx, cap) };
 }
 
+// FES exposes the G-series Sport configurations separately from the MDrive display.
+function setupFesRow(system, raw, names, labels) {
+    const n = setupEnum(raw, names);
+    if (n === 13) return setupRow(system, -1);
+    if (n < 1 || n > 3 || !Number.isInteger(n)) return null;
+    const row = setupRow(system, n);
+    if (labels) row.t = labels[n - 1];
+    return row;
+}
+
+const RESET_OPTIONS = { DEFAULT: 0, INDIVIDUAL: 1, REFUEL: 2, CHARGE: 3, STARTOFDRIVING: 4, LONGTERM: 5, AVERAGE: 6 };
+const TRIP_UNITS = { KILOMETERS: 1, MILES: 2, KM_S_H__KM: 1, MPH__MLS: 2, KILOMETER: 1, MEILEN: 2 };
+const MILES_PER_KM = 0.621371;
+
 function driveModeOf(raw) {
     let v = raw;
     if (typeof v === 'string' && /^\d+$/.test(v.trim())) v = Number(v.trim());
@@ -570,14 +587,17 @@ class HudApp {
         this.driveMode = null;           // 'comfort' | 'sport' | 'eco', once the car has said
         this.driveRaw = null;            // a drive mode value the car sent that we don't know (shown in the status)
         this.driveVariant = null;        // 'plus' (Sport+ / Comfort+ / Eco Pro+), 'individual', or null
-        this.carUnits = { press: null, temp: null, psiSeen: false };   // the car's display units, for the TPMS values
+        this.carUnits = { press: null, temp: null, distance: null, psiSeen: false };
         this.program = null;             // 'S' / 'M' from the MDrive gearbox display, else null (D)
         this.gradeMode = null;           // the same display for the shift grades: D / S / M, null while unknown
         this.setupLive = {};             // per-system values from controlDisplayMSystems
         this.setupMDrive = {};           // per-system values from controlDisplayMSystemsMDrive
+        this.setupFes = {};              // per-system SPORT configuration from the G-series FES
         this.setupBrake = null;          // statusMSystem: actual brake pedal curve and its availability
         this.fuelL = null; this.rangeKm = null; this.ambient = null;   // KombiIF tank / range, outside temperature
         this.trip = { odo: null, dist: null, speed: null };            // TRIP DATA: odometer km, INDIVIDUAL trip km, avg km/h
+        this.tripReset = {};
+        this.tripKombi = {};
         this.tyres = { p: {}, t: {} };                                  // TPMS pressure (bar) and temperature (C) per corner FL FR RL RR
         this.activeName = null;          // the layout shown now ('off' = nothing)
         this.pixelBytes = 0;             // what the layout's image layers and glyph atlases cost of cluster-render's pixel memory
@@ -777,8 +797,7 @@ class HudApp {
 
     _startTicks() {
         clearTimeout(this.tickTimer);
-        const period = this._tickMs();
-        let next = process.uptime() * 1000 + period;
+        let next = process.uptime() * 1000 + this._tickMs();
         const schedule = () => {
             const delay = Math.max(1, Math.ceil(next - process.uptime() * 1000));
             const timer = setTimeout(() => {
@@ -786,6 +805,7 @@ class HudApp {
                 this._guard('tick', () => this._tick());
                 if (this.tickTimer !== timer) return;
                 const now = process.uptime() * 1000;
+                const period = this.layoutFade && this.layoutFade.start !== null ? FAST_TICK_MS : this._tickMs();
                 next += period * Math.max(1, Math.floor((now - next) / period) + 1);
                 schedule();
             }, delay);
@@ -813,11 +833,13 @@ class HudApp {
 
     _speedUS() {
         const unit = this.setting('speedUnits');
-        return unit === 'mph' || (unit !== 'kmh' && this.setting('units') === 'us');
+        if (unit === 'mph' || unit === 'kmh') return unit === 'mph';
+        return this.carUnits.distance ? this.carUnits.distance === 'mi' : this.setting('units') === 'us';
     }
     _distanceUS() {
         const unit = this.setting('distanceUnits');
-        return unit === 'mi' || (unit !== 'km' && this.setting('units') === 'us');
+        if (unit === 'mi' || unit === 'km') return unit === 'mi';
+        return this.carUnits.distance ? this.carUnits.distance === 'mi' : this.setting('units') === 'us';
     }
     _temperatureF() {
         const unit = this.setting('tempUnits');
@@ -844,7 +866,7 @@ class HudApp {
     unitValue(kind, value) {
         if (!isNum(value)) return value;
         if (kind === 'speed') return value * (this._speedUS() ? 0.621371 : 1);
-        if (kind === 'distance') return value * (this._distanceUS() ? 0.621371 : 1);
+        if (kind === 'distance') return value * (this._distanceUS() ? MILES_PER_KM : 1);
         if (kind === 'temperature') return this._temperatureF() ? value * 9 / 5 + 32 : value;
         if (kind === 'boost' || kind === 'tyrePressure') {
             const unit = this._pressureUnit(kind === 'tyrePressure' ? 'tyre' : 'boost');
@@ -926,22 +948,66 @@ class HudApp {
         this.ctx.settings.set('rightSide', next);
     }
 
-    // the displayed odometer (UInt32 km; raws logged until the on-car unit is confirmed)
+    // MileageSupreme sends metres; the trip panel stores distances in kilometres.
     _odoFeed(v) {
         if ((this.odoLogged = (this.odoLogged || 0) + 1) <= 5) this.log.info('odo: ' + JSON.stringify(v).slice(0, 200));
         const o = v && v.mileageSupreme;
-        this.trip.odo = isNum(o) && o > 0 && o < 0xffffffff ? o : null;
+        const q = v && v.qualifierMileageSupreme;
+        const qualifier = setupEnum(q, { EVENT_DATA_AVAILABLE: 0, EVENT_DATA_AVAILABLE_REDUCED: 1 });
+        const valid = q == null || qualifier === 0 || qualifier === 1;
+        this.trip.odo = valid && Number.isInteger(o) && o >= 0 && o < 0xffffffff ? o / 1000 : null;
     }
 
-    // the board computer's INDIVIDUAL counter (ResetOption 1). counterDistance is in 0.1 km,
-    // speedAverage in 0.1 km/h (raws logged until the on-car units are confirmed)
-    _tripFeed(v) {
-        const list = (v && (v.bcData3 || v.bcData)) || [];
-        const ind = list.find((b) => b && (b.resetOption === 'INDIVIDUAL' || b.resetOption === 1));
-        if ((this.tripLogged = (this.tripLogged || 0) + 1) <= 5) this.log.info('trip: ' + JSON.stringify(ind || v).slice(0, 300));
-        const d = ind && ind.counterDistance, s = ind && ind.speedAverage;
-        this.trip.dist = isNum(d) && d >= 0 && d < 0xffffffff ? d / 10 : null;
-        this.trip.speed = isNum(s) && s >= 0 && s < 4095 ? s / 10 : null;
+    _tripFeed(v, version = 3) {
+        const data = v && (v.bcData3 || v.bcData);
+        const entries = Array.isArray(data) ? data : data ? [data] : [];
+        const mode = setupEnum(v && v.activeResetLogic, RESET_OPTIONS);
+        const active = Number.isInteger(mode) && mode >= 0 && mode <= 6 ? mode : null;
+        const option = (entry) => setupEnum(entry && entry.resetOption, RESET_OPTIONS);
+        const single = entries.length === 1 && entries[0];
+        const individual = entries.find((b) => option(b) === 1)
+            || (active === 1 && single && (single.resetOption == null || option(single) === 0) ? single : null);
+        const unit = setupEnum(v && v.bcUnits && v.bcUnits.tachoDigital, TRIP_UNITS);
+        const scale = unit === 2 ? 0.1 / MILES_PER_KM : 0.1;
+        const d = individual && individual.counterDistance, s = individual && individual.speedAverage;
+        const sample = {
+            active,
+            dist: Number.isInteger(d) && d >= 0 && d < 0xffffffff ? d * scale : null,
+            speed: Number.isInteger(s) && s >= 0 && s < 4095 ? s * scale : null,
+        };
+        const previous = this.tripReset[version];
+        if (!previous) this.log.info('trip: ResetLogic' + version + ' active=' + active +
+            ' Individual=' + !!individual + ' raw distance=' + d + ' speed=' + s + ' unit=' + unit);
+        this.tripReset[version] = sample;
+        const current = [3, 2, 1].map((n) => this.tripReset[n]).find((row) => row && Number.isInteger(row.active));
+        if (!current || current.active !== 1) this.tripKombi = {};
+        this._updateIndividualTrip();
+    }
+
+    _updateIndividualTrip() {
+        const sources = [this.tripReset[3], this.tripReset[2], this.tripReset[1], this.tripKombi];
+        for (const field of ['dist', 'speed']) {
+            const source = sources.find((row) => row && isNum(row[field]));
+            this.trip[field] = source ? source[field] : null;
+        }
+    }
+
+    _kombiTripFeed(v, field) {
+        // The older Kombi trip has no reset-window label. Use it only when the
+        // current ResetLogic selection independently identifies Individual.
+        const active = [3, 2, 1].map((n) => this.tripReset[n]).find((row) => row && Number.isInteger(row.active));
+        if (!active || active.active !== 1) return;
+        if (field === 'dist') this.tripKombi.way = v && v.wayPassed;
+        else {
+            this.tripKombi.speedRaw = v && v.speedAverage1BC1;
+            this.tripKombi.unit = setupEnum(v && v.statusUnitOfMeasurementSpeedBC, TRIP_UNITS);
+        }
+        const { way, speedRaw, unit } = this.tripKombi;
+        const scale = unit === 2 ? 1 / MILES_PER_KM : 1;
+        const valid = unit === 1 || unit === 2;
+        this.tripKombi.dist = valid && Number.isInteger(way) && way >= 0 && way < 65535 ? way * scale : null;
+        this.tripKombi.speed = valid && Number.isInteger(speedRaw) && speedRaw >= 0 && speedRaw < 4095 ? speedRaw * scale / 10 : null;
+        this._updateIndividualTrip();
     }
 
     _fuelAverageFeed(v) {
@@ -1079,7 +1145,8 @@ class HudApp {
         const selectionLog = {}, configLog = {};
         this.kombiWatch = this.ctx.signals.watch(kombi, '1', {
             statusKombiSelection: (v, source) => this._bcCandidate('KombiIF.statusKombiSelection', v, source, selectionLog),
-            statusBordcomputerAverage: (v) => this._fuelAverageFeed(v),
+            statusBordcomputerAverage: (v) => { this._fuelAverageFeed(v); this._kombiTripFeed(v, 'speed'); },
+            statusBordcomputerTravelData: (v) => this._kombiTripFeed(v, 'dist'),
             statusConfigurationKombi5: (v, source) => {
                 this._bcCandidate('KombiIF.statusConfigurationKombi5', v, source, configLog);
             },
@@ -1095,7 +1162,11 @@ class HudApp {
                     this.log.info('BC: KombiIF ' + (available ? 'available' : 'unavailable'));
                     bcAvailable = available;
                 }
-                if (!available) { this.fuelAverageL100 = null; this.fuelAverageAt = 0; this.fuelL = null; }
+                if (!available) {
+                    this.fuelAverageL100 = null; this.fuelAverageAt = 0; this.fuelL = null;
+                    this.tripKombi = {};
+                    this._updateIndividualTrip();
+                }
             },
         });
         const watchCandidate = (name, iface, instance, field, options) => {
@@ -1137,13 +1208,19 @@ class HudApp {
             },
             // BMW's vehicle state, for the switch-off guard (vehicle_state.js)
             'de.bmw.infrastructure.VehicleCondition': { VehicleCondition: (v) => this.vstate.feed(v) },
-            // the displayed total odometer (km), for the TRIP DATA panel's "Total"
+            // the odometer in metres, for the TRIP DATA panel's "Total"
             'de.bmw.infrastructure.MileageSupreme': {
                 mileageSupreme: (v) => this._odoFeed(v),
             },
             // the board computer's per-reset counters; the INDIVIDUAL one is the TRIP DATA panel's trip
             'de.bmw.infotainment.resetlogic.ResetLogic3': {
-                bcDataAll: (v) => this._tripFeed(v),
+                bcDataAll: (v) => this._tripFeed(v, 3),
+            },
+            'de.bmw.infotainment.resetlogic.ResetLogic2': {
+                bcDataAll: (v) => this._tripFeed(v, 2),
+            },
+            'de.bmw.infotainment.resetlogic.ResetLogic': {
+                bcDataAll: (v) => this._tripFeed(v, 1),
             },
             // tyre pressure and temperature per corner, in the car's own display units (_tyreBar / _tyreC).
             // The car never notifies these (BMW's own x_call only ever reads them), so they are polled.
@@ -1157,9 +1234,12 @@ class HudApp {
             'de.bmw.infotainment.vehicle.Vehicle': {
                 statusNewCurrentUnitsStatusExt: (v) => {
                     const press = unitName(PRESS_UNITS, v && v.unitOfMeasurementAirPressure), temp = unitName(TEMP_UNITS, v && v.unitOfMeasurementTemperature);
-                    if (press === this.carUnits.press && temp === this.carUnits.temp) return;
+                    const speedUnit = setupEnum(v && v.unitOfMeasurementSpeedometerDigital, TRIP_UNITS);
+                    const distance = speedUnit === 1 ? 'km' : speedUnit === 2 ? 'mi' : null;
+                    if (press === this.carUnits.press && temp === this.carUnits.temp && distance === this.carUnits.distance) return;
                     this.carUnits.press = press; this.carUnits.temp = temp;
-                    this.log.info('car units: pressure ' + (press || '?') + ', temperature ' + (temp || '?'));
+                    this.carUnits.distance = distance;
+                    this.log.info('car units: pressure ' + (press || '?') + ', temperature ' + (temp || '?') + ', distance ' + (distance || '?'));
                 },
             },
             // S / M next to the gear: the gearbox status carries no programme on some cars, the M drive display does
@@ -1211,6 +1291,22 @@ class HudApp {
                 },
             },
             'de.bmw.infotainment.drivingexcitement.FES': {
+                statusFESDriveStrategy: (v) => {
+                    const raw = v && v.statusSportClusterGroupEngineDrivingExperience;
+                    this.setupFes.engine = setupFesRow('engine', raw, { NORMAL__B: 1, SPORT__S: 2, RACE__SE: 3 });
+                    this._diag('FES engine', raw);
+                },
+                statusFESDriveDynamics: (v) => {
+                    const chassis = v && v.statusSportClusterGroupVerticalDynamicsDrivingExperience;
+                    const steering = v && v.statusSportClusterGroupHandlingDrivingExperience;
+                    const brake = v && v.statusSportFunctionBrakePedalDrivingExperience;
+                    const unsupported = { RESERVIERT_NICHT_VERFUEGBAR: 13, FUNKTIONSSCHNITTSTELLE_IST_NICHT_VERFUEGBAR: 13 };
+                    this.setupFes.chassis = setupFesRow('chassis', chassis, Object.assign({ NORMAL: 1, STRAFF: 2, RACE: 3 }, unsupported));
+                    this.setupFes.steering = setupFesRow('steering', steering, Object.assign({ NORMAL: 1, DIREKT: 2, RACE: 3 }, unsupported));
+                    this.setupFes.brake = setupFesRow('brake', brake, Object.assign({ NORMAL: 1, KURZ: 2, LANG: 3 }, unsupported),
+                        ['NORMAL', 'SHORT', 'LONG']);
+                    this._diag('FES dynamics', [chassis, steering, brake]);
+                },
                 statusSwitchDriveDynamicSport2: (v) => {
                     this._diag('Sport2', v, ['displayBoostPressure', 'displayMaximumValueBoostPressure']);
                     const raw = v && v.displayBoostPressure;
@@ -1300,6 +1396,7 @@ class HudApp {
             if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
         });
         c.on('disconnected', () => {
+            if (this.layoutFade) this._layerRefs().filter(r => r.ci === ci).forEach(r => this.layerStates.delete(r.key));
             if (ci === 0) {
                 this.mapHostRect = null;
                 this.mapHostHidden = false;
@@ -1370,11 +1467,7 @@ class HudApp {
             const shown = lines.filter((l) => re.test(l.trim())).length;
             const mine = this._layerRefs().filter((r) => r.ci === ci).length;
             if (!mine || shown < mine) return;
-            if (this.layoutFade) {
-                this._layerRefs().filter((r) => r.ci === ci && !this.layerStates.has(r.key)).forEach((r) => {
-                    this.layerStates.set(r.key, { state: 'shown', reason: null, since: Date.now(), long: false });
-                });
-            }
+            if (this.layoutFade) return; // activation waits for the new layers' individual acknowledgements
             this.layerStates.forEach((st, key) => {
                 if (key.indexOf(ci + ':') !== 0 || st.state !== 'stalled') return;
                 clearTimeout(this.stallTimers.get(key)); this.stallTimers.delete(key);
@@ -1406,14 +1499,14 @@ class HudApp {
 
     /** Route Waze to the native cluster or the M-TRACK window for the active driving profile. */
     _wazeWant() {
-        if (!this.waze) return;
+        if (!this.waze || this.layoutFade) return;
         const sport = this.viewProfile === 'sport';
         const selected = this.setting(sport ? 'viewCentersport' : 'viewCenterroad');
         const available = this.started && !this.vstate.hold() && !this.claimBy && !(this.screen && this.screen.yielded);
         const canHost = sport && available && this.mapLayout &&
             this.client.ready && this.client.hostLayers && this.activeName === 'm340';
         const hosting = canHost && selected === 'waze';
-        // Keep the producer off the native map slot while its asynchronous disable is in flight.
+        // Hide only the hosted map when SPORT is Off. Keep the producer ready for the next On.
         const hidden = !!(canHost && !hosting && this.client.hostHide);
         const rect = (hosting || hidden) ? this.mapWindow : null;
         if (rect !== this.mapHostRect || hidden !== this.mapHostHidden) {
@@ -1423,7 +1516,7 @@ class HudApp {
             if (this.mapLive && this.mapShown) this._mapLive();
             if (this.client.ready && (rect || this.client.hostLayers)) this.client.hostMap(rect, hidden);
         }
-        this.waze.want(!available || (sport && selected === 'waze' && !hosting) ? null
+        this.waze.want(!available || hidden || (sport && selected === 'waze' && !hosting) ? null
             : selected === 'waze' ? (sport ? 'panel' : 'map') : 'off');
         if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
     }
@@ -1672,7 +1765,15 @@ class HudApp {
         const refs = [], seen = {};
         this.widgets.forEach((x) => {
             const key = x.ci + ':' + x.ref;
-            if (!seen[key]) { seen[key] = true; refs.push({ c: x.c, ci: x.ci, ref: x.ref, key }); }
+            if (!seen[key]) {
+                seen[key] = true;
+                const members = x.sheet ? x.sheet.members : [x.w];
+                refs.push({
+                    c: x.c, ci: x.ci, ref: x.ref, key,
+                    effect: !x.sheet && !IMAGE_TYPES[x.w.type],
+                    readout: members.some(w => MTRACK_READOUTS.has(w.id) || w.class === 'alert'),
+                });
+            }
         });
         return refs;
     }
@@ -1775,7 +1876,7 @@ class HudApp {
         this.driveMode = m; this.driveVariant = variant;
         this.viewProfile = m === 'sport' ? 'sport' : 'road';
         const next = this._layoutName();
-        if (next !== this.activeName) this._rebuild(this.activeName === 'off' && next === 'm340' && m === 'sport');
+        if (next !== this.activeName) this._rebuild();
         else this._status();
     }
 
@@ -2208,10 +2309,11 @@ class HudApp {
         const mode = this.driveMode === 'sport' && this.driveVariant === 'plus' ? 'sportplus' : this.driveMode;
         const out = this.car.data().demo ? Object.assign({}, DEMO_SETUP[mode]) : {};
         Object.keys(SETUP_TEXT).forEach((key) => {
-            const row = this.setupLive[key] || this.setupMDrive[key];
+            const fes = this.driveMode === 'sport' && this.setupFes[key];
+            const mDrive = (key === 'brake' && this.setupBrake) || this.setupLive[key] || this.setupMDrive[key];
+            const row = (this.fesWorks && fes) || mDrive || fes;
             if (row) out[key] = row;
         });
-        if (this.setupBrake) out.brake = this.setupBrake;
         return out;
     }
 
@@ -2425,14 +2527,19 @@ class HudApp {
 
     /* ---------------- layers ---------------- */
 
-    _rebuild(fadeIn = false, forceOff = false) {
-        this._guard('rebuild', () => this._rebuildInner(fadeIn, forceOff));
+    _rebuild(forceOff = false) {
+        this._guard('rebuild', () => this._rebuildInner(forceOff));
         this._status();
     }
 
-    _rebuildInner(fadeIn, forceOff) {
+    _rebuildInner(forceOff) {
         if (!this.client.ready) return; // the 'ready' handler calls us again
-        if (this._vehKeep()) return;
+        if (!forceOff && this._vehKeep()) return;
+        const name = forceOff ? 'off' : this._layoutName();
+        if (this.layoutFade && name === this.activeName) {
+            this.layoutFade.rebuildAfter = true;
+            return;
+        }
         this._layerRefs().forEach((r) => r.c.drop(r.ref));
         this.placed = [];
         this.sideMenus = null;
@@ -2445,9 +2552,13 @@ class HudApp {
         this.refused = null;
         clearTimeout(this.statusAskT); this.statusAskT = null;
         this.car.setRedline(this.setting('redline'));
-        const name = forceOff ? 'off' : this._layoutName();
-        const fade = name === 'm340' && (fadeIn === true || this.layoutFade);
-        this.layoutFade = fade ? { deadline: Date.now() + 6000, start: null, expected: 0 } : null;
+        const activating = name === 'm340' && this.activeName !== name;
+        this.layoutFade = activating ? {
+            deadline: process.uptime() * 1000 + MTRACK_LOAD_TIMEOUT_MS,
+            preloading: this.client.canPreload === true,
+            start: null,
+            expected: 0,
+        } : null;
         this.activeName = name;
         this.holidayAt = this._holidayNow();     // the light string's holiday (garland.js); the minute timer rebuilds when it changes
         this.mapLayout = false;
@@ -2462,6 +2573,7 @@ class HudApp {
         }
         let layout;
         try { layout = this.layouts.load(name); } catch (e) {
+            this.layoutFade = null;
             this.problem = e.message;
             this.log.warn('layout "' + name + '" unusable (' + e.message + '); showing nothing');
             this._wazeWant();
@@ -2584,22 +2696,39 @@ class HudApp {
     _tickLayoutFade(now) {
         const fade = this.layoutFade;
         const refs = this._layerRefs();
-        const ready = isNum(this.car.data().speed) && fade.expected > 0 && refs.length === fade.expected && refs.every((r) => {
-            const state = this.layerStates.get(r.key);
-            return r.c.ready && state && state.state === 'shown';
-        });
-        if (!ready) {
-            if (fade.start !== null || now >= fade.deadline || this.refused) {
-                this.log.warn('Sport fade: layout not ready; returning to BMW cluster');
-                this._rebuild(false, true);
-            }
+        const connected = fade.expected > 0 && refs.length === fade.expected && refs.every(r => r.c.ready);
+        const failed = this.refused || refs.some(r => (this.layerStates.get(r.key) || {}).state === 'error');
+        if (failed || (fade.start === null ? now >= fade.deadline : !connected)) {
+            this.log.warn('M-TRACK fade: layout not ready; returning to BMW cluster');
+            this._rebuild(true);
             return;
         }
-        if (fade.start === null) fade.start = now;
-        const t = Math.min(1, Math.max(0, (now - fade.start) / 360));
+        if (fade.preloading) {
+            const state = this.targetState && this.targetState.state;
+            if (!connected || !['loaded', 'shown', 'lingering'].includes(state)
+                || refs.some(r => r.c.hasPendingInitialPixels())) return;
+            fade.preloading = false;
+            refs.forEach(r => r.c.set(r.ref, { visible: true, preload: false }));
+            return;
+        }
+        if (fade.start === null) {
+            if (!connected || !isNum(this.car.data().speed)
+                || !refs.every(r => (this.layerStates.get(r.key) || {}).state === 'shown')) return;
+            fade.start = now;
+        }
+        const t = Math.min(1, Math.max(0, (now - fade.start) / MTRACK_FADE_MS));
         const opacity = t * t * (3 - 2 * t);
-        refs.forEach((r) => r.c.set(r.ref, { opacity }));
-        if (t === 1) this.layoutFade = null;
+        refs.forEach(r => {
+            const alpha = r.readout ? 1 : opacity;
+            if (r.readout && t > 0) return;
+            if (r.effect) r.c.uniform(r.ref, 'u_layoutOpacity', [alpha]);
+            else r.c.set(r.ref, { opacity: alpha });
+        });
+        if (t === 1) {
+            this.layoutFade = null;
+            if (fade.rebuildAfter) this._rebuild();
+            else this._wazeWant();
+        }
     }
 
     _artworkPixels(w, name) {
@@ -2626,20 +2755,32 @@ class HudApp {
             const { w } = x;
             x.mapBase = base;
             x.mapBackdrop = Buffer.from(base);
-            // cluster-render draws the hosted video under the theme's layers. Reuse
-            // this RGBA layer for the black fade, keeping the map pixels intact.
-            const edgeVisibility = (index, size, fraction) => {
-                const distance = Math.min(index, size - 1 - index);
-                const t = Math.min(1, distance / (size * fraction));
-                return t * t * (3 - 2 * t);
-            };
-            const sides = Array.from({ length: width }, (_, col) => edgeVisibility(col, width, 0.10));
+            // The hosted video is below this image. Only the map aperture is
+            // recomposited; the logo, dials and warning areas stay untouched.
+            const edge = (index, size) => Math.pow(Math.abs(2 * index / (size - 1) - 1), 2.6);
+            const shade = (pixel, center, radius) => Math.exp(-Math.pow((pixel - center) / radius, 2));
+            const sides = Array.from({ length: width }, (_, col) => edge(col, width));
+            const shadowX = Array.from({ length: width }, (_, col) => shade(left + col, 1000, 136));
             for (let row = 0; row < height; row++) {
-                const vertical = edgeVisibility(row, height, 0.06);
-                const start = ((top + row - w.y) * w.w + left - w.x) * 4;
-                x.mapBackdrop.fill(0, start, start + width * 4);
+                const y = top + row;
+                const vertical = edge(row, height);
+                const contrast = Math.max(0.26 * shade(y, 321, 47), 0.30 * shade(y, 477, 58));
+                const separator = y >= 382 && y <= 400;
+                const start = ((y - w.y) * w.w + left - w.x) * 4;
                 for (let col = 0; col < width; col++) {
-                    x.mapBackdrop[start + col * 4 + 3] = Math.round(255 * (1 - sides[col] * vertical));
+                    const i = start + col * 4;
+                    const radius = Math.pow(sides[col] + vertical, 1 / 2.6);
+                    const t = Math.min(1, Math.max(0, (radius - 0.72) / 0.28));
+                    const visibility = (1 - t * t * (3 - 2 * t)) * (1 - contrast * shadowX[col]);
+                    // Retain the baked silver line as foreground. Recover the
+                    // original colour contribution for its antialiased edges.
+                    const peak = separator ? Math.max(base[i], base[i + 1], base[i + 2]) : 0;
+                    const ink = peak > 5 ? Math.min(1, peak / 60) : 0;
+                    const opacity = 1 - visibility * (1 - ink);
+                    for (let k = 0; k < 3; k++) {
+                        x.mapBackdrop[i + k] = ink ? Math.min(255, Math.round(base[i + k] / opacity)) : 0;
+                    }
+                    x.mapBackdrop[i + 3] = Math.round(255 * opacity);
                 }
             }
         }
@@ -2765,7 +2906,9 @@ class HudApp {
     /** One image layer for a sheet: every member painted into a local buffer, then sent whole once. */
     _createSheet(s, opacity = 1) {
         const c = this._clientAt(s.conn);
-        const ref = c.image({ target: this.target, klass: s.klass, z: s.z, x: s.x, y: s.y, w: s.w, h: s.h, iw: s.w, ih: s.h, opacity });
+        const opts = { target: this.target, klass: s.klass, z: s.z, x: s.x, y: s.y, w: s.w, h: s.h, iw: s.w, ih: s.h, opacity };
+        if (this.layoutFade && this.layoutFade.preloading) Object.assign(opts, { visible: false, preload: true });
+        const ref = c.image(opts);
         if (!ref) { this.log.warn('sheet ' + s.klass + '/' + s.z + ' at ' + s.x + ',' + s.y + ' ' + s.w + 'x' + s.h + ': layer refused'); return; }
         s.ref = ref; s.c = c; s.ci = s.conn;
         this.placed.push({ c, ref, x: s.x, y: s.y, w: s.w, h: s.h });
@@ -2827,6 +2970,7 @@ class HudApp {
         else {
             c = this._clientAt(this._connOf(w));
             const base = { target: this.target, klass: w.class || 'content', z: w.z || 0, x: w.x, y: w.y, w: w.w, h: w.h };
+            if (this.layoutFade && this.layoutFade.preloading) Object.assign(base, { visible: false, preload: true });
             if (IMAGE_TYPES[w.type]) ref = c.image(Object.assign({ iw: w.w, ih: w.h, opacity }, w.type === 'nav' ? this._navImage(w) : null, base));
             else {
                 const shader = w.type === 'arc' && w.finish === 'pngGauge' ? shaders.pngGauge
@@ -2836,13 +2980,16 @@ class HudApp {
                 let fs = w.type === 'swatch' ? calibration.SWATCH : shader;
                 if (w.menuSide) fs = fs.replace(/void\s+main\s*\(/, 'void drawSide(') +
                     '\n uniform float u_sideOpacity; void main() { drawSide(); gl_FragColor.a *= u_sideOpacity; }';
-                ref = c.effect(Object.assign(this.layoutFade ? { fs, opacity } : { fs }, base));
+                if (this.layoutFade) fs = fs.replace(/void\s+main\s*\(/, 'void drawLayout(') +
+                    '\n uniform float u_layoutOpacity; void main() { drawLayout(); gl_FragColor.a *= u_layoutOpacity; }';
+                ref = c.effect(Object.assign({ fs }, base));
             }
             if (!ref) { this.log.warn('widget "' + w.id + '": layer refused'); return; }
             this.placed.push({ c, ref, x: w.x, y: w.y, w: w.w, h: w.h });
         }
         const x = { w, ref, c, ci: sheet ? sheet.ci : this._connOf(w), sheet: sheet || null, last: null, lastPaint: 0, px: null };
         this.widgets.set(w.id, x);
+        if (this.layoutFade && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_layoutOpacity', [0]);
         if (w.menuSide && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_sideOpacity', [this.layoutFade ? 1 : opacity]);
         const t = this.theme;
         if (w.type === 'atext') {
@@ -3313,8 +3460,7 @@ class HudApp {
         const b = this._boost();
         if (isNum(b) && (!isNum(this.boostPeak) || b > this.boostPeak)) this.boostPeak = b;
         if (!this.client.ready) return;
-        if (this.layoutFade) this._guard('layout fade', () => this._tickLayoutFade(now));
-        else if (this.sideMenus) this._guard('side menus', () => this._tickSideMenus(now));
+        if (!this.layoutFade && this.sideMenus) this._guard('side menus', () => this._tickSideMenus(now));
         // shift light: blink the whole bar at 8 Hz once the rpm reaches the redline
         const rpm = this._raw('rpm');
         const flashing = isNum(rpm) && rpm >= this.setting('redline') - 150;
@@ -3322,6 +3468,7 @@ class HudApp {
         // the count-in's latched flash: the shift bars and arcs flash with it at 5 Hz (shift_cue.js)
         if (!flashing && this._countIn() && this.cue.now.shift) this.flash = this.cue.blink(now);
         this.widgets.forEach((x) => this._guard('widget ' + x.w.id, () => this._update(x, now, false)));
+        if (this.layoutFade) this._guard('layout fade', () => this._tickLayoutFade(process.uptime() * 1000));
     }
 
     /** This drive's distance and moving time (the car's own data only; standing still doesn't count). */
