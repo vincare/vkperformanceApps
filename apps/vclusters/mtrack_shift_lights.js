@@ -3,9 +3,9 @@
 // Independent display thresholds. The engine and gearbox settings are read-only here.
 const M_TRACK_SHIFT_LIGHTS = {
     yellowStart: 5500,
-    yellowFull: 6900,
-    redStart: 7000,
-    redFull: 7500,
+    yellowFull: 6500,
+    redStart: 6750,
+    redFull: 7000,
     flashHalfPeriodMs: 250,
     segmentsPerSide: 12,
     sampleTimeoutMs: 500,
@@ -23,11 +23,13 @@ function configuration(get) {
     if (!Number.isInteger(end) || end < FLASH_MIN_RPM || end > FLASH_MAX_RPM) end = defaults.redFull;
     start = Math.min(start, end - MIN_BAND_RPM);
     const band = end - start;
+    const factoryBand = defaults.redFull - defaults.yellowStart;
+    const scaleThreshold = rpm => start + Math.round(band * (rpm - defaults.yellowStart) / factoryBand);
     return Object.assign({}, defaults, {
         enabled: get('mTrackShiftEnabled') !== false,
         yellowStart: start,
-        yellowFull: start + Math.round(band * 0.70),
-        redStart: start + Math.round(band * 0.75),
+        yellowFull: scaleThreshold(defaults.yellowFull),
+        redStart: scaleThreshold(defaults.redStart),
         redFull: end,
     });
 }

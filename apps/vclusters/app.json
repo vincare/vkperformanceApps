@@ -4,7 +4,7 @@
   "sideTitle": false,
   "title": "VClusters",
   "description": "VClusters: a BMW M3/M4 G80/G82-inspired digital instrument cluster with twin 0–8 rev blades, central gear and speed, M setup rows, side gauges, and the existing live vehicle data.",
-  "version": "1.1.50",
+  "version": "1.1.51",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "loggingId": "VCL1",
   "autostart": true,
@@ -820,7 +820,7 @@
     },
     { "key": "mTrackShiftEnabled", "label": "M-TRACK Shift Lights", "type": "bool", "default": true, "hidden": true },
     { "key": "mTrackShiftStart", "label": "Start RPM", "type": "number", "default": 5500, "steps": [2500, 2750, 3000, 3250, 3500, 3750, 4000, 4250, 4500, 4750, 5000, 5250, 5500, 5750, 6000, 6250, 6500, 6750, 7000, 7250], "hidden": true },
-    { "key": "mTrackShiftEnd", "label": "Flash at RPM", "type": "number", "default": 7500, "steps": [3500, 3750, 4000, 4250, 4500, 4750, 5000, 5250, 5500, 5750, 6000, 6250, 6500, 6750, 7000, 7250, 7500, 7750, 8000], "hidden": true },
+    { "key": "mTrackShiftEnd", "label": "Flash at RPM", "type": "number", "default": 7000, "steps": [3500, 3750, 4000, 4250, 4500, 4750, 5000, 5250, 5500, 5750, 6000, 6250, 6500, 6750, 7000, 7250, 7500, 7750, 8000], "hidden": true },
     {
       "key": "shiftCue",
       "label": "Shift lights",
