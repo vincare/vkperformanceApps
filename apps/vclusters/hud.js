@@ -309,7 +309,7 @@ const FAST_TICK_MS = 1000 / 60;
 const MTRACK_FADE_MS = 1000;
 const MTRACK_FADE_SETTLE_MS = 200;
 const MTRACK_LOAD_TIMEOUT_MS = 12000;
-const MTRACK_READOUTS = new Set(['speed', 'speed_u', 'converted_speed', 'converted_speed_u', 'gear_stage', 'gear_number', 'gear_bars']);
+const MTRACK_SOLID_LAYERS = new Set(['m340_cover', 'speed', 'speed_u', 'converted_speed', 'converted_speed_u', 'gear_stage', 'gear_number', 'gear_bars']);
 const TEXT_MS = 200;             // text re-draws at most 5 times a second (what BMW's own readouts do)
 const TARGET_SIZES = { hud: [800, 480], panel: [1920, 720] };
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
@@ -1414,7 +1414,13 @@ class HudApp {
             if (this.mapLive && this.mapShown) this._mapLive();
         });
         c.on('disconnected', () => {
-            if (this.layoutFade) this._layerRefs().filter(r => r.ci === ci).forEach(r => this.layerStates.delete(r.key));
+            const prefix = ci + ':';
+            this.layerStates.forEach((state, key) => {
+                if (!key.startsWith(prefix)) return;
+                clearTimeout(this.stallTimers.get(key));
+                this.stallTimers.delete(key);
+                this.layerStates.delete(key);
+            });
             if (ci === 0) {
                 this.mapHostRect = null;
                 this.mapHostHidden = false;
@@ -1426,10 +1432,18 @@ class HudApp {
             const key = ci + ':' + ref;
             const old = this.layerStates.get(key);
             const same = old && old.state === state;
-            const st = { state, reason, since: same ? old.since : Date.now(), long: same ? old.long : false };
+            const changed = !same || old.reason !== reason;
+            // Keep the same record while stalled. The timer uses its identity
+            // to distinguish a repeat notification from a new stall.
+            const st = same ? old : { state, since: Date.now(), long: false };
+            st.reason = reason;
             this.layerStates.set(key, st);
             const name = () => { const w = this._widgetOf(ci, ref); return 'layer ' + ref + tag + (w ? ' (' + w + ')' : ''); };
-            if (state === 'error' || (state === 'waiting' && !same)) this.log.warn(name() + ' ' + state + (reason ? ': ' + reason : ''));
+            const preloading = this.layoutFade && this.layoutFade.start === null &&
+                (reason === 'target loading' || reason === 'target loaded');
+            if (changed && (state === 'error' || (state === 'waiting' && !preloading))) {
+                this.log.warn(name() + ' ' + state + (reason ? ': ' + reason : ''));
+            }
             if (state === 'stalled' && !same) {
                 // normal for a moment after a rebuild (pixels on their way); a problem only if it lasts
                 clearTimeout(this.stallTimers.get(key));
@@ -1438,7 +1452,7 @@ class HudApp {
                     const now = this.layerStates.get(key);
                     if (now !== st) return;
                     st.long = true;
-                    this.log.warn(name() + ' still stalled after ' + STALL_WARN_MS / 1000 + ' s: no pixels reached cluster-render' + (reason ? ' (' + reason + ')' : ''));
+                    this.log.warn(name() + ' still stalled after ' + STALL_WARN_MS / 1000 + ' s: no pixels reached cluster-render' + (st.reason ? ' (' + st.reason + ')' : ''));
                 }), STALL_WARN_MS));
             } else if (state !== 'stalled') {
                 clearTimeout(this.stallTimers.get(key)); this.stallTimers.delete(key);
@@ -1802,7 +1816,7 @@ class HudApp {
                 refs.push({
                     c: x.c, ci: x.ci, ref: x.ref, key,
                     effect: !x.sheet && !IMAGE_TYPES[x.w.type],
-                    readout: members.some(w => MTRACK_READOUTS.has(w.id) || w.class === 'alert'),
+                    solid: members.some(w => MTRACK_SOLID_LAYERS.has(w.id) || w.class === 'alert'),
                 });
             }
         });
@@ -2335,16 +2349,21 @@ class HudApp {
         return Math.round(scaleFrac(us ? v * 0.621371 : v, SPEED_SCALE[us ? 'us' : 'metric']) * 8);
     }
 
-    /** Display the active preset, or the component settings for an Individual profile. */
+    /** Display the active preset and use a shared profile label for Sport Individual. */
     _setup() {
-        const mode = this.driveMode === 'sport' && this.driveVariant === 'plus' ? 'sportplus' : this.driveMode;
+        const sport = this.driveMode === 'sport';
+        if (sport && this.driveVariant === 'individual') {
+            const rows = {};
+            Object.keys(SETUP_CAP).forEach(key => { rows[key] = { t: 'SPORT INDIVIDUAL', l: SETUP_CAP[key] }; });
+            return rows;
+        }
+        const mode = sport && this.driveVariant === 'plus' ? 'sportplus' : this.driveMode;
         const demo = this.car.data().demo;
         const preset = SETUP_PRESETS[mode] || {};
         const out = demo ? Object.assign({}, preset) : {};
-        const fesSport = this.fesWorks && this.driveMode === 'sport';
-        const individual = this.driveVariant === 'individual';
+        const fesSport = this.fesWorks && sport;
         Object.keys(SETUP_TEXT).forEach((key) => {
-            const fes = this.driveMode === 'sport' ? this.setupFes[key] : null;
+            const fes = sport ? this.setupFes[key] : null;
             const active = (key === 'brake' && this.setupBrake) || this.setupLive[key] || this.setupMDrive[key];
             let row = active || fes;
             if (fesSport) {
@@ -2352,9 +2371,9 @@ class HudApp {
                 // configuration. The HMI's actual mode selects Standard or Plus.
                 if (key === 'brake') {
                     // A preset says nothing about adjustable brake-pedal support.
-                    row = this.setupBrake || (individual || (fes && fes.l === 0) ? fes : null) || active;
+                    row = this.setupBrake || (fes && fes.l === 0 ? fes : null) || active;
                 } else {
-                    row = individual || (fes && fes.l === 0) ? fes : preset[key];
+                    row = fes && fes.l === 0 ? fes : preset[key];
                 }
             }
             if (row) out[key] = row;
@@ -2719,7 +2738,7 @@ class HudApp {
         if (this.layoutFade) this.layoutFade.expected = plan.length;
         plan.forEach((e) => {
             const members = e.kind === 'sheet' ? e.members : [e.w];
-            const opacity = this.layoutFade && !members.some(w => MTRACK_READOUTS.has(w.id) || w.class === 'alert') ? 0 : 1;
+            const opacity = this.layoutFade && !members.some(w => MTRACK_SOLID_LAYERS.has(w.id) || w.class === 'alert') ? 0 : 1;
             if (e.kind === 'sheet') { sheets++; bytes += e.w * e.h * 4; px += e.w * e.h * 8; this._guard('sheet ' + e.members[0].id, () => this._createSheet(e, opacity)); }
             else {
                 if (IMAGE_TYPES[e.w.type]) { own++; px += e.w.w * e.w.h * 8; } else effects++;
@@ -2766,7 +2785,7 @@ class HudApp {
                 || !refs.every(r => (this.layerStates.get(r.key) || {}).state === 'shown')) return;
             fade.start = now;
             for (const r of refs) {
-                if (r.readout || !r.c.nativeFade) continue;
+                if (r.solid || !r.c.nativeFade) continue;
                 const anim = r.c.animate(r.ref, {
                     property: 'uniform', name: r.effect ? 'u_layoutOpacity' : 'u_opacity',
                     interp: 'ease_in_out', keys: '0:0 ' + MTRACK_FADE_MS + ':1',
@@ -2778,7 +2797,7 @@ class HudApp {
         const opacity = t * t * (3 - 2 * t);
         const complete = t === 1 && (!fade.native.size || now - fade.start >= MTRACK_FADE_MS + MTRACK_FADE_SETTLE_MS);
         for (const r of refs) {
-            if (r.readout) continue;
+            if (r.solid) continue;
             const anim = fade.native.get(r.key);
             if (anim && !complete) continue;
             if (r.effect) r.c.uniform(r.ref, 'u_layoutOpacity', [opacity]);
@@ -2786,7 +2805,7 @@ class HudApp {
             if (anim) r.c.stop(r.ref, anim);
         }
         if (complete) {
-            this.log.info('M-TRACK fade: 1000 ms, ' + fade.native.size + ' native animations' +
+            this.log.info('M-TRACK fade: 1000 ms configured, ' + fade.native.size + ' native animations requested' +
                 (fade.fallback.size ? ', ' + fade.fallback.size + ' renderer fallbacks' : ''));
             this.layoutFade = null;
             if (fade.rebuildAfter) this._rebuild();

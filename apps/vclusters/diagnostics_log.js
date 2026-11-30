@@ -96,10 +96,9 @@ class DiagnosticsLog {
 
     clear() {
         this.generation++;
-        // The logger opens the active file for each append. Removing the older
-        // file first keeps it from reappearing after a successful clear.
+        // Zero the contents without requiring permission to unlink in the log directory.
         [this.file + '.1', this.file].forEach((file) => {
-            try { fs.unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+            try { fs.truncateSync(file, 0); } catch (err) { if (err.code !== 'ENOENT') throw err; }
         });
         this.parts = [null, null];
         this.entries = [];

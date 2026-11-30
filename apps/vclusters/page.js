@@ -452,6 +452,7 @@ class Page {
             if (log.generation !== generation) return;
             const recovered = this.logError !== null && this.logError !== 'clear';
             if (this.logError !== 'clear') this.logError = null;
+            if (changed && log.entries.length) this.logsCleared = false;
             if (recovered || (changed && this.diagnosticsPage === 0)) this.kick();
         }, (err) => {
             if (log.generation === generation && this.logError !== err.code) {
@@ -461,25 +462,18 @@ class Page {
         }).then(() => { this.logRead = null; });
     }
 
-    confirmClearLogs() {
-        this.confirm = {
-            title: 'Clear VClusters logs?',
-            lines: ['This deletes the current and archived VClusters logs.'],
-            yes: 'Clear Logs',
-            returnFocus: 'tgt:logs-clear',
-            run: () => {
-                try {
-                    this.diagnosticsLog.clear();
-                    this.diagnosticsPage = 0;
-                    this.logView = null;
-                    this.logError = null;
-                } catch (err) {
-                    this.logError = 'clear';
-                }
-                this.nextLogRead = Date.now() + 1000;
-            },
-        };
-        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:confirm:no';
+    clearLogs() {
+        try {
+            this.diagnosticsLog.clear();
+            this.diagnosticsPage = 0;
+            this.logView = null;
+            this.logError = null;
+            this.logsCleared = true;
+        } catch (err) {
+            this.logError = 'clear';
+            this.logsCleared = false;
+        }
+        this.nextLogRead = 0;
         this.kick();
     }
 
@@ -511,7 +505,8 @@ class Page {
         if (!visible.length || this.logError) {
             const message = this.logError === 'clear' ? 'Could not clear the VClusters logs.'
                 : this.logError ? 'Could not read the VClusters logs.'
-                : filter === 'bc' ? 'No BC button messages.' : filter === 'model' ? 'No BMW model messages.' : 'No log entries.';
+                : this.logsCleared ? 'Logs cleared.'
+                    : filter === 'bc' ? 'No BC button messages.' : filter === 'model' ? 'No BMW model messages.' : 'No log entries.';
             const y = this.logError && visible.length ? top + 51 : firstRow;
             cv.text(message, x, y, size, this.logError ? '#ffaaaa' : '#b4becd', font);
         }
@@ -542,7 +537,7 @@ class Page {
                 this.kick();
             });
         });
-        button(5, 'Clear Logs', 'logs-clear', () => this.confirmClearLogs());
+        button(5, 'Clear Logs', 'logs-clear', () => this.clearLogs());
     }
 
     modesPage(cv, top, panelBottom) {
@@ -686,10 +681,7 @@ class Page {
     }
 
     backFromMenu() {
-        if (this.confirm) {
-            if (this.confirm.returnFocus && this.ctx.display) this.ctx.display.focusKey = this.confirm.returnFocus;
-            this.confirm = null;
-        }
+        if (this.confirm) this.confirm = null;
         else if (this.placeholderPage === 'Units' && this.unitsSetting) {
             this.unitsSetting = null;
             if (this.ctx.display) this.ctx.display.focusKey = 'tgt:units:item:' + this.unitsCategory + ':' + this.unitsReturnKey;
@@ -1396,12 +1388,7 @@ class Page {
 
     /** The question chooseLayout asks, over the page: the answer button, Cancel, a tap beside it cancels. */
     drawConfirm(cv, bottom) {
-        const q = this.confirm;
-        const close = () => {
-            if (q.returnFocus && this.ctx.display) this.ctx.display.focusKey = q.returnFocus;
-            this.confirm = null;
-            this.kick();
-        };
+        const q = this.confirm, close = () => { this.confirm = null; this.kick(); };
         cv.fillRect(0, 36, W, bottom + 20, '#000000b0');
         const w = 720, h = 96 + q.lines.length * 30 + 84, x = (W - w) / 2, y = Math.max(52, (bottom + 44 - h) / 2);
         const themed = this.cfg.instrumentMenu;
