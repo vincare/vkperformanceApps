@@ -1,33 +1,65 @@
 'use strict';
 /**
- * page.js - VLights' own centre-screen page, built on the same OEM menu
- * components the VClusters "Cluster Themes" app uses (menu_style.js): the
- * bottom main menu with the red wave-glow marking, full-height graphite
- * panels, title + angled title rule, checkbox/radio/profileValue rows and
- * the small chevron back. The tabs and what they do stay VLights' own.
+ * page.js - VLights' centre-screen menu, drawn exactly the way the VClusters
+ * instrument menu is (apps/vclusters/page.js): the chrome header strip with the
+ * angled silver rule and the page title, the left rail and its notch on the
+ * landing, the bottom main menu with icons over labels, the hero title with
+ * italic detail lines and the framed preview square on the right, and the
+ * sub-pages' full-height graphite panel of wave-glow rows with the split line
+ * and the right-hand preview column. The content stays VLights' own.
  *
- *   new Page(ctx, core, { tabs: [...] }).start()
+ *   new Page(ctx, core, cfg).start()
  *   core: { get(k), set(k, v), lamps, parked(), demo(), play(name), stop() }
  */
+const path = require('path');
+const zlib = require('zlib');
 const G = require('./kit/gauges');
 const themes = require('./kit/themes');
+const rec = require('./kit/record');
 const menuStyle = require('./menu_style');
 
+// the painted car artwork for the preview squares, baked by hand into artwork/*.json
+// ({ w, h, z: base64 deflated RGBA } - the same shape vclusters' previews.js inflates)
+const artPack = require('./kit/pack').open(path.join(__dirname, 'artwork'));
+const ART = {};
+function artwork(name) {
+    if (ART[name] !== undefined) return ART[name];
+    let out = null;
+    try {
+        const p = artPack.json(name + '.json');
+        if (p && p.z) {
+            const px = zlib.inflateSync(Buffer.from(p.z, 'base64'));
+            if (px.length === p.w * p.h * 4) {
+                const id = 0x49560010 + (name === 'rear' ? 1 : 0);
+                rec.setImage(id, p.w, p.h, px);
+                out = { id, w: p.w, h: p.h };
+            }
+        }
+    } catch (e) { out = null; }
+    ART[name] = out;
+    return out;
+}
+
 const W = 1600, H = 520;
+const INNER_SHIFT = W * 0.02;                    // 32
+const INNER_LEFT = 55 + INNER_SHIFT;             // 87
+const SETTINGS_SPLIT = 686 + INNER_SHIFT;        // 718
+const SETTINGS_ROW = 68, SETTINGS_DETAIL_ROW = 82;
+const SETTINGS_LABEL = 31, SETTINGS_SUMMARY = 23;
 const MENU_BOTTOM_INSET = 10;
+const RAIL = 76;                                 // the landing's left rail
+
 const MAIN_MENU = [
-    ['welcome', 'Welcome'],
-    ['shows', 'Shows'],
-    ['settings', 'Settings'],
+    ['welcome', 'Welcome', ['The lamp sweep when the engine starts']],
+    ['shows', 'Shows', ['G20 Show · Party']],
+    ['settings', 'Settings', ['The master switch · Sweep speed · Demo data']],
 ];
 const SHOW = {
+    g20: { name: 'G20 Show', desc: 'The 15 s rear-light choreography, strip by strip', dots: ['parkL', 'parkR', 'parkL', 'parkR', 'brake', 'reverse', 'brake'] },
     party: { name: 'Party', desc: 'Every lamp the body controller offers, in turn', dots: ['high', 'cornL', 'cornR', 'fog', 'indL', 'indR', 'parkL', 'parkR'] },
-    police: { name: 'Police', desc: 'High-beam bursts, like the warning strobe', dots: ['high', 'high', 'high', 'high', 'pause', 'pause'] },
-    alternate: { name: 'Alternate', desc: 'The cornering lights, side to side', dots: ['cornL', 'cornR'] },
-    flash: { name: 'Flash', desc: 'High beam and fog light, over and over', dots: ['high', 'fog'] },
 };
 
-// the kit's own chrome (header, bar) in BMW M red, to match the menus
+// the kit's own chrome in BMW M red, to match the menus
 Object.assign(themes.THEMES.m_tricolour, { sel: '#d31c34', selText: '#ffffff', accent2: '#ec5968', bg: '#050507' });
 
 class Page {
@@ -74,6 +106,14 @@ class Page {
         return o ? o[1] : String(v);
     }
 
+    /* ---------- the page title, in the chrome header strip ---------- */
+    pageTitle() {
+        if (!this.page) return 'VLights';
+        if (this.page === 'welcome') return this.viewMenu === 'speed' ? 'Sweep speed' : 'Welcome show';
+        if (this.page === 'shows') return 'Parked shows';
+        return { speed: 'Sweep speed', demo: 'Demo data' }[this.viewMenu] || 'Settings';
+    }
+
     /* ---------- drawing ---------- */
     render() {
         const cv = this.ctx.canvas(W, H);
@@ -82,6 +122,13 @@ class Page {
         const bottom = G.pageBottom(cv);
         G.frame(cv, this.ctx.theme(), [], -1);
         const panelBottom = bottom + 8 - MENU_BOTTOM_INSET;
+        const title = this.pageTitle();
+        if (this.ctx.display) {
+            this.ctx.display.drawHeader = (chrome, geometry, sheet) =>
+                menuStyle.header(chrome, geometry, sheet && sheet.title || title);
+        } else if (this.ctx.ui && this.ctx.ui.text) {
+            this.ctx.ui.text('MAIN_TITLE', title);
+        }
         if (this.page === 'welcome') this.welcomePage(cv, panelBottom);
         else if (this.page === 'shows') this.showsPage(cv, panelBottom);
         else if (this.page === 'settings') this.settingsPage(cv, panelBottom);
@@ -89,45 +136,115 @@ class Page {
         return this.ctx.ui.image('MAIN_GFX', cv);
     }
 
-    /* ---------- the landing: the hero above the bottom main menu ---------- */
+    /* ---------- the landing: hero + preview square above the bottom main menu ---------- */
     landing(cv, bottom) {
-        const h = 110, w = W / MAIN_MENU.length, y = bottom + 8 - h;
+        const extra = Math.max(0, cv.extra || 0);
+        const navGrowth = 12;
+        const navHeight = 120 + navGrowth;               // 132
+        const h = navHeight + extra;
+        const left = RAIL;
+        const w = (W - left) / MAIN_MENU.length, y = bottom + 8 - navHeight;
+        const navTop = y;
         const focus = this.ctx.display && this.ctx.display.focusKey;
         const active = MAIN_MENU.find(([id]) => focus === 'tgt:menu:' + id);
         const selected = active ? active[0] : this.menuSelection;
-        this.carFront(cv, W - 880, Math.round((y - 300) / 2), 760, 280);
-        menuStyle.panel(cv, 0, y, W, h);
-        MAIN_MENU.forEach(([id, title], i) => {
-            const x = i * w, center = x + w / 2;
+        const entry = MAIN_MENU.find(([id]) => id === selected) || MAIN_MENU[0];
+
+        this.drawRail(cv, bottom);
+
+        // the hero: the big title and its italic detail lines
+        const summaryX = left + 88;
+        const titleY = Math.max(120, navTop * 0.40);
+        cv.text('VLights', summaryX, titleY, 72, menuStyle.text, { font: 'bold', literal: true });
+        entry[2].forEach((line, i) => cv.text(line, summaryX, titleY + 47 + i * 36, 28,
+            menuStyle.secondary, menuStyle.italic));
+
+        // the framed preview square on the right, the car front with its lamps inside
+        const size = Math.min(312, navTop - 54);
+        const right = W - 56;
+        const sx = right - size, sy = Math.max(16, (navTop - size) / 2);
+        cv.fillRect(sx, sy, size, size, '#33343a');
+        cv.fillRect(sx + 1, sy + 1, size - 2, size - 2, '#0d1017');
+        this.artIn(cv, 'front', sx, sy, size);
+
+        // the bottom main menu
+        menuStyle.panel(cv, left, y, W - left, h);
+        MAIN_MENU.forEach(([id, label], i) => {
+            const x = left + i * w, center = x + w / 2;
             menuStyle.row(cv, x, y, w, h, selected === id);
-            icon(cv, id, center, y + 40, 1.5, menuStyle.text);
-            cv.text(title, center, y + 86, 27, menuStyle.text, Object.assign({ align: 'center' }, menuStyle.font));
+            const contentY = y + navGrowth / 2;
+            icon(cv, id, center, contentY + 40, 1.5, menuStyle.text);
+            cv.text(label, center, contentY + 94, 30, menuStyle.text,
+                Object.assign({ align: 'center' }, menuStyle.font));
             cv.target(x, y, w, h, () => {
                 this.menuSelection = id;
                 this.page = id;
                 this.viewMenu = null;
-                this.focus(id === 'welcome' ? 'play' : id === 'shows' ? 'show:party' : 'armed');
+                this.focus(id === 'welcome' ? 'play' : id === 'shows' ? 'show:g20' : 'armed');
                 this.kick();
             }, 'menu:' + id, 0, true);
         });
-        cv.fillRect(0, y, W, 1, '#8e929b');
+        cv.fillRect(left, y, W - left, 1, '#8e929b');
+    }
+
+    /* ---------- the left rail: gradient, a small car, the angled edge notch ---------- */
+    drawRail(cv, bottom) {
+        const top = cv.chrome ? 0 : 6;
+        const height = bottom + 8 - top;
+        if (this.ctx.display && cv.chrome) {
+            this.ctx.display.drawSidebar = (chrome, width, stop, sbottom) =>
+                rail(chrome, width, stop, sbottom);
+        } else {
+            rail(cv, RAIL, top, bottom + 8);
+        }
+        function rail(c, width, rtop, rbottom) {
+            const h2 = rbottom - rtop;
+            if (width <= 0 || h2 <= 0) return;
+            c.gradientRect(0, rtop, width, h2, [[0, '#16171b'], [0.55, '#121317'], [1, '#101115']]);
+            const mid = rtop + h2 / 2 + rbottom * 0.07;
+            // a small car-front glyph in the rail's middle
+            const cx = width / 2, cy = mid;
+            c.strokeRoundRect(cx - 16, cy - 10, 32, 20, 6, 1.6, '#848b96');
+            c.strokeRoundRect(cx - 11, cy - 15, 22, 8, 4, 1.6, '#848b96');
+            c.fillRect(cx - 13, cy - 3, 7, 4, '#c7ccd3');
+            c.fillRect(cx + 6, cy - 3, 7, 4, '#c7ccd3');
+            const edge = width - 2;
+            c.quad([[edge - 8, mid - 54], [edge, mid - 47], [edge, mid + 47], [edge - 8, mid + 54]], '#848b96');
+            c.quad([[edge - 7, mid - 51], [edge - 2, mid - 46], [edge - 2, mid + 46], [edge - 7, mid + 51]], '#c7ccd3');
+            c.fillRect(edge - 6, mid - 46, 2, 92, '#e7e9ed');
+            c.fillRect(edge - 5, mid - 10, 2, 20, '#30343b');
+        }
     }
 
     /* ---------- shared OEM page chrome ---------- */
-    /** The small back chevron, the same one the VClusters menus draw. */
+    /** The small back chevron in the left margin, chrome-aware like VClusters'. */
     drawMenuBack(cv) {
-        const x = 58, y = 258 + H * 0.08;
-        cv.line(x + 12, y - 12, x, y, 3, '#d5d8df');
-        cv.line(x, y, x + 12, y + 12, 3, '#d5d8df');
-        cv.target(x - 10, y - 29, 62, 58, () => this.backFromMenu(), 'menu-back', 0);
+        const y = 258 + H * 0.08;                       // 299.6 logical
+        const place = cv.chrome && cv.place;
+        const width = place ? place.w : W;
+        const screenX = (place ? 24 : 14) + width * 0.04;
+        const scale = place ? place.scale : 1;
+        const origin = place ? place.ox : 0;
+        const x = (screenX - origin) / scale;
+        const chevron = (canvas, tip, center) => {
+            canvas.line(tip + 18, center - 17, tip, center, 4, '#d5d8df');
+            canvas.line(tip, center, tip + 18, center + 17, 4, '#d5d8df');
+        };
+        if (place && this.ctx.display) {
+            this.ctx.display.drawBackIndicator = (chrome, current) =>
+                chevron(chrome, screenX, y * current.scale + current.oy);
+        } else chevron(cv, x, y);
+
+        const left = (Math.max(0, screenX - 34) - origin) / scale;
+        const right = Math.max(x + 22 / scale, Math.min(INNER_LEFT - 10, x + 58 / scale));
+        cv.target(left, y - 48 / scale, right - left, 96 / scale, () => this.backFromMenu(), 'menu-back', 0, true);
     }
-    /** A page: title + angled rule, the full-height left panel and its split line. */
-    pageFrame(cv, panelBottom, title) {
-        const left = 80, top = 119, split = 656, right = W - 48;
+    /** A sub-page's frame: the full-height left panel, the split line, the back chevron. */
+    pageFrame(cv, panelBottom) {
+        const left = INNER_LEFT, split = SETTINGS_SPLIT, right = W - 48;
         const x = left - 10, width = split - x - 27;
+        const top = cv.chrome ? 38 : 6;
         menuStyle.panel(cv, x, top, width, panelBottom - top);
-        cv.text(title, left, 73, 36, menuStyle.text, menuStyle.font);
-        menuStyle.titleRule(cv, left, 94, right - left);
         cv.fillRect(split, top, 1, panelBottom - top, '#30343c');
         this.drawMenuBack(cv);
         return { left, top, split, right, x, width };
@@ -142,16 +259,16 @@ class Page {
         let tx = x + 21;
         const mid = y + height / 2;
         if (opts.check !== undefined) {
-            menuStyle.checkbox(cv, x + 21, mid - 11, opts.check);
-            tx += 32;
+            menuStyle.checkbox(cv, x + 21, mid - 13, opts.check);
+            tx += 38;
         }
         if (opts.radio !== undefined) {
-            menuStyle.radio(cv, x + 31, mid, opts.radio);
-            tx += 32;
+            menuStyle.radio(cv, x + 33, mid, opts.radio);
+            tx += 38;
         }
-        cv.text(label, tx, opts.sub ? y + 28 : mid + 9, 27, menuStyle.text, menuStyle.font);
-        if (opts.sub) cv.text(opts.sub, tx, y + 51, 20, menuStyle.secondary, menuStyle.font);
-        if (opts.value) menuStyle.profileValue(cv, x + width - 146, mid - 17, 123, opts.value);
+        cv.text(label, tx, mid + (opts.sub ? -5 : 10), SETTINGS_LABEL, menuStyle.text, menuStyle.font);
+        if (opts.sub) cv.text(opts.sub, tx, mid + 22, SETTINGS_SUMMARY, menuStyle.secondary, menuStyle.font);
+        if (opts.value) menuStyle.profileValue(cv, x + width - 165, mid - 20, 142, opts.value);
         if (opts.next) {
             const px = x + width - 20, py = opts.sub ? y + height - 12 : mid + 4;
             const tip = opts.sub ? [px + 7, py - 7] : [px + 7, py - 4];
@@ -168,34 +285,47 @@ class Page {
     optionRows(cv, x, top, width, key, parentId) {
         const s = this.item(key), cur = this.get(key);
         ((s && s.options) || []).forEach(([id, label], i) => {
-            this.row(cv, x, top + i * 53, width, 53, 'option:' + id, label, { radio: id === cur }, () => {
+            this.row(cv, x, top + i * 63, width, 63, 'option:' + id, label, { radio: id === cur }, () => {
                 this.set(key, id);
                 this.openViewMenu(null, parentId);
             });
         });
     }
-    /** The right column: a section description plus the live car-front preview. */
-    preview(cv, split, top, right, panelBottom, description, dots, runId) {
+    /** The artwork centred in its square, as wide as the frame allows. */
+    artIn(cv, name, sx, sy, size) {
+        const art = artwork(name);
+        if (!art) return;
+        const aw = size - 16, ah = art.h * aw / art.w;
+        cv.image(art.id, sx + 8, sy + (size - ah) / 2, aw, ah);
+    }
+    /** The right column: a description line plus the framed artwork preview. */
+    preview(cv, split, top, right, panelBottom, description, dots, runId, art) {
         const previewX = split + 37;
         cv.text(description, previewX, top + 34, 28, menuStyle.secondary, menuStyle.font);
-        const cw = Math.min(760, right - previewX), cx = previewX + (right - previewX - cw) / 2;
-        this.carFront(cv, cx, top + 62, cw, Math.max(120, panelBottom - top - 62 - 40), runId ? null : dots);
+        const size = Math.min(312, panelBottom - (top + 62) - 8 - 40, right - previewX);
+        const sx = (previewX + right - size) / 2;
+        const sy = top + 62 + (panelBottom - 8 - (top + 62) - size - 34) / 2;
+        cv.fillRect(sx, sy, size, size, '#33343a');
+        cv.fillRect(sx + 1, sy + 1, size - 2, size - 2, '#0d1017');
+        this.artIn(cv, art || 'front', sx, sy, size);
+        if (runId) cv.text(runId.toUpperCase(), sx + size / 2, sy + size - 24, 15,
+            '#ec5968', Object.assign({ align: 'center', spacing: 3 }, menuStyle.font));
         if (dots) this.dots(cv, previewX, panelBottom - 18, dots, runId != null);
     }
 
     /* ---------- Welcome ---------- */
     welcomePage(cv, panelBottom) {
-        const f = this.pageFrame(cv, panelBottom, this.viewMenu === 'speed' ? 'Sweep speed' : 'Welcome show');
+        const f = this.pageFrame(cv, panelBottom);
         const playing = this.core.lamps.playing;
         if (this.viewMenu === 'speed') {
             this.optionRows(cv, f.x, f.top, f.width, 'showSpeed', 'speed');
         } else {
             const running = playing === 'welcome';
-            this.row(cv, f.x, f.top, f.width, 57, 'play', playing ? (running ? 'Stop the show' : 'Stop ' + playing) : 'Play now',
+            this.row(cv, f.x, f.top, f.width, SETTINGS_ROW, 'play', playing ? (running ? 'Stop the show' : 'Stop ' + playing) : 'Play now',
                 { value: playing ? 'STOP' : 'PLAY' }, () => { playing ? this.core.stop() : this.core.play('welcome'); });
-            this.row(cv, f.x, f.top + 57, f.width, 57, 'engine', 'Play when the engine starts',
+            this.row(cv, f.x, f.top + SETTINGS_ROW, f.width, SETTINGS_ROW, 'engine', 'Play when the engine starts',
                 { check: this.get('welcomeOn') === true }, () => this.set('welcomeOn', !this.get('welcomeOn')));
-            this.row(cv, f.x, f.top + 114, f.width, 72, 'speed', 'Sweep speed',
+            this.row(cv, f.x, f.top + SETTINGS_ROW * 2, f.width, SETTINGS_DETAIL_ROW, 'speed', 'Sweep speed',
                 { sub: this.optLabel('showSpeed', this.get('showSpeed')), next: true }, () => this.openViewMenu('speed', 'option:' + this.get('showSpeed')));
         }
         const focus = ((this.ctx.display && this.ctx.display.focusKey) || '').replace(/^tgt:view:/, '');
@@ -214,35 +344,34 @@ class Page {
 
     /* ---------- Shows ---------- */
     showsPage(cv, panelBottom) {
-        const f = this.pageFrame(cv, panelBottom, 'Parked shows');
+        const f = this.pageFrame(cv, panelBottom);
         const playing = this.core.lamps.playing;
         const keys = Object.keys(SHOW);
         keys.forEach((id, i) => {
-            this.row(cv, f.x, f.top + i * 72, f.width, 72, 'show:' + id, SHOW[id].name,
+            this.row(cv, f.x, f.top + i * SETTINGS_DETAIL_ROW, f.width, SETTINGS_DETAIL_ROW, 'show:' + id, SHOW[id].name,
                 { sub: SHOW[id].desc, radio: playing === id }, () => {
                     playing === id ? this.core.stop() : this.core.play(id);
                 });
         });
         const focus = ((this.ctx.display && this.ctx.display.focusKey) || '').replace(/^tgt:view:show:/, '');
-        const id = playing || (SHOW[focus] ? focus : keys[0]), card = SHOW[id];
+        const id = playing === 'welcome' ? keys[0] : playing || (SHOW[focus] ? focus : keys[0]), card = SHOW[id];
         this.preview(cv, f.split, f.top, f.right, panelBottom,
-            playing === id ? card.name + ' is running.' : card.desc, card.dots, playing === id ? id : null);
+            playing === id ? card.name + ' is running.' : card.desc, card.dots, playing === id ? id : null, 'rear');
     }
 
     /* ---------- Settings ---------- */
     settingsPage(cv, panelBottom) {
-        const titles = { speed: 'Sweep speed', demo: 'Demo data' };
-        const f = this.pageFrame(cv, panelBottom, titles[this.viewMenu] || 'Settings');
+        const f = this.pageFrame(cv, panelBottom);
         if (this.viewMenu === 'speed' || this.viewMenu === 'demo') {
             this.optionRows(cv, f.x, f.top, f.width, this.viewMenu === 'speed' ? 'showSpeed' : 'demo', this.viewMenu);
         } else {
-            this.row(cv, f.x, f.top, f.width, 57, 'armed', 'Light shows (master switch)',
+            this.row(cv, f.x, f.top, f.width, SETTINGS_ROW, 'armed', 'Light shows (master switch)',
                 { check: this.get('armed') === true }, () => this.set('armed', !this.get('armed')));
-            this.row(cv, f.x, f.top + 57, f.width, 57, 'engine', 'Welcome show on engine start',
+            this.row(cv, f.x, f.top + SETTINGS_ROW, f.width, SETTINGS_ROW, 'engine', 'Welcome show on engine start',
                 { check: this.get('welcomeOn') === true }, () => this.set('welcomeOn', !this.get('welcomeOn')));
-            this.row(cv, f.x, f.top + 114, f.width, 72, 'speed', 'Sweep speed',
+            this.row(cv, f.x, f.top + SETTINGS_ROW * 2, f.width, SETTINGS_DETAIL_ROW, 'speed', 'Sweep speed',
                 { sub: this.optLabel('showSpeed', this.get('showSpeed')), next: true }, () => this.openViewMenu('speed', 'option:' + this.get('showSpeed')));
-            this.row(cv, f.x, f.top + 186, f.width, 72, 'demo', 'Demo data',
+            this.row(cv, f.x, f.top + SETTINGS_ROW * 2 + SETTINGS_DETAIL_ROW, f.width, SETTINGS_DETAIL_ROW, 'demo', 'Demo data',
                 { sub: this.optLabel('demo', this.get('demo')), next: true }, () => this.openViewMenu('demo', 'option:' + this.get('demo')));
         }
         const focus = ((this.ctx.display && this.ctx.display.focusKey) || '').replace(/^tgt:view:/, '');
@@ -255,8 +384,8 @@ class Page {
         const desc = descriptions[this.viewMenu] || descriptions[focus]
             || 'The shows speak UDS to the body controller.';
         this.preview(cv, f.split, f.top, f.right, panelBottom, desc, null);
-        cv.text('A lamp is always lit by the car itself, for at most', f.split + 37, panelBottom - 70, 22, menuStyle.secondary, menuStyle.font);
-        cv.text('150 ms - nothing can stay on if the app stops mid-show.', f.split + 37, panelBottom - 40, 22, menuStyle.secondary, menuStyle.font);
+        cv.text('Every lamp is timed by the car itself and extinguishes itself,', f.split + 37, panelBottom - 70, 22, menuStyle.secondary, menuStyle.font);
+        cv.text('so nothing can stay on if the app stops mid-show.', f.split + 37, panelBottom - 40, 22, menuStyle.secondary, menuStyle.font);
     }
 
     /* ---------- shared drawings ---------- */
@@ -266,35 +395,6 @@ class Page {
             const c = fn === 'pause' ? '#ffffff14' : run && this.core.lamps.step === fn ? '#ffffff' : '#e3536490';
             cv.circle(x + i * 22, y, fn === 'pause' ? 3 : 5, c);
         });
-    }
-    /** The car's front as thin strokes; the lamps glow while a show runs (or by a preset list). */
-    carFront(cv, x, y, w, h, preview) {
-        const cx = x + w / 2, cy = y + h / 2 - 6, sc = w / 620;
-        const playing = this.core.lamps.playing;
-        cv.strokeRoundRect(cx - 262 * sc, cy - 40 * sc, 524 * sc, 80 * sc, 34 * sc, 2, '#ffffff22');
-        cv.strokeRoundRect(cx - 200 * sc, cy - 70 * sc, 400 * sc, 36 * sc, 18 * sc, 2, '#ffffff1a');
-        const lamp = (lx, ly, lw, lh, on, col) => {
-            const c = on ? col : '#ffffff12';
-            cv.roundRect(cx + lx * sc - lw * sc / 2, cy + ly * sc - lh * sc / 2, lw * sc, lh * sc, lh * sc / 2, c);
-            if (on) cv.strokeRoundRect(cx + lx * sc - lw * sc / 2, cy + ly * sc - lh * sc / 2, lw * sc, lh * sc, lh * sc / 2, 2, '#ffffff');
-        };
-        const step = preview ? preview[Math.floor(Date.now() / 300) % preview.length]
-            : playing ? this.core.lamps.step : null;
-        const on = (names) => step && names.indexOf(step) >= 0;
-        lamp(-216, -6, 72, 24, on(['high']), '#5aa2ff');          // headlights: high beam
-        lamp(216, -6, 72, 24, on(['high']), '#5aa2ff');
-        lamp(-180, -6, 16, 24, on(['parkL']), '#8fd0ff');         // parking strips, inner edge
-        lamp(180, -6, 16, 24, on(['parkR']), '#8fd0ff');
-        lamp(-256, -4, 10, 20, on(['cornL']), '#dfe8ff');         // cornering lights, outer edge
-        lamp(256, -4, 10, 20, on(['cornR']), '#dfe8ff');
-        lamp(-230, 33, 34, 9, on(['fog']), '#cfe4ff');            // fog lamps, low in the bumper
-        lamp(230, 33, 34, 9, on(['fog']), '#cfe4ff');
-        lamp(-146, 24, 30, 11, on(['indL']), '#e0a340');          // indicators
-        lamp(146, 24, 30, 11, on(['indR']), '#e0a340');
-        lamp(0, 8, 190, 13, on(['brake', 'rearFog', 'reverse', 'ess']),
-            step === 'reverse' ? '#e8ecf2' : step === 'rearFog' ? '#c02828' : step === 'ess' ? '#ff3b3b' : '#e05555');
-        if (playing) cv.text(playing === 'welcome' ? 'WELCOME' : playing.toUpperCase(), cx, y + 34, 15,
-            '#ec5968', Object.assign({ align: 'center', spacing: 3 }, menuStyle.font));
     }
 }
 

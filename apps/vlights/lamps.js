@@ -34,14 +34,45 @@ const MAX_MS = 30000;                                    // hard cap, whatever t
 const WELCOME = ['parkL', 'parkR', 'indL', 'indR', 'indL', 'indR', 'cornL', 'cornR', 'high', 'brake', 'parkL', 'parkR'];
 // every function the body controller offers, in turn (the party cycle)
 const PARTY = ['high', 'cornL', 'cornR', 'fog', 'indL', 'indR', 'parkL', 'parkR', 'brake', 'reverse', 'rearFog', 'ess'];
+// the G20 rear-light choreography, transcribed frame by frame from the reference clip:
+// an absolute timeline - [ms from the start, function, ticks lit]. Writes go out at their
+// exact moments whatever the transport latency, so the show lands the same on the bench and
+// in the car. The tail strips alternate left/right (parkL/parkR), the full-width blasts with
+// the centre brake light are the brake function, the white winks are the reversing lamps.
+// Long blasts ask for more than the usual 15 ticks - the lamp still extinguishes itself, so
+// nothing can stay lit past the end of the show.
+const G20 = [
+    // fast side-to-side chase x3, then the first full blast with the centre brake light
+    [1200, 'parkL', 18], [1430, 'parkR', 17], [1660, 'parkL', 15], [1880, 'parkR', 15],
+    [2100, 'parkL', 14], [2290, 'parkR', 12],
+    [2530, 'brake', 35],
+    // slow side-to-side x2 (no centre brake), then the second blast
+    [3230, 'parkL', 20], [3600, 'parkR', 28], [4060, 'parkL', 20], [4400, 'parkR', 23],
+    [5000, 'brake', 45],
+    // the long white wink of the reversing lamps
+    [6180, 'reverse', 80],
+    // fast chase x6, closed by a brake accent
+    [6980, 'parkL', 15], [7160, 'parkR', 15], [7330, 'parkL', 15], [7510, 'parkR', 17],
+    [7690, 'parkL', 17], [7890, 'parkR', 20],
+    [8230, 'brake', 27],
+    // slow chase x2 starting from the right
+    [9460, 'parkR', 20], [9860, 'parkL', 23], [10300, 'parkR', 17], [10660, 'parkL', 12],
+    // the big sustained blast
+    [10760, 'brake', 75],
+    // three reversing-lamp pulses
+    [11930, 'reverse', 15], [12260, 'reverse', 15], [12530, 'reverse', 15],
+    // the finale: left flash, full blast, right flash
+    [12640, 'parkL', 13], [12770, 'brake', 20], [12910, 'parkR', 13],
+];
 const SHOWS = {
     welcome: { seq: WELCOME, ms: 9000, label: 'Welcome' },
     party: { seq: PARTY, ms: 15000, label: 'Party' },
     police: { seq: ['high', 'high', 'high', 'high', 'pause', 'pause'], ms: 15000, label: 'Police' },
     alternate: { seq: ['cornL', 'cornR'], ms: 15000, label: 'Alternate' },
     flash: { seq: ['high', 'fog'], ms: 15000, label: 'Flash' },
+    g20: { script: G20, ms: 15000, label: 'G20 Show' },
 };
-const SHOW_NAMES = { welcome: 'Welcome', party: 'Party', police: 'Police', alternate: 'Alternate', flash: 'Flash' };
+const SHOW_NAMES = { welcome: 'Welcome', party: 'Party', police: 'Police', alternate: 'Alternate', flash: 'Flash', g20: 'G20 Show' };
 
 const hex = (b) => (b || []).map((x) => (x < 16 ? '0' : '') + x.toString(16).toUpperCase()).join(' ');
 
@@ -91,7 +122,24 @@ class Lamps extends EventEmitter {
         try {
             const r = await this._ask(BDC, 0x10, [0x03]);
             if (!r || r[0] !== 0x50) { end = [what + ': the body controller refused the diagnostic session', 'warn']; return; }
-            while (!this._stop) {
+            if (show.script) {
+                // an absolute timeline: every write goes out at its own moment from the start,
+                // however long the transport takes - the BDC itself times the lamps (ticks x 10 ms)
+                for (const [at, fn, ticks] of show.script) {
+                    while (!this._stop && this.now() - t0 < at) await this.sleep(Math.min(60, at - (this.now() - t0)));
+                    if (this._stop) break;
+                    const why = this.allowed(name);
+                    if (why) { end = [what + ' stopped: ' + why, 'warn']; break; }
+                    this.step = fn;
+                    const res = await this._fn(fn, ticks);
+                    used[fn] = true;
+                    if (res !== true) { end = [what + ' stopped: refused (' + res + ')', 'warn']; break; }
+                    if (step === 0) this._say(what + ' on', 'ok');
+                    step++;
+                }
+                if (!end && !this._stop) end = [what + ' done (' + Math.round((this.now() - t0) / 1000) + ' s)', 'dim'];
+            }
+            while (!end && !this._stop && !show.script) {
                 const why = this.allowed(name);
                 if (why) { end = [what + ' stopped: ' + why, 'warn']; break; }
                 if (this.now() - t0 > ms || (name === 'welcome' && step >= show.seq.length)) {

@@ -158,7 +158,7 @@ const toPages = (x) => pages.forEach((w) => w.send(x));
 
 /* ---------------- http: the page, /bg, /ws (this computer only: 127.0.0.1, Host and Origin checked) ---------------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-    '.wasm': 'application/wasm', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.map': 'application/json' };
+    '.wasm': 'application/wasm', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.map': 'application/json', '.webp': 'image/webp' };
 // another site's page in the browser (Origin) or a DNS name pointed at 127.0.0.1 (Host) gets nothing
 const ours = (req) => HOSTS.indexOf(String(req.headers.host)) >= 0 && (!req.headers.origin || HOSTS.some((h) => req.headers.origin === 'http://' + h));
 const server = http.createServer((req, res) => {
@@ -233,13 +233,16 @@ server.on('upgrade', (req, sock, head) => {
     ws.send({ t: 'hello', apps: listApps(), titles: appTitles(), app: appId, bg: !!BG, touch: Touch.on,
         cluster: CLUSTER_URL,
         // which apps draw through cluster-render: they get the embedded cluster preview under the screen
-        clusterApps: listApps().filter(usesClusterRenderer) });
+        clusterApps: listApps().filter(usesClusterRenderer),
+        // which apps get the car preview strip (the outside lamps) under the screen
+        carApps: listApps().filter(usesCarPreview) });
     if (App.spec) ws.send({ t: 'spec', spec: App.spec, values: App.values });
     ws.send({ t: 'screens', stack: App.stack, closed: App.closed });
     ws.send(App.status);
     ws.send({ t: 'log', lines: App.log.slice(-300) });
     ws.send({ t: 'sigmode', mode: Sig.mode, v: Sig.v });
     ws.send({ t: 'ambientpreview', preview: AmbientPreview });
+    ws.send({ t: 'extlights', lamps: ExtLights.lamps, session: ExtLights.session });
     if (App.soft) ws.send({ t: 'soft', png: App.soft });
     replay(ws);
 });
@@ -571,6 +574,9 @@ const Sig = { mode: 'demo', v: { rpm: 900, speed: 0, coolant: 90, oil: 95, gear:
 let AmbientPreview = { on: true, slot: 4, zones: {
     upper: { rgb: [188, 74, 230], brightness: 76 }, lower: { rgb: [188, 74, 230], brightness: 76 },
 } };
+// the simulated car's outside lamps (hu-stub's BDC light functions): lit right now, for the car preview strip
+let ExtLights = { lamps: {}, session: 1 };
+const extLightsReset = () => { ExtLights = { lamps: {}, session: 1 }; toPages({ t: 'extlights', lamps: {}, session: 1 }); };
 const SIG_KEYS = ['rpm', 'speed', 'coolant', 'oil', 'gLong', 'gLat', 'torque'];
 function onPage(ws, m) {
     switch (m.t) {
@@ -655,6 +661,14 @@ function usesClusterRenderer(id) {
     try {
         const spec = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', id, 'app.json'), 'utf8'));
         return !!(spec.requires && spec.requires['cluster-render']);
+    } catch (e) { return false; }
+}
+
+/** app.json "carPreview": the page shows the car preview strip under the screen (the outside lamps the app's UDS writes light). */
+function usesCarPreview(id) {
+    try {
+        const spec = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', id, 'app.json'), 'utf8'));
+        return spec.carPreview === true;
     } catch (e) { return false; }
 }
 
@@ -750,7 +764,24 @@ function start(id) {
         // the user left the app (the page shows the HMI's app picker): a rebuilt app starts without opening, as one
         // the car restarts in the background; a newly chosen app opens
         App.opened = false;
-        const env = Object.assign({}, process.env, { MGU_RENDERD_SOCKET: sockAddr, MGU_EMU_CLOSED: App.closed && !App.openNext ? '1' : '' });
+        const env = Object.assign({}, process.env, {
+            MGU_RENDERD_SOCKET: sockAddr,
+            MGU_EMU_CLOSED: App.closed && !App.openNext ? '1' : '',
+            // the manual signal sliders feed these as real SOME/IP values, so the stub has to advertise them
+            // (the same set cluster_preview.js provides; demo-mode apps keep their own sim drive either way)
+            MGU_EMU_PROVIDES: [
+                'de.bmw.infotainment.vehicle.CDS',            // rpm, coolant/oil temps
+                'de.bmw.infotainment.vehicle.Vehicle2',       // speed
+                'de.bmw.infotainment.vehicle.CDS2',           // g-forces
+                'de.bmw.infrastructure.VehicleInformation',   // gear / drive stage
+                'de.bmw.infotainment.KombiIF',                // fuel litres + range km
+                'de.bmw.infotainment.vehicle.TPMS',           // tyre pressures + temps
+                'de.bmw.infrastructure.EnvironmentalInformation',
+                'de.bmw.infotainment.misc.MDrive',
+                'de.bmw.infrastructure.MileageSupreme',
+                'de.bmw.infotainment.resetlogic.ResetLogic3',
+            ].join(','),
+        });
         App.openNext = false;
         delete env.MGU_RENDERD_FILE;
         const ch = App.child = fork(path.join(__dirname, 'hu-stub.js'), [path.join(ROOT, 'dist', id), data], { cwd: data, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
@@ -771,6 +802,10 @@ function start(id) {
                     Sig.v.ambientSlot = Number(m.preview.slot);
                 toPages({ t: 'sigmode', mode: Sig.mode, v: Sig.v });
                 toPages({ t: 'ambientpreview', preview: AmbientPreview });
+            }
+            else if (m.t === 'extlights' && m.lamps) {
+                ExtLights = { lamps: m.lamps, session: m.session };
+                toPages({ t: 'extlights', lamps: m.lamps, session: m.session });
             }
             else if (m.t === 'spec') {
                 App.spec = m.spec; App.values = m.values;
@@ -795,6 +830,7 @@ function start(id) {
             if (App.child === ch || !App.child) loaded();
             if (App.child !== ch) return;
             App.child = null;
+            extLightsReset();               // the simulated car's controller went with the app: the lamps are out
             setStatus('exited', 'exit ' + (sig || code), id);
             appLog('error', 'emu: the app exited (' + (sig || 'code ' + code) + '); save a file or press Restart');
         });

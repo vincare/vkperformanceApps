@@ -99,6 +99,17 @@ The panel docks at the bottom, left or right (its own control at the top, or
   coolant, oil, torque, longitudinal and lateral g, and the gear. Manual values go to the app as
   the car's raw signal values (section 7 of the README), so `car.js` scales them as in the car.
 - **Settings:** the app's settings, applied at once. They are saved in `preview/emu/<id>/`.
+
+An app with `"carPreview": true` in its app.json (VLights) gets the car strip under the screen:
+the car's front and rear in a night scene, the outside lamps lighting as the app's UDS writes
+light them. The head-unit stub simulates the BDC's light functions (session, ticks x 10 ms,
+lamps out on their own) and the strip follows the live state: the rear is the performance app's
+painted artwork with its tail lamps as an additive layer (kit/tools/carpreview_assets.py bakes
+`kit/emu/web/car/rear-base.webp` + `rear-light.webp` out of it), the front is VLights' painted
+`BMW_FRONT-VIEW.png` the same way: `front-base.webp` with the angel-eye strips dark, their
+emission per side in `front-drl-l/r.webp`, and the other lamps as baked glow overlays
+(`front-high/indl/indr/cornl/cornr/fog.webp`). `/cartest.html` is a lamp-by-lamp test stand
+driving the strip directly.
 - **Log:** the app's log, the builds and the renderer's messages.
 
 ### Touch routing
@@ -134,8 +145,9 @@ exactly at every size.
   panel stands in for them.
 - Frame times are your computer's GPU and CPU, not the car's. The head unit's GPU needs about
   1 ms a frame; test the frame rate on the car.
-- Signals come at 20 Hz without the car's timing or gaps, and nothing answers diagnostics (UDS)
-  or other SOME/IP calls: Fault Scanner and eDrive's live values show their no-answer states.
+- Signals come at 20 Hz without the car's timing or gaps. Diagnostics answers only what the
+  stub simulates: the ambient-light modules' DIDs (MoreAmbients) and the BDC's workshop light
+  functions (VLights) - everything else draws its no-answer state, as do the other SOME/IP calls.
 - No video frames, and no apps that use mgu-render's display bridge (DBR1).
 - A large app such as Doom takes a few seconds to build after a save.
 
