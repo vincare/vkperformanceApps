@@ -249,24 +249,28 @@ class Page {
         // drawn full-width on the canvas, the chrome just stops blacking the column out
         // the bottom main menu reaches into the left margin column, panel and silver line
         // continuous to the screen's edge; the column above the strip stays black
+        const firstSel = selected === MAIN_MENU[0][0];
+        const x0l = cv.place ? -cv.place.ox / cv.place.scale - 2 : 0;
         if (this.ctx.display && cv.chrome && cv.place) {
             const stripY = Math.round(y * cv.place.scale + cv.place.oy);
             const stripH = Math.round(h * cv.place.scale);
+            const waveW = Math.round((w - x0l) * cv.place.scale);
             this.ctx.display.drawSidebar = (chrome, width, ctop, cbottom) => {
                 chrome.fillRect(0, ctop, width, Math.max(0, stripY - ctop), '#000000');
                 chrome.gradientRect(0, stripY, width, stripH, [[0, '#151619'], [0.57, '#121317'], [1, '#101014']]);
+                if (firstSel) {
+                    chrome.image(0x48520001, 0, stripY, waveW, stripH);
+                    chrome.fillRect(0, stripY + stripH - 5, width, 3, '#e0283b25');
+                    chrome.fillRect(0, stripY + stripH - 2, width, 2, '#e1374b');
+                }
                 chrome.fillRect(0, stripY, width, 1, '#8e929b');
                 if (stripY + stripH < cbottom) chrome.fillRect(0, stripY + stripH, width, cbottom - stripY - stripH, '#000000');
             };
         }
         menuStyle.panel(cv, left, y, W - left, h);
         MAIN_MENU.forEach(([id, label], i) => {
-            const x = left + i * w, center = x + w / 2;
+            const x = left + i * w;
             menuStyle.row(cv, x, y, w, h, selected === id);
-            const contentY = y + navGrowth / 2;
-            icon(cv, id, center, contentY + 40, 1.5, menuStyle.text);
-            cv.text(label, center, contentY + 94, 30, menuStyle.text,
-                Object.assign({ align: 'center' }, menuStyle.font));
             cv.target(x, y, w, h, () => {
                 this.menuSelection = id;
                 this.page = id;
@@ -274,6 +278,14 @@ class Page {
                 this.focus(id === 'welcome' ? 'play' : id === 'shows' ? 'show:g20' : 'armed');
                 this.kick();
             }, 'menu:' + id, 0, true);
+        });
+        if (firstSel) cv.image(0x48520001, x0l, y, w - x0l, h);
+        MAIN_MENU.forEach(([id, label], i) => {
+            const x = left + i * w, center = x + w / 2;
+            const contentY = y + navGrowth / 2;
+            icon(cv, id, center, contentY + 40, 1.5, menuStyle.text);
+            cv.text(label, center, contentY + 94, 30, menuStyle.text,
+                Object.assign({ align: 'center' }, menuStyle.font));
         });
         cv.fillRect(left, y, W - left, 1, '#8e929b');
     }
