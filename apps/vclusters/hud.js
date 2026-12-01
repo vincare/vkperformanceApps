@@ -310,6 +310,7 @@ const TICK_MS = 50;              // 20 Hz: shift bar and gauges (the "fps60" set
 const FAST_TICK_MS = 1000 / 60;
 const MTRACK_DEFAULT_SAMPLE_MS = 100;
 const MTRACK_GAUGE_EPSILON = 1 / 32000;
+const ANIM_KEY_TIMES = [0, 45, 90, 140, 200, 270, 350, 440];   // dense early, where the spring moves fastest
 const LATEST_GAUGE_POSITION = { latest: true };
 const MTRACK_LOAD_TIMEOUT_MS = 12000;
 const MTRACK_UPLOAD_CHECK_MS = 100;
@@ -1565,6 +1566,12 @@ class HudApp {
                 this.panelPreloadRefused = true;
                 this._releasePanelPreload();
                 this.log.warn('M-TRACK scene preload refused: ' + reason);
+                return;
+            }
+            if (op === 'animate') {
+                // An older cluster-render plays no keyframes: the needles fall back to per-tick updates.
+                if (!this.noAnim) this.log.warn('cluster-render refused an animation (' + reason + '); gauges fall back to per-tick updates');
+                this.noAnim = true;
                 return;
             }
             const w = this._widgetOf(ci, ref);
@@ -3789,6 +3796,57 @@ class HudApp {
         g.drawn = g.position;
     }
 
+    /**
+     * A motion gauge animated by cluster-render itself: each update projects the spring's path forward as
+     * keyframes (the renderer's "animate" op), so the needle sweeps at the renderer's own frame rate no
+     * matter how uneven the app's ticks are. Key times are dense early (where the spring moves fastest)
+     * and the first key is the current position, so replacing the animation mid-flight is seamless.
+     * Falls back to per-tick uniforms when the service refuses animations (this.noAnim).
+     */
+    _animGauge(x, name, target, now, ms, snap) {
+        if (this.noAnim) { this._liveGauge(x, name, target, now, ms, snap); return; }
+        const g = x.gauge || (x.gauge = { position: target, speed: 0, at: now });
+        const dt = Math.max(0, Math.min(50, now - g.at));
+        g.at = now;
+        // Shift snaps sweep fast instead of teleporting: the real engine speed falls over a few hundred
+        // milliseconds, so a brisk sweep is both sharper-looking and closer to the needle the car replaced.
+        const rate = snap ? 1 / 22 : 1 / Math.max(27, Math.min(60, ms / 3.2));
+        const offset = g.position - target;
+        if ((target < 0) !== (g.position < 0) || Math.abs(offset) <= MTRACK_GAUGE_EPSILON) {
+            g.position = target;
+            g.speed = 0;
+        } else if (dt) {
+            const speed = g.speed * offset > 0 ? 0 : g.speed; // reverse promptly after a shift or lift
+            const slope = speed + offset * rate;
+            const decay = Math.exp(-rate * dt);
+            const next = (offset + slope * dt) * decay;
+            if (next * offset <= 0) { g.position = target; g.speed = 0; }
+            else { g.position = target + next; g.speed = (speed - slope * rate * dt) * decay; }
+        }
+        // Project the spring forward from its state now. The math is the closed form of the same critically
+        // damped spring, so the keys match what per-tick integration would have drawn - except the renderer
+        // interpolates between them on every frame it composes.
+        const off0 = g.position - target;
+        const spd0 = g.speed * off0 > 0 ? 0 : g.speed;
+        const slope = spd0 + off0 * rate;
+        const crossing = Math.abs(off0) > MTRACK_GAUGE_EPSILON && slope * off0 < 0 ? -off0 / slope : -1;
+        const keys = [];
+        for (let i = 0; i < ANIM_KEY_TIMES.length; i++) {
+            const t = ANIM_KEY_TIMES[i];
+            let v;
+            if (crossing >= 0 && t >= crossing) v = target;
+            else v = target + (off0 + slope * t) * Math.exp(-rate * t);
+            keys.push([t, Math.round(v * 4096) / 4096]);
+        }
+        let sig = '';
+        for (let i = 0; i < keys.length; i++) sig += keys[i][1] + ',';
+        if (!snap && sig === g.sentKeys) return;
+        if (!snap && g.sentAt && now - g.sentAt < 33) return;   // fresh keys are already playing ahead
+        g.sentKeys = sig;
+        g.sentAt = now;
+        g.animId = x.c.animate(x.ref, { anim: g.animId, property: 'uniform', name: name, keys: keys, interp: 'linear' });
+    }
+
     /** Keep the filter for the other tach styles and text readouts. */
     _smoothRpm(now) {
         const test = this._testRpm(now);
@@ -4177,7 +4235,7 @@ class HudApp {
             const v = isNum(rpm) ? Math.min(1, Math.max(0, rpm / (w.max || 8000))) : 0;
             if (photo) {
                 const ms = (this.gaugeCadence.rpm || {}).ms || MTRACK_DEFAULT_SAMPLE_MS;
-                this._liveGauge(x, 'u_value', v, now, ms, force || !!this.layoutActivation || this.rpmSnapTick);
+                this._animGauge(x, 'u_value', v, now, ms, force || !!this.layoutActivation || this.rpmSnapTick);
                 return;
             }
             const shift = this._shift().now;
@@ -4218,7 +4276,7 @@ class HudApp {
                 const shiftSnap = changed && now - this.gaugeShiftAt <= 700 &&
                     x.markerShiftSnappedAt !== this.gaugeShiftAt;
                 if (shiftSnap) x.markerShiftSnappedAt = this.gaugeShiftAt;
-                this._liveGauge(x, 'u_level', isNum(v) ? lvl : -1, now, ms,
+                this._animGauge(x, 'u_level', isNum(v) ? lvl : -1, now, ms,
                     force || rescale || !!this.layoutActivation || shiftSnap);
                 return;
             }

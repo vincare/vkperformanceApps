@@ -42,7 +42,7 @@ const clients = new Set();          // ws sockets
 const replay = new Map();           // conn -> { ops:[], uniforms:Map, frames:Map }
 function replayFor(conn) {
     let R = replay.get(conn);
-    if (!R) { R = { ops: [], uniforms: new Map(), frames: new Map() }; replay.set(conn, R); }
+    if (!R) { R = { ops: [], uniforms: new Map(), frames: new Map(), anims: new Map() }; replay.set(conn, R); }
     return R;
 }
 let clientSeq = 0;
@@ -309,6 +309,20 @@ function onOp(conn, m) {
     } else if (m.op === 'uniform') {
         const L = layers.get(conn + ':' + m.ref);
         if (L) L.uniforms[m.name] = m.v.split(' ').map(Number);
+    } else if (m.op === 'animate') {
+        const L = layers.get(conn + ':' + m.ref);
+        if (L) {
+            if (!L.anims) L.anims = new Map();
+            const keys = String(m.keys || '').split(' ').filter(Boolean).map((tok) => {
+                const pair = tok.split(':');
+                return [Number(pair[0])].concat(String(pair[1] || '').split(',').map(Number));
+            }).filter((k) => k.length > 1 && isFinite(k[0]));
+            if (keys.length) L.anims.set(m.anim, { keys: keys, loop: !!m.loop, interp: m.interp || 'linear',
+                property: m.property, name: m.name, t0: performance.now() });
+        }
+    } else if (m.op === 'stop') {
+        const L = layers.get(conn + ':' + m.ref);
+        if (L && L.anims) L.anims.delete(m.anim);
     } else if (m.op === 'bind') {
         const L = layers.get(conn + ':' + m.ref);
         if (L) L.binds[m.sampler] = conn + ':' + m.asset;
@@ -362,6 +376,26 @@ function onFrame(conn, b) {
     dirty = true;
 }
 
+/* The renderer's animation curve at t ms after the op arrived: linear or step between the
+ * keys, the first before them, the last after them (or round again when looping). */
+function evalAnim(a, t) {
+    const keys = a.keys, first = keys[0], last = keys[keys.length - 1];
+    let tt = t;
+    if (a.loop && last[0] > 0) tt = t % last[0];
+    if (tt <= first[0]) return first.slice(1);
+    if (!a.loop && tt >= last[0]) return last.slice(1);
+    for (let i = 1; i < keys.length; i++) {
+        if (tt <= keys[i][0]) {
+            if (a.interp === 'step') return keys[i - 1].slice(1);
+            const span = keys[i][0] - keys[i - 1][0], f = span > 0 ? (tt - keys[i - 1][0]) / span : 1;
+            const out = [];
+            for (let j = 1; j < keys[i].length; j++) out.push(keys[i - 1][j] + (keys[i][j] - keys[i - 1][j]) * f);
+            return out;
+        }
+    }
+    return last.slice(1);
+}
+
 function drawLayer(L, dt) {
     if (!L.visible || L.w <= 0 || L.h <= 0) return;
     const isImg = L.kind === 'image' || L.kind === 'asset';
@@ -392,8 +426,16 @@ function drawLayer(L, dt) {
         if (sz) gl.uniform2f(sz, L.w, L.h);
         const op = uniform(prog, 'u_previewOpacity');
         if (op) gl.uniform1f(op, L.opacity);
-        for (const name in L.uniforms) {
-            const loc = uniform(prog, name), v = L.uniforms[name];
+        let uentries = L.uniforms;
+        if (L.anims && L.anims.size) {
+            uentries = Object.assign({}, L.uniforms);
+            L.anims.forEach((an) => {
+                if (an.property !== 'uniform' || !an.name) return;
+                uentries[an.name] = evalAnim(an, performance.now() - an.t0);
+            });
+        }
+        for (const name in uentries) {
+            const loc = uniform(prog, name), v = uentries[name];
             if (!loc || !v.length) continue;
             (v.length === 16 ? gl.uniformMatrix4fv(loc, false, v)
                 : [gl.uniform1f, gl.uniform2f, gl.uniform3f, gl.uniform4f][v.length - 1]).call(gl, loc, ...v);
@@ -509,10 +551,15 @@ function broadcast(data, binary, conn) {
             else F.tail.push(buf);   // every dirty rect matters: dropping any leaves the joiner's texture torn
         } else if (data.op && data.op.op === 'uniform') {
             R.uniforms.set(data.op.ref + ':' + data.op.name, JSON.stringify(data));
+        } else if (data.op && data.op.op === 'animate') {
+            R.anims.set(data.op.ref + ':' + data.op.anim, JSON.stringify(data));
+        } else if (data.op && data.op.op === 'stop') {
+            R.anims.delete(data.op.ref + ':' + data.op.anim);
         } else {
             if (data.op && data.op.op === 'drop') {                 // forget the dropped layer's queued state
                 const ref = data.op.ref;
                 for (const k of [...R.uniforms.keys()]) if (k.startsWith(ref + ':')) R.uniforms.delete(k);
+                for (const k of [...R.anims.keys()]) if (k.startsWith(ref + ':')) R.anims.delete(k);
                 R.frames.delete(ref);
             }
             R.ops.push(JSON.stringify(data));
@@ -677,6 +724,7 @@ server.on('upgrade', (req, sock) => {
     for (const R of replay.values()) {
         for (const s of R.ops) wsSend(sock, s, false);
         for (const s of R.uniforms.values()) wsSend(sock, s, false);
+        for (const s of R.anims.values()) wsSend(sock, s, false);
         for (const F of R.frames.values()) {
             if (F.full) wsSend(sock, F.full, true);
             for (const b of F.tail) wsSend(sock, b, true);

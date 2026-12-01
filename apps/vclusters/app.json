@@ -4,10 +4,11 @@
   "sideTitle": false,
   "title": "VClusters",
   "description": "VClusters: a BMW M3/M4 G80/G82-inspired digital instrument cluster with twin 0–8 rev blades, central gear and speed, M setup rows, side gauges, and the existing live vehicle data.",
-  "version": "1.1.69",
+  "version": "1.1.72",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "loggingId": "VCL1",
   "autostart": true,
+  "internet": true,
   "iconGlyph": "VCL",
   "mguHmi": [
     "ID7",
@@ -25,7 +26,9 @@
     },
     "de.bmw.infotainment.video.vehiclemodelprovider.VehicleModelProvider": {
       "currentModel": "rs",
-      "_methods": ["requestModelData"],
+      "_methods": [
+        "requestModelData"
+      ],
       "_optional": "BMW vehicle model metadata and format detection"
     },
     "de.bmw.dass.BeltContactSeatOccupancy": {
@@ -147,16 +150,128 @@
     }
   ],
   "settings": [
-    { "key": "hardwareBackButton", "label": "Physical BACK", "type": "number", "default": 0, "steps": [0, 1, 2, 3, 4, 5, 6, 7, 8], "hidden": true },
-    { "key": "powerScaleHp", "label": "Power scale", "type": "number", "default": 550, "aliases": {"536": 550}, "steps": [200, 250, 300, 350, 400, 450, 500, 550, 650, 800, 1000, 1200], "hidden": true },
-    { "key": "torqueScaleNm", "label": "Torque scale", "type": "number", "default": 640, "steps": [200, 300, 400, 500, 550, 600, 640, 750, 900, 1000, 1200, 1500], "hidden": true },
-    { "key": "clusterModePolicy", "label": "M-View Cluster", "type": "choice", "default": "selected", "options": [["all", "All driving modes"], ["selected", "Selected driving modes"]], "hidden": true },
-    { "key": "clusterModeEco", "label": "Eco", "type": "bool", "default": false, "hidden": true },
-    { "key": "clusterModeComfort", "label": "Comfort", "type": "bool", "default": false, "hidden": true },
-    { "key": "clusterModeSport", "label": "Sport", "type": "bool", "default": true, "hidden": true },
-    { "key": "clusterModeSportPlus", "label": "Sport Plus", "type": "bool", "default": true, "hidden": true },
-    { "key": "clusterModeSportIndividual", "label": "Sport Individual", "type": "bool", "default": true, "hidden": true },
-    { "key": "sportAmbient", "label": "Sport Mode Ambient", "type": "bool", "default": false, "hidden": true },
+    {
+      "key": "hardwareBackButton",
+      "label": "Physical BACK",
+      "type": "number",
+      "default": 0,
+      "steps": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "hidden": true
+    },
+    {
+      "key": "powerScaleHp",
+      "label": "Power scale",
+      "type": "number",
+      "default": 550,
+      "aliases": {
+        "536": 550
+      },
+      "steps": [
+        200,
+        250,
+        300,
+        350,
+        400,
+        450,
+        500,
+        550,
+        650,
+        800,
+        1000,
+        1200
+      ],
+      "hidden": true
+    },
+    {
+      "key": "torqueScaleNm",
+      "label": "Torque scale",
+      "type": "number",
+      "default": 640,
+      "steps": [
+        200,
+        300,
+        400,
+        500,
+        550,
+        600,
+        640,
+        750,
+        900,
+        1000,
+        1200,
+        1500
+      ],
+      "hidden": true
+    },
+    {
+      "key": "clusterModePolicy",
+      "label": "M-View Cluster",
+      "type": "choice",
+      "default": "selected",
+      "options": [
+        [
+          "all",
+          "All driving modes"
+        ],
+        [
+          "selected",
+          "Selected driving modes"
+        ]
+      ],
+      "hidden": true
+    },
+    {
+      "key": "clusterModeEco",
+      "label": "Eco",
+      "type": "bool",
+      "default": false,
+      "hidden": true
+    },
+    {
+      "key": "clusterModeComfort",
+      "label": "Comfort",
+      "type": "bool",
+      "default": false,
+      "hidden": true
+    },
+    {
+      "key": "clusterModeSport",
+      "label": "Sport",
+      "type": "bool",
+      "default": true,
+      "hidden": true
+    },
+    {
+      "key": "clusterModeSportPlus",
+      "label": "Sport Plus",
+      "type": "bool",
+      "default": true,
+      "hidden": true
+    },
+    {
+      "key": "clusterModeSportIndividual",
+      "label": "Sport Individual",
+      "type": "bool",
+      "default": true,
+      "hidden": true
+    },
+    {
+      "key": "sportAmbient",
+      "label": "Sport Mode Ambient",
+      "type": "bool",
+      "default": false,
+      "hidden": true
+    },
     {
       "key": "hudLayout",
       "hidden": true,
@@ -256,7 +371,9 @@
       "label": "Widget Selection Left",
       "type": "choice",
       "default": "none",
-      "aliases": { "bmw": "none" },
+      "aliases": {
+        "bmw": "none"
+      },
       "options": [
         [
           "none",
@@ -462,11 +579,11 @@
       "options": [
         [
           "us",
-          "mph, В°F, psi"
+          "mph, \u00d0\u2019\u00c2\u00b0F, psi"
         ],
         [
           "metric",
-          "km/h, В°C, bar"
+          "km/h, \u00d0\u2019\u00c2\u00b0C, bar"
         ]
       ]
     },
@@ -475,14 +592,32 @@
       "label": "Speed",
       "type": "choice",
       "default": "kmh",
-      "options": [["kmh", "km/h"], ["mph", "mph"]]
+      "options": [
+        [
+          "kmh",
+          "km/h"
+        ],
+        [
+          "mph",
+          "mph"
+        ]
+      ]
     },
     {
       "key": "distanceUnits",
       "label": "Distance",
       "type": "choice",
       "default": "km",
-      "options": [["km", "km"], ["mi", "mi"]]
+      "options": [
+        [
+          "km",
+          "km"
+        ],
+        [
+          "mi",
+          "mi"
+        ]
+      ]
     },
     {
       "key": "tempUnits",
@@ -496,11 +631,11 @@
         ],
         [
           "c",
-          "В°C"
+          "\u00d0\u2019\u00c2\u00b0C"
         ],
         [
           "f",
-          "В°F"
+          "\u00d0\u2019\u00c2\u00b0F"
         ]
       ]
     },
@@ -529,42 +664,124 @@
       "label": "Boost pressure",
       "type": "choice",
       "default": "bar",
-      "options": [["speed", "Match speed"], ["bar", "bar"], ["psi", "psi"], ["kpa", "kPa"]]
+      "options": [
+        [
+          "speed",
+          "Match speed"
+        ],
+        [
+          "bar",
+          "bar"
+        ],
+        [
+          "psi",
+          "psi"
+        ],
+        [
+          "kpa",
+          "kPa"
+        ]
+      ]
     },
     {
       "key": "tyrePressureUnits",
       "label": "Tyre pressure",
       "type": "choice",
       "default": "bar",
-      "options": [["speed", "Match speed"], ["bar", "bar"], ["psi", "psi"], ["kpa", "kPa"]]
+      "options": [
+        [
+          "speed",
+          "Match speed"
+        ],
+        [
+          "bar",
+          "bar"
+        ],
+        [
+          "psi",
+          "psi"
+        ],
+        [
+          "kpa",
+          "kPa"
+        ]
+      ]
     },
     {
       "key": "powerUnits",
       "label": "Power",
       "type": "choice",
       "default": "hp",
-      "options": [["hp", "hp"], ["kw", "kW"]]
+      "options": [
+        [
+          "hp",
+          "hp"
+        ],
+        [
+          "kw",
+          "kW"
+        ]
+      ]
     },
     {
       "key": "torqueUnits",
       "label": "Torque",
       "type": "choice",
       "default": "nm",
-      "options": [["nm", "Nm"], ["lbft", "lb-ft"]]
+      "options": [
+        [
+          "nm",
+          "Nm"
+        ],
+        [
+          "lbft",
+          "lb-ft"
+        ]
+      ]
     },
     {
       "key": "fuelConsumptionUnits",
       "label": "Fuel consumption",
       "type": "choice",
       "default": "l100",
-      "options": [["l100", "L/100 km"], ["mpgUS", "mpg (US)"], ["mpgUK", "mpg (UK)"], ["kmL", "km/L"]]
+      "options": [
+        [
+          "l100",
+          "L/100 km"
+        ],
+        [
+          "mpgUS",
+          "mpg (US)"
+        ],
+        [
+          "mpgUK",
+          "mpg (UK)"
+        ],
+        [
+          "kmL",
+          "km/L"
+        ]
+      ]
     },
     {
       "key": "fuelVolumeUnits",
       "label": "Fuel volume",
       "type": "choice",
       "default": "litres",
-      "options": [["litres", "L"], ["gallons", "US gal"], ["gallonsUK", "UK gal"]]
+      "options": [
+        [
+          "litres",
+          "L"
+        ],
+        [
+          "gallons",
+          "US gal"
+        ],
+        [
+          "gallonsUK",
+          "UK gal"
+        ]
+      ]
     },
     {
       "key": "timeZone",
@@ -834,9 +1051,70 @@
       "type": "bool",
       "default": true
     },
-    { "key": "mTrackShiftEnabled", "label": "M-TRACK Shift Lights", "type": "bool", "default": true, "hidden": true },
-    { "key": "mTrackShiftStart", "label": "Start RPM", "type": "number", "default": 5500, "steps": [2500, 2750, 3000, 3250, 3500, 3750, 4000, 4250, 4500, 4750, 5000, 5250, 5500, 5750, 6000, 6250, 6500, 6750, 7000, 7250], "hidden": true },
-    { "key": "mTrackShiftEnd", "label": "Flash at RPM", "type": "number", "default": 7000, "steps": [3500, 3750, 4000, 4250, 4500, 4750, 5000, 5250, 5500, 5750, 6000, 6250, 6500, 6750, 7000, 7250, 7500, 7750, 8000], "hidden": true },
+    {
+      "key": "mTrackShiftEnabled",
+      "label": "M-TRACK Shift Lights",
+      "type": "bool",
+      "default": true,
+      "hidden": true
+    },
+    {
+      "key": "mTrackShiftStart",
+      "label": "Start RPM",
+      "type": "number",
+      "default": 5500,
+      "steps": [
+        2500,
+        2750,
+        3000,
+        3250,
+        3500,
+        3750,
+        4000,
+        4250,
+        4500,
+        4750,
+        5000,
+        5250,
+        5500,
+        5750,
+        6000,
+        6250,
+        6500,
+        6750,
+        7000,
+        7250
+      ],
+      "hidden": true
+    },
+    {
+      "key": "mTrackShiftEnd",
+      "label": "Flash at RPM",
+      "type": "number",
+      "default": 7000,
+      "steps": [
+        3500,
+        3750,
+        4000,
+        4250,
+        4500,
+        4750,
+        5000,
+        5250,
+        5500,
+        5750,
+        6000,
+        6250,
+        6500,
+        6750,
+        7000,
+        7250,
+        7500,
+        7750,
+        8000
+      ],
+      "hidden": true
+    },
     {
       "key": "shiftCue",
       "label": "Shift lights",
@@ -913,7 +1191,7 @@
       "key": "warnOil",
       "label": "Oil temperature warning",
       "type": "number",
-      "unit": "В°C",
+      "unit": "\u00d0\u2019\u00c2\u00b0C",
       "default": 130,
       "steps": [
         0,
@@ -932,7 +1210,7 @@
       "key": "warnCoolant",
       "label": "Coolant temperature warning",
       "type": "number",
-      "unit": "В°C",
+      "unit": "\u00d0\u2019\u00c2\u00b0C",
       "default": 115,
       "steps": [
         0,

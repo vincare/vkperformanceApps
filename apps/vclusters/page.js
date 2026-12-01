@@ -170,11 +170,10 @@ class Page {
         const staticMenu = this.cfg.instrumentMenu;
         if (staticMenu) {
             this.homePreviewImages = {};
-            MAIN_MENU.forEach(([id]) => {
-                const asset = id === 'instrument-cluster' ? 'home-cluster-detail' : 'home-' + id;
-                const image = previews.get(asset, 'big');
-                if (image) this.homePreviewImages[id] = image;
-            });
+            // Only the visible card blocks the first frame. Decode the other
+            // cards after that frame has been sent to the renderer.
+            const first = previews.get('home-cluster-detail', 'big');
+            if (first) this.homePreviewImages['instrument-cluster'] = first;
         }
         this.loop = ctx.loop('MAIN', 10, () => this.render(), { onDemand: staticMenu });
         if (staticMenu) {
@@ -209,6 +208,15 @@ class Page {
             this.kick();
         });
         this.render();
+        if (staticMenu) {
+            this.homePreviewWarmTimer = setTimeout(() => {
+                MAIN_MENU.slice(1).forEach(([id]) => {
+                    const image = previews.get('home-' + id, 'big');
+                    if (image) this.homePreviewImages[id] = image;
+                });
+                this.kick();
+            }, 650);
+        }
     }
     kick() { if (this.loop && this.loop.kick) this.loop.kick(); }
 
@@ -515,6 +523,11 @@ class Page {
     drawHomePreview(cv, x, y, size, selected, now = process.uptime() * 1000) {
         const images = this.homePreviewImages;
         if (!images) return;
+        if (!images[selected]) {
+            const asset = selected === 'instrument-cluster' ? 'home-cluster-detail' : 'home-' + selected;
+            const image = previews.get(asset, 'big');
+            if (image) images[selected] = image;
+        }
         const ids = Object.keys(images);
         const target = images[selected] ? selected : 'instrument-cluster';
         if (!images[target]) return;

@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const dns = require('dns');
 const fs = require('fs');
 const https = require('https');
 const path = require('path');
@@ -29,9 +30,53 @@ function saveJson(file, data) {
     fs.renameSync(temporary, file);
 }
 
-function post(endpoint, code, body) {
+// The head unit's own resolver does not reach the internet. mgu-uplink writes
+// its lease's DNS servers for an allowed app; use them when they are present.
+function leaseDns(dir) {
+    const files = [path.join(dir, 'uplink.json'), '/run/mgu-uplink/lease.json'];
+    for (let i = 0; i < files.length; i++) {
+        try {
+            const servers = JSON.parse(fs.readFileSync(files[i], 'utf8')).dns;
+            if (Array.isArray(servers) && servers.length) return servers;
+        } catch (err) { /* no uplink lease there */ }
+    }
+    return null;
+}
+
+function lookupVia(servers) {
+    const resolver = new dns.Resolver();
+    resolver.setServers(servers);
+    return (host, options, callback) => {
+        if (typeof options === 'function') callback = options;
+        resolver.resolve4(host, (err, addresses) => {
+            if (err) return callback(err);
+            if (!addresses.length) {
+                const error = new Error('getaddrinfo ENOTFOUND ' + host);
+                error.code = 'ENOTFOUND';
+                return callback(error);
+            }
+            if (options && options.all) return callback(null, addresses.map((address) => ({ address, family: 4 })));
+            callback(null, addresses[0], 4);
+        });
+    };
+}
+
+function endpointOptions(endpoint) {
+    if (url.URL) {
+        const parsed = new url.URL(endpoint);
+        return {
+            protocol: parsed.protocol,
+            hostname: parsed.hostname,
+            port: parsed.port,
+            path: parsed.pathname + parsed.search,
+        };
+    }
+    return url.parse(endpoint);
+}
+
+function post(endpoint, code, body, servers) {
     return new Promise((resolve, reject) => {
-        const req = https.request(Object.assign(url.parse(endpoint), {
+        const options = Object.assign(endpointOptions(endpoint), {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -39,27 +84,40 @@ function post(endpoint, code, body) {
                 apikey: ANON_KEY,
                 'X-MViews-Upload-Code': code,
             },
-        }), (res) => {
+        });
+        if (servers && servers.length) options.lookup = lookupVia(servers);
+        const req = https.request(options, (res) => {
             res.resume();
             res.once('end', () => resolve(res.statusCode));
             res.once('error', reject);
         });
-        const timeout = setTimeout(() => req.destroy(new Error('Request timed out')), 15000);
-        req.once('close', () => clearTimeout(timeout));
+        req.setTimeout(30000, () => {
+            req.abort();
+            const error = new Error('Request timed out');
+            error.code = 'ETIMEDOUT';
+            reject(error);
+        });
         req.once('error', reject);
         req.end(body);
     });
 }
 
 class DiagnosticsUpload {
-    constructor(dir, log, version, endpoint = ENDPOINT) {
+    constructor(dir, log, version, endpoint = ENDPOINT, events = null) {
         this.endpoint = endpoint;
         this.log = log;
         this.version = version;
+        this.dir = dir;
+        this.events = events;
         this.codeFile = path.join(dir, 'vclusters-log-upload.json');
         this.pendingFile = path.join(dir, 'vclusters-log-pending.json');
         this.checkpointFile = path.join(dir, 'vclusters-log-checkpoint.json');
         this.inFlight = null;
+    }
+
+    note(message) {
+        try { if (this.events && this.events.info) this.events.info('log upload: ' + message); }
+        catch (err) { /* logging must never stop the upload */ }
     }
 
     configure(code) {
@@ -159,8 +217,18 @@ class DiagnosticsUpload {
 
     async sendPending(pending, code) {
         const body = Buffer.from(JSON.stringify({ body: pending.body }));
-        const status = await post(this.endpoint, code, body);
+        const servers = leaseDns(this.dir);
+        const dnsText = servers ? servers.join(',') : 'system';
+        let status;
+        try {
+            status = await post(this.endpoint, code, body, servers);
+        } catch (err) {
+            this.note('failed; dns ' + dnsText + '; ' + (err && err.code || 'ERROR') + ' - ' + (err && err.message || err));
+            throw err;
+        }
+        if (status !== 200) this.note('failed; dns ' + dnsText + '; HTTP ' + status);
         if (status === 401 || status === 403) return 'unauthorized';
+        if (status === 413) return 'too-large';
         if (status !== 200) return 'unavailable';
         saveJson(this.checkpointFile, pending.checkpoint || { lastEntry: pending.lastEntry });
         this.discardPending();
@@ -168,4 +236,4 @@ class DiagnosticsUpload {
     }
 }
 
-module.exports = { DiagnosticsUpload, CODE_LENGTH };
+module.exports = { DiagnosticsUpload, CODE_LENGTH, leaseDns, lookupVia };

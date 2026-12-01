@@ -14,12 +14,13 @@ const HudApp = require('./hud');
 const Page = require('./page');
 const { DiagnosticsLog } = require('./diagnostics_log');
 const { DiagnosticsUpload } = require('./diagnostics_upload');
+const oemMapProbe = require('./oem_map_probe');
 
 let diagnosticsUpload;
 function getDiagnosticsUpload(ctx) {
     if (!diagnosticsUpload) {
         const log = new DiagnosticsLog(ctx.dataDir, ctx.spec.id);
-        diagnosticsUpload = new DiagnosticsUpload(ctx.dataDir, log, ctx.spec.version);
+        diagnosticsUpload = new DiagnosticsUpload(ctx.dataDir, log, ctx.spec.version, undefined, ctx.log);
     }
     return diagnosticsUpload;
 }
@@ -48,12 +49,16 @@ function startHud(ctx) {
 
 mgu.run({
     background(bg) {
+        oemMapProbe.logSnapshot(bg.log, 'background startup', null);
         // "Start with the car" off: nothing drawn until the app is opened (start() then starts the engine)
         if (bg.settings.get('autoStart') === false) { bg.log.info('Start with the car is off: waiting to be opened'); return null; }
         return startHud(bg);
     },
     start(ctx) {
         const hud = ctx.background || startHud(ctx);
+        oemMapProbe.logSnapshot(ctx.log, 'app opened', hud);
+        const probeTimer = setTimeout(() => oemMapProbe.logSnapshot(ctx.log, 'renderer ready check', hud), 2000);
+        if (probeTimer.unref) probeTimer.unref();
         new Page(ctx, hud, {
             title: ctx.spec.title, what: 'cluster',
             instrumentMenu: true,

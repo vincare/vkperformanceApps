@@ -513,7 +513,10 @@ class ClusterRender extends EventEmitter {
         if (!l || !opts.property || !opts.keys) return 0;
         const keys = typeof opts.keys === 'string' ? opts.keys
             : opts.keys.map((k) => k[0] + ':' + k.slice(1).join(',')).join(' ');
-        const anim = l.nextAnim++;
+        /* opts.anim: that animation of the layer's (one animate() returned)
+         * replaced, so a needle sent to new values keeps one animation;
+         * its first key is where the needle is now. */
+        const anim = opts.anim > 0 && l.anims.has(opts.anim) ? opts.anim : l.nextAnim++;
         const m = { op: 'animate', ref: ref, anim: anim, property: opts.property, keys: keys,
             loop: flag(opts.loop), interp: opts.interp || 'linear' };
         if (opts.part) m.part = opts.part;
