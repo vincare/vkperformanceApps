@@ -18,6 +18,9 @@ function mask(base, widget, rect, position) {
     const [left, top, width, height] = rect;
     const contour = contours[position];
     const center = position === 'center';
+    // The left window's feather is tighter: the driver asked for the map filling the panel,
+    // a small inset inside the inner edge (the silver outline sits further out anyway).
+    const featherX = center ? 38 : 16, featherTop = center ? 27 : 14, featherBottom = center ? 32 : 14;
     const shadow = center ? Array.from({ length: width }, (_, col) => Math.exp(-Math.pow((left + col - 1000) / 136, 2))) : null;
     let segment = 0;
     for (let y = top; y < top + height; y++) {
@@ -25,7 +28,7 @@ function mask(base, widget, rect, position) {
         const a = contour[segment], b = contour[segment + 1];
         const t = (y - a[0]) / (b[0] - a[0]);
         const min = a[1] + (b[1] - a[1]) * t, max = a[2] + (b[2] - a[2]) * t;
-        const vertical = smooth(top, top + 27, y) * (1 - smooth(top + height - 32, top + height - 1, y));
+        const vertical = smooth(top, top + featherTop, y) * (1 - smooth(top + height - featherBottom, top + height - 1, y));
         const separator = center && y >= 382 && y <= 400;
         const readouts = center
             ? Math.max(0.26 * Math.exp(-Math.pow((y - 321) / 47, 2)), 0.31 * Math.exp(-Math.pow((y - 477) / 58, 2))) : 0;
@@ -36,7 +39,7 @@ function mask(base, widget, rect, position) {
             const peak = separator ? Math.max(base[i], base[i + 1], base[i + 2]) : 0;
             const ink = peak > 5 ? Math.min(1, peak / 60) : 0;
             const shade = shadow ? 1 - readouts * shadow[x - left] : 1;
-            const edge = smooth(min, min + 38, x) * (1 - smooth(max - 39, max - 1, x));
+            const edge = smooth(min, min + featherX, x) * (1 - smooth(max - featherX - 1, max - 1, x));
             const opacity = 1 - vertical * edge * shade * (1 - ink);
             // Restore the silver separator's antialiased foreground without retaining the black behind it.
             if (opacity > 0 && (ink || sourceAlpha < 1)) {

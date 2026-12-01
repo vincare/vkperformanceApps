@@ -666,9 +666,10 @@ class HudApp {
                 this.mTrackLights = mShiftLights.configuration(k => this.setting(k));
                 return;
             }
-            if (key === 'viewLeftsport' && this.setting(key) === 'waze' && this.setting('viewCentersport') === 'waze') {
+            const mapPicks = ['waze', 'oemNavi'];
+            if (key === 'viewLeftsport' && mapPicks.indexOf(this.setting(key)) >= 0 && mapPicks.indexOf(this.setting('viewCentersport')) >= 0) {
                 ctx.settings.set('viewCentersport', 'off');
-            } else if (key === 'viewCentersport' && this.setting(key) === 'waze' && this.setting('viewLeftsport') === 'waze') {
+            } else if (key === 'viewCentersport' && mapPicks.indexOf(this.setting(key)) >= 0 && mapPicks.indexOf(this.setting('viewLeftsport')) >= 0) {
                 ctx.settings.set('viewLeftsport', 'none');
             }
             // a theme or layout picked anywhere (the page asks first, the kit's All settings list doesn't): no longer stepping aside
@@ -870,7 +871,11 @@ class HudApp {
         if (key === 'mTrackShiftStart' && fixedTrack) return mShiftLights.M_TRACK_SHIFT_LIGHTS.yellowStart;
         if (key === 'mTrackShiftEnd' && fixedTrack) return mShiftLights.M_TRACK_SHIFT_LIGHTS.redFull;
         // "mapUp": not saved, the Waze map is showing inside the theme now (the setting on, waze.js says so)
-        if (key === 'mapUp') return !!(this.mapHostLive && this.waze && this.waze.up && this.viewProfile === 'sport' && this.mapHostRect && this.mapHostRect === this._wazeWindow());
+        if (key === 'mapUp') {
+            if (!(this.mapHostLive && this.viewProfile === 'sport' && this.mapHostRect && this.mapHostRect === this._wazeWindow())) return false;
+            // BMW's own feed has no producer to confirm it: the window opens with the hosting, whatever the target holds.
+            return this._oemMapPicked() ? true : !!(this.waze && this.waze.up);
+        }
         if (key === 'mapCenterUp') return this.setting('mapUp') && this.mapHostRect === this.mapWindow;
         if (key === 'mapLeftUp') return this.setting('mapUp') && this.mapHostRect === this.mapLeftWindow;
         if (key === 'oemLeftWindow') return this.setting('leftSide') === 'bmw';
@@ -1644,8 +1649,16 @@ class HudApp {
 
     _wazeWindow() {
         if (this.ctx.settings.get('viewProfile') === 'mtrack') return null;
-        if (this.setting('viewLeftsport') === 'waze') return this.mapLeftWindow;
-        return this.setting('viewCentersport') === 'waze' ? this.mapWindow : null;
+        const left = this.setting('viewLeftsport');
+        if (left === 'waze' || left === 'oemNavi') return this.mapLeftWindow;
+        const center = this.setting('viewCentersport');
+        return (center === 'waze' || center === 'oemNavi') ? this.mapWindow : null;
+    }
+
+    /** The native map window is wanted without the Waze producer: BMW's own feed, whatever the car draws there. */
+    _oemMapPicked() {
+        return this.viewProfile === 'sport' &&
+            (this.setting('viewLeftsport') === 'oemNavi' || this.setting('viewCentersport') === 'oemNavi');
     }
 
     /** Route Waze to the native cluster or the M-TRACK window for the active driving profile. */
@@ -1669,7 +1682,8 @@ class HudApp {
             if (this.client.ready && (rect || this.client.hostLayers)) this.client.hostMap(rect, hidden);
         }
         this.waze.want(!available || hidden || (sport && (selected === 'waze' || this.setting('viewLeftsport') === 'waze') && !hosting) ? null
-            : hosting ? 'panel' : selected === 'waze' ? 'map' : 'off');
+            : this._oemMapPicked() ? 'off'
+                : hosting ? 'panel' : selected === 'waze' ? 'map' : 'off');
         if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
     }
 

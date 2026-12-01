@@ -1206,7 +1206,7 @@ class Page {
                     : 'BMW visualization is unavailable in VClusters.',
         };
         const description = section === 'left' && side === 'waze' ? 'Show the live Waze map in the left display area.'
-            : section === 'left' && side === 'oemNavi' ? 'BMW map feed is unavailable in VClusters.'
+            : section === 'left' && side === 'oemNavi' ? 'Show BMW\'s own navigation map in the left display area (experimental: depends on what the car draws there).'
                 : descriptions[section] || 'Indicators for driving with driver assistance.';
         const previewX = split + 37;
         let lightPreview, testingLights = false;
