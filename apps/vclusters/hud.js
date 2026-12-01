@@ -2625,7 +2625,10 @@ class HudApp {
                 const d = this.car.data();
                 if (tok === 'driveStage' && (d.stage === 'P' || d.stage === 'R' || d.stage === 'N')) return d.stage;
                 if (d.stage !== 'D') return '';
-                if (tok === 'driveStage') return this._program(d);
+                if (tok === 'driveStage') {
+                    const program = this._program(d);
+                    return program === 'S' ? 'D' : program;
+                }
                 return Number.isInteger(d.gear) && d.gear > 0 && d.gear <= 10 && !d.gearGuessed ? String(d.gear) : '';
             }
             case 'stage': {          // the selector letter alone: P R N, or D / S / M by the shifter programme

@@ -46,3 +46,13 @@ hud.car.rpmAt = 1400;
 hud._smoothRpm(1400);
 assert.strictEqual(hud.rpmSnapTick, true, 'rapid RPM fall responds without waiting for a gear event');
 assert.strictEqual(hud.rpmF, 2200);
+
+for (const name of ['_speedUS', '_distanceUS', '_temperatureF', '_powerHP', '_torqueLbFt']) hud[name] = () => false;
+hud._pressureUnit = () => 'bar';
+state = { stage: 'D', gear: 2, program: 'S', demo: false };
+assert.strictEqual(hud._token('driveStage'), 'D', 'the M-TRACK gear display uses D in automatic Sport');
+assert.strictEqual(hud._token('driveGear'), '2', 'the actual gear number stays visible');
+state.program = 'M';
+assert.strictEqual(hud._token('driveStage'), 'M', 'manual mode keeps M');
+state.stage = 'P';
+assert.strictEqual(hud._token('driveStage'), 'P', 'park stays P');
