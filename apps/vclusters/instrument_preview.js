@@ -10,7 +10,57 @@ const { THEMES, color } = require('./hud_themes');
 
 const artwork = new Map();
 const textSheets = new Map();
+const wings = new Map();
 let next = 0x48510000;
+
+const wingStops = [[28, 433], [40, 360], [60, 263], [100, 193], [160, 120],
+    [240, 70], [320, 94], [400, 140], [470, 209]];
+const clamp01 = n => Math.max(0, Math.min(1, n));
+const fade = (a, b, v) => { const t = clamp01((v - a) / (b - a)); return t * t * (3 - 2 * t); };
+function wingOuter(y) {
+    for (let i = 1; i < wingStops.length; i++) {
+        const [y1, x1] = wingStops[i];
+        if (y <= y1) {
+            const [y0, x0] = wingStops[i - 1];
+            return x0 + (x1 - x0) * fade(y0, y1, y);
+        }
+    }
+    return wingStops[wingStops.length - 1][1];
+}
+function wingImage(right, mapLeft) {
+    const key = (right ? 'right' : 'left') + (mapLeft ? '-map' : '');
+    if (wings.has(key)) return wings.get(key);
+    const width = 600, height = 546, pixels = Buffer.alloc(width * height * 4);
+    for (let y = 27; y < 470; y++) {
+        const outer = wingOuter(y), original = outer + 67;
+        const globalY = y + 84;
+        const contour = contours.left;
+        let edge = null;
+        if (mapLeft && globalY >= 140 && globalY <= 548) {
+            let i = 0;
+            while (i < contour.length - 2 && contour[i + 1][0] < globalY) i++;
+            const a = contour[i], b = contour[i + 1];
+            edge = a[1] + (b[1] - a[1]) * (globalY - a[0]) / (b[0] - a[0]);
+        }
+        for (let x = Math.max(0, Math.floor(outer - 2)); x <= Math.min(width - 1, Math.ceil(original + 6)); x++) {
+            const coverage = fade(outer - 2, outer + 2, x) * fade(27, 31, y) * (1 - fade(466, 470, y)) *
+                (1 - fade(original - 30, original + 6, x)) *
+                (edge === null ? 1 : 1 - fade(edge, edge + 4, x));
+            if (coverage <= 0) continue;
+            const depth = 0.027 + 0.043 * fade(outer, original, x);
+            const rim = (1 - fade(outer, outer + 2, x)) * 0.03;
+            const index = (y * width + (right ? width - 1 - x : x)) * 4;
+            pixels[index] = Math.round(255 * (depth * 0.75 + rim));
+            pixels[index + 1] = Math.round(255 * (depth * 0.84 + rim));
+            pixels[index + 2] = Math.round(255 * (depth + rim));
+            pixels[index + 3] = Math.round(255 * coverage);
+        }
+    }
+    const id = next++;
+    setImage(id, width, height, pixels);
+    wings.set(key, id);
+    return id;
+}
 
 function art(w) {
     if (!artwork.has(w.asset)) {
@@ -78,7 +128,7 @@ function draw(cv, hud, x, y, width, height, speed, side, sport, map, category, o
         tileX += tile.w * scale;
     }
     if (sport) {
-        drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed, options);
+        drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed, { ...options, map });
         const contour = contours[map];
         if (contour) {
             // The preview indicates the viewport. The native map stays with its live producer.
@@ -129,7 +179,7 @@ function drawShiftLights(cv, x, y, scale, w, h, { yellow, red, critical, segment
 }
 
 function drawSport(cv, hud, widgets, px, py, scale, side, category, converted,
-    { rightSide, drivingSample, lightPreview, livePanels } = {}) {
+    { rightSide, drivingSample, lightPreview, livePanels, map } = {}) {
     const selected = category === 'general' ? 'fuelConsumption' : side;
     const fuel = selected === 'fuelConsumption';
     const engine = category === 'engine';
@@ -143,7 +193,7 @@ function drawSport(cv, hud, widgets, px, py, scale, side, category, converted,
     if (fuel) toggles.add('leftSide=fuelConsumption');
     if (selected === 'gmeter') toggles.add('leftSide=gmeter');
     if (rightSide) toggles.add('rightSide=' + rightSide);
-    const base = new Set(['m340_photo', 'gear_stage', 'gear_bars', 'speed', 'speed_u']);
+    const base = new Set(['m340_photo', 'm340_wing_left', 'm340_wing_right', 'gear_stage', 'gear_bars', 'speed', 'speed_u']);
     if (drivingSample) base.add('gear_number');
     if (lightPreview) base.add('m340_shift_lights');
     if (converted) {
@@ -192,6 +242,10 @@ function drawSport(cv, hud, widgets, px, py, scale, side, category, converted,
             const inline = widget.inline && widget.inline.map(run => ({ ...run, text: resolve(run.text) }));
             const group = widget.y >= 630 ? 3 : widget.x < 600 ? 0 : widget.x < 1200 ? 1 : 2;
             groups[group].push({ widget: { ...widget, x: wx }, value, inline });
+            return;
+        }
+        if (widget.type === 'm340Wing') {
+            cv.image(wingImage(!!widget.right, map === 'left' && !widget.right), left, top, sw, sh);
             return;
         }
         const id = widget.type === 'artwork' ? art(widget) : null;
