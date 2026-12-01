@@ -128,6 +128,7 @@ class Page {
         } else if (this.ctx.ui && this.ctx.ui.text) {
             this.ctx.ui.text('MAIN_TITLE', title);
         }
+        if (this.ctx.display && this.page) this.ctx.display.drawSidebar = null;
         if (this.page === 'welcome') this.welcomePage(cv, panelBottom);
         else if (this.page === 'shows') this.showsPage(cv, panelBottom);
         else if (this.page === 'settings') this.settingsPage(cv, panelBottom);
@@ -164,7 +165,27 @@ class Page {
         cv.fillRect(sx + 1, sy + 1, size - 2, size - 2, '#0d1017');
         this.artIn(cv, 'front', sx, sy, size);
 
-        // the bottom main menu
+        // the bottom main menu reaches into the left margin column: the strip is already
+        // drawn full-width on the canvas, the chrome just stops blacking the column out
+        // the bottom main menu reaches into the left margin column, panel and silver line
+        // continuous to the screen's edge; the column above the strip stays black
+        if (this.ctx.display && cv.chrome && cv.place) {
+            const stripY = Math.round(y * cv.place.scale + cv.place.oy);
+            const stripH = Math.round(h * cv.place.scale);
+            const firstSel = selected === MAIN_MENU[0][0];
+            this.ctx.display.drawSidebar = (chrome, width, ctop, cbottom) => {
+                chrome.fillRect(0, ctop, width, Math.max(0, stripY - ctop), '#000000');
+                chrome.gradientRect(0, stripY, width, stripH, [[0, '#151619'], [0.57, '#121317'], [1, '#101014']]);
+                if (firstSel) {
+                    chrome.image(0x48520001, 0, stripY, width + 26, stripH);
+                    chrome.fillRect(0, stripY, width, 1, '#75202e');
+                    chrome.fillRect(0, stripY + stripH - 5, width, 3, '#e0283b25');
+                    chrome.fillRect(0, stripY + stripH - 2, width, 2, '#e1374b');
+                }
+                chrome.fillRect(0, stripY, width, 1, '#8e929b');
+                if (stripY + stripH < cbottom) chrome.fillRect(0, stripY + stripH, width, cbottom - stripY - stripH, '#000000');
+            };
+        }
         menuStyle.panel(cv, left, y, W - left, h);
         MAIN_MENU.forEach(([id, label], i) => {
             const x = left + i * w, center = x + w / 2;
@@ -203,9 +224,8 @@ class Page {
                 chevron(chrome, screenX, y * current.scale + current.oy);
         } else chevron(cv, x, y);
 
-        const left = (Math.max(0, screenX - 34) - origin) / scale;
-        const right = Math.max(x + 22 / scale, Math.min(INNER_LEFT - 10, x + 58 / scale));
-        cv.target(left, y - 48 / scale, right - left, 96 / scale, () => this.backFromMenu(), 'menu-back', 0, true);
+        const right = INNER_LEFT - 6;
+        cv.target(0, y - 65, right, 130, () => this.backFromMenu(), 'instrument-back', 0, true);
     }
     /** A sub-page's frame: the full-height left panel, the split line, the back chevron. */
     pageFrame(cv, panelBottom) {
