@@ -1,0 +1,48 @@
+'use strict';
+const assert = require('assert');
+const path = require('path');
+if (!process.argv[2]) throw new Error('pass a VClusters preview stage directory');
+const HudApp = require(path.resolve(process.argv[2], 'source/javascript/hud.js'));
+
+const hud = Object.create(HudApp.prototype);
+let state = { rpm: 3200, gear: 3, demo: false };
+hud.car = { data: () => state, rpmAt: 1000, torqueAt: 1000 };
+hud._testRpm = () => null;
+hud._gaugeInterval = () => {};
+hud.gaugeCadence = {};
+hud.lastTickT = 0;
+hud.rpmF = null;
+hud.rpmShown = null;
+hud.rpmSampleAt = null;
+hud.rpmSampleValue = null;
+hud.gaugeGear = null;
+hud.gaugeShiftAt = 0;
+hud.rpmShiftSnappedAt = 0;
+
+hud._smoothRpm(1000);
+assert.strictEqual(hud.rpmF, 3200);
+state = { rpm: 3500, gear: 3, demo: false };
+hud.car.rpmAt = 1100;
+hud._smoothRpm(1100);
+assert.strictEqual(hud.rpmSnapTick, false, 'ordinary acceleration remains smooth');
+assert(hud.rpmF < 3500);
+
+state = { rpm: 3500, gear: 4, demo: false };
+hud._smoothRpm(1150);
+assert.strictEqual(hud.rpmSnapTick, false, 'a gear event does not invent an RPM value');
+state = { rpm: 2600, gear: 4, demo: false };
+hud.car.rpmAt = 1200;
+hud._smoothRpm(1200);
+assert.strictEqual(hud.rpmSnapTick, true, 'first post-shift RPM sample snaps');
+assert.strictEqual(hud.rpmF, 2600);
+
+state = { rpm: 2700, gear: 4, demo: false };
+hud.car.rpmAt = 1300;
+hud._smoothRpm(1300);
+assert.strictEqual(hud.rpmSnapTick, false, 'later samples resume smoothing');
+
+state = { rpm: 2200, gear: 4, demo: false };
+hud.car.rpmAt = 1400;
+hud._smoothRpm(1400);
+assert.strictEqual(hud.rpmSnapTick, true, 'rapid RPM fall responds without waiting for a gear event');
+assert.strictEqual(hud.rpmF, 2200);

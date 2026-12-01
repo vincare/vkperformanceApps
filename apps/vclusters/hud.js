@@ -609,6 +609,9 @@ class HudApp {
         this.atlases = new Map();        // "<conn>:<font>" -> { ref, c, ci, cols, rows, cellW, cellH, chars, bytes }: R8 assets, kept across rebuilds
         this.targetState = null;         // { state, holder, reason } of our target
         this.rpmF = null; this.rpmShown = null; this.lastTickT = 0;
+        this.rpmSampleAt = null; this.rpmSampleValue = null; this.rpmSnapTick = false;
+        this.gaugeGear = null; this.gaugeShiftAt = 0; this.rpmShiftSnappedAt = 0;
+        this.lastImmediateRpmAt = null; this.lastImmediateRpmValue = null;
         this.gaugeCadence = {};
         this.themeName = null;
         this.flash = false;
@@ -1429,6 +1432,16 @@ class HudApp {
         this.car.setRedline(this.setting('redline'));
         this.gBuf = [];                  // [t, lat, long] of the last G_AVG_MS
         this.gSm = null;                 // { lat, long, at }: their average
+        this.car.onSample((d) => {
+            // A new engine-speed notification should reach the needles immediately,
+            // without waiting for the next 60 Hz timer slot or the slower UI tick.
+            const at = this.car.rpmAt;
+            if (this.activeName !== 'm340' || !isNum(at) ||
+                (at === this.lastImmediateRpmAt && d.rpm === this.lastImmediateRpmValue)) return;
+            this.lastImmediateRpmAt = at;
+            this.lastImmediateRpmValue = d.rpm;
+            this._guard('rpm sample gauges', () => this._tickGauges(Date.now()));
+        });
         this.car.onSample((d, t) => this._gSample(d, t), () => { this.gBuf = []; this.gSm = null; this.resetG(); });
         this.resetG();
         this.score = new ShiftScore(this.car, () => ({
@@ -3753,17 +3766,29 @@ class HudApp {
     /** Keep the filter for the other tach styles and text readouts. */
     _smoothRpm(now) {
         const test = this._testRpm(now);
-        const raw = isNum(test) ? test : this.car.data().rpm;
+        const data = this.car.data();
+        const raw = isNum(test) ? test : data.rpm;
+        const gear = !data.gearGuessed && Number.isInteger(data.gear) && data.gear > 0 ? data.gear : null;
+        if (gear !== null && this.gaugeGear !== null && gear !== this.gaugeGear) this.gaugeShiftAt = now;
+        if (gear !== null) this.gaugeGear = gear;
+        const sampleAt = isNum(test) ? now : this.car.rpmAt;
+        const newSample = isNum(sampleAt) && (sampleAt !== this.rpmSampleAt || raw !== this.rpmSampleValue);
+        const change = isNum(raw) && isNum(this.rpmSampleValue) ? raw - this.rpmSampleValue : 0;
+        const shiftSnap = newSample && now - this.gaugeShiftAt <= 700 &&
+            this.rpmShiftSnappedAt !== this.gaugeShiftAt && Math.abs(change) >= 80;
+        this.rpmSnapTick = newSample && (change <= -250 || shiftSnap);
+        if (shiftSnap) this.rpmShiftSnappedAt = this.gaugeShiftAt;
+        if (newSample) { this.rpmSampleAt = sampleAt; this.rpmSampleValue = raw; }
         this.rpmMeasured = raw;
         this._gaugeInterval('rpm', this.car.rpmAt);
         this._gaugeInterval('torque', this.car.torqueAt);
         this._gaugeInterval('sport', this.sportAt);
         const dt = this.lastTickT ? Math.max(0, Math.min(500, now - this.lastTickT)) : 0;
         this.lastTickT = now;
-        if (!isNum(raw)) { this.rpmF = null; this.rpmShown = null; return; }
+        if (!isNum(raw)) { this.rpmF = null; this.rpmShown = null; this.rpmSampleValue = null; return; }
         const target = Math.max(0, raw);
         // Keep the 120 ms filter and 50 rpm steps used by the other tach styles and text readouts.
-        this.rpmF = isNum(this.rpmF) ? this.rpmF + (target - this.rpmF) * (1 - Math.exp(-dt / 120)) : target;
+        this.rpmF = this.rpmSnapTick || !isNum(this.rpmF) ? target : this.rpmF + (target - this.rpmF) * (1 - Math.exp(-dt / 120));
         if (!isNum(this.rpmShown) || Math.abs(this.rpmF - this.rpmShown) >= 40) this.rpmShown = Math.max(0, Math.round(this.rpmF / 50) * 50);
     }
 
@@ -4099,7 +4124,7 @@ class HudApp {
             const v = isNum(rpm) ? Math.min(1, Math.max(0, rpm / (w.max || 8000))) : 0;
             if (photo) {
                 const ms = (this.gaugeCadence.rpm || {}).ms || MTRACK_DEFAULT_SAMPLE_MS;
-                this._liveGauge(x, 'u_value', v, now, ms, force || !!this.layoutActivation);
+                this._liveGauge(x, 'u_value', v, now, ms, force || !!this.layoutActivation || this.rpmSnapTick);
                 return;
             }
             const shift = this._shift().now;
@@ -4133,7 +4158,15 @@ class HudApp {
                 const source = w.signal === 'powerPct' || w.signal === 'torquePct';
                 const freshSport = source && Date.now() - (this.sportAt || 0) < FRESH_MS;
                 const ms = ((this.gaugeCadence[freshSport ? 'sport' : 'torque']) || {}).ms || MTRACK_DEFAULT_SAMPLE_MS;
-                this._liveGauge(x, 'u_level', isNum(v) ? lvl : -1, now, ms, force || rescale || !!this.layoutActivation);
+                const sampleAt = w.signal === 'crankPowerKw' ? Math.max(this.car.torqueAt || 0, this.car.rpmAt || 0)
+                    : this.car.torqueAt;
+                const changed = isNum(sampleAt) && sampleAt !== x.markerSampleAt;
+                if (changed) x.markerSampleAt = sampleAt;
+                const shiftSnap = changed && now - this.gaugeShiftAt <= 700 &&
+                    x.markerShiftSnappedAt !== this.gaugeShiftAt;
+                if (shiftSnap) x.markerShiftSnappedAt = this.gaugeShiftAt;
+                this._liveGauge(x, 'u_level', isNum(v) ? lvl : -1, now, ms,
+                    force || rescale || !!this.layoutActivation || shiftSnap);
                 return;
             }
             x.sm = x.sm === undefined || force || rescale ? lvl : x.sm + (lvl - x.sm) * (1 - Math.exp(-dt / 90));
