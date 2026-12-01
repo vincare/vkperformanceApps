@@ -611,6 +611,7 @@ class HudApp {
         this.rpmF = null; this.rpmShown = null; this.lastTickT = 0;
         this.rpmSampleAt = null; this.rpmSampleValue = null; this.rpmSnapTick = false;
         this.gaugeGear = null; this.gaugeShiftAt = 0; this.rpmShiftSnappedAt = 0;
+        this.rpmDropPeak = null; this.rpmDropSnapAt = 0;
         this.lastImmediateRpmAt = null; this.lastImmediateRpmValue = null;
         this.gaugeCadence = {};
         this.gaugePerf = { since: Date.now(), ticks: 0, late: 0, maxGap: 0, lastTick: 0,
@@ -3800,17 +3801,42 @@ class HudApp {
         const data = this.car.data();
         const raw = isNum(test) ? test : data.rpm;
         const gear = !data.gearGuessed && Number.isInteger(data.gear) && data.gear > 0 ? data.gear : null;
-        if (gear !== null && this.gaugeGear !== null && gear !== this.gaugeGear) this.gaugeShiftAt = now;
+        if (gear !== null && this.gaugeGear !== null && gear !== this.gaugeGear) {
+            this.gaugeShiftAt = now;
+            this.log.info('gauge shift ' + this.gaugeGear + '->' + gear +
+                ' mode=' + this._program(data) + ' rpm=' + (isNum(raw) ? Math.round(raw) : '--') +
+                ' rpmAge=' + (isNum(this.car.rpmAt) ? Math.max(0, now - this.car.rpmAt) : '--') + 'ms');
+        }
         if (gear !== null) this.gaugeGear = gear;
         const sampleAt = isNum(test) ? now : this.car.rpmAt;
         const newSample = isNum(sampleAt) && (sampleAt !== this.rpmSampleAt || raw !== this.rpmSampleValue);
         const change = isNum(raw) && isNum(this.rpmSampleValue) ? raw - this.rpmSampleValue : 0;
         const shiftSnap = newSample && now - this.gaugeShiftAt <= 700 &&
             this.rpmShiftSnappedAt !== this.gaugeShiftAt && Math.abs(change) >= 80;
-        // A normal throttle lift can change by hundreds of RPM between sparse
-        // vehicle notifications. Snapping each such sample makes the needle jump.
-        this.rpmSnapTick = shiftSnap;
-        if (shiftSnap) this.rpmShiftSnappedAt = this.gaugeShiftAt;
+        // On some cars the RPM event precedes the gearbox event. Recognise a
+        // fast, substantial drop in D/M so that the needle does not spend the
+        // next 200 ms easing through an already completed upshift.
+        if (newSample && isNum(raw)) {
+            if (!this.rpmDropPeak || now - this.rpmDropPeak.at > 250 || raw > this.rpmDropPeak.rpm)
+                this.rpmDropPeak = { rpm: raw, at: now };
+        }
+        const fastDrop = newSample && this.rpmDropPeak &&
+            this.rpmDropPeak.rpm - raw >= 400 && now - this.rpmDropPeak.at <= 250 &&
+            now - this.rpmDropSnapAt > 450 && this.rpmDropPeak.rpm >= 2300 &&
+            isNum(data.speed) && data.speed >= 5 && data.stage === 'D';
+        this.rpmSnapTick = shiftSnap || fastDrop;
+        if (fastDrop) {
+            this.log.info('gauge fast RPM drop mode=' + this._program(data) + ' ' +
+                Math.round(this.rpmDropPeak.rpm) + '->' + Math.round(raw) +
+                ' in ' + (now - this.rpmDropPeak.at) + 'ms, gear=' + (gear || '--'));
+            this.rpmDropSnapAt = now;
+            this.rpmDropPeak = { rpm: raw, at: now };
+        }
+        if (shiftSnap) {
+            this.rpmShiftSnappedAt = this.gaugeShiftAt;
+            this.rpmDropSnapAt = now;
+            this.rpmDropPeak = { rpm: raw, at: now };
+        }
         if (newSample) { this.rpmSampleAt = sampleAt; this.rpmSampleValue = raw; }
         this.rpmMeasured = raw;
         this._gaugeInterval('rpm', this.car.rpmAt);

@@ -7,6 +7,7 @@ const HudApp = require(path.resolve(process.argv[2], 'source/javascript/hud.js')
 const hud = Object.create(HudApp.prototype);
 let state = { rpm: 3200, gear: 3, demo: false };
 hud.car = { data: () => state, rpmAt: 1000, torqueAt: 1000 };
+hud.log = { info: () => {} };
 hud._testRpm = () => null;
 hud._gaugeInterval = () => {};
 hud.gaugeCadence = {};
@@ -18,6 +19,8 @@ hud.rpmSampleValue = null;
 hud.gaugeGear = null;
 hud.gaugeShiftAt = 0;
 hud.rpmShiftSnappedAt = 0;
+hud.rpmDropPeak = null;
+hud.rpmDropSnapAt = 0;
 
 hud._smoothRpm(1000);
 assert.strictEqual(hud.rpmF, 3200);
@@ -46,6 +49,22 @@ hud.car.rpmAt = 1400;
 hud._smoothRpm(1400);
 assert.strictEqual(hud.rpmSnapTick, false, 'ordinary RPM fall remains smooth without a gear event');
 assert(hud.rpmF > 2200 && hud.rpmF < 2700, 'needle follows the lower sample without jumping');
+
+for (const program of ['S', 'M']) {
+    state = { rpm: 5200, gear: 4, stage: 'D', program, speed: 80, demo: false };
+    hud.car.rpmAt += 500;
+    hud._smoothRpm(hud.car.rpmAt);
+    state = { ...state, rpm: 4800 };
+    hud.car.rpmAt += 50;
+    hud._smoothRpm(hud.car.rpmAt);
+    assert.strictEqual(hud.rpmSnapTick, true, program + ' upshift drops immediately even before the gear event');
+    assert.strictEqual(hud.rpmF, 4800);
+    state = { ...state, rpm: 4600 };
+    hud.car.rpmAt += 50;
+    hud._smoothRpm(hud.car.rpmAt);
+    assert.strictEqual(hud.rpmSnapTick, false, program + ' does not repeatedly jump during the same shift');
+    hud.car.rpmAt += 500;
+}
 
 for (const name of ['_speedUS', '_distanceUS', '_temperatureF', '_powerHP', '_torqueLbFt']) hud[name] = () => false;
 hud._pressureUnit = () => 'bar';
