@@ -30,7 +30,7 @@ function artwork(name) {
         if (p && p.z) {
             const px = zlib.inflateSync(Buffer.from(p.z, 'base64'));
             if (px.length === p.w * p.h * 4) {
-                const id = 0x49560010 + (name === 'rear' ? 1 : 0);
+                const id = { front: 0x49560010, rear: 0x49560011, homecar: 0x49560012 }[name] || 0x49560013;
                 rec.setImage(id, p.w, p.h, px);
                 out = { id, w: p.w, h: p.h };
             }
@@ -161,10 +161,86 @@ class Page {
         entry[2].forEach((line, i) => cv.text(line, summaryX, titleY + 47 + i * 36, 28,
             menuStyle.secondary, menuStyle.italic));
 
-        // the framed preview square on the right, the car front with its lamps inside
+        // the framed preview square on the right with the big G20 reaching out from behind
+        // it, the studio floor and the cast shadow - the vclusters home composition
         const size = Math.min(312, navTop - 54);
         const right = W - 56;
         const sx = right - size, sy = Math.max(16, (navTop - size) / 2);
+        const car = artwork('homecar');
+        if (car && size > 2) {
+            const width = size * 2.05;
+            const height = width * car.h / car.w;
+            const visibleRight = sx + size * 0.36;
+            const carX = visibleRight - width * 0.9166;
+            const carY = sy + (size - height) / 2 - size * 0.025;
+            // the PNG's lowest tire pixels sit at ~92% of its height: the floor's contact line
+            const roadY = carY + height * 0.92;
+            const floorX = carX - width * 0.22;
+            const floorW = width * 1.28;
+            const floorH = size * 0.17;
+            const layerTop = Math.floor(roadY - floorH * 0.05);
+            const layerX = Math.floor(floorX);
+            const floor = G.layer('vlights:studio-floor:' + [size, car.w, car.h, floorX - layerX, roadY - layerTop].join(':'),
+                floorW + 2, floorH + roadY - layerTop + 2, (layer) => {
+                    const rows = 64, segments = 64;
+                    for (let row = 0; row < rows; row++) {
+                        const t = (row + 0.5) / rows;
+                        const vertical = Math.sin(Math.PI * t);
+                        const spread = 0.72 + 0.28 * t;
+                        const rowW = floorW * spread;
+                        const rowX = floorX + (floorW - rowW) / 2;
+                        for (let seg = 0; seg < segments; seg++) {
+                            const u = (seg + 0.5) / segments;
+                            const edge = Math.min(1, u * 5, (1 - u) * 5);
+                            const feather = edge * edge * (3 - 2 * edge);
+                            const alpha = Math.round(24 * vertical * feather).toString(16).padStart(2, '0');
+                            if (alpha !== '00') layer.fillRect(rowX - layerX + rowW * seg / segments,
+                                roadY - layerTop + floorH * row / rows, rowW / segments + 0.4, floorH / rows + 0.2,
+                                '#667080' + alpha);
+                        }
+                    }
+                    const shadow = (cx, cy, rx, ry, peak) => {
+                        const sy2 = 24, sx2 = 48;
+                        for (let iy = 0; iy < sy2; iy++) {
+                            const v = ((iy + 0.5) / sy2) * 2 - 1;
+                            const span = Math.sqrt(Math.max(0, 1 - v * v));
+                            for (let ix = 0; ix < sx2; ix++) {
+                                const u = (ix + 0.5) / sx2;
+                                const side = Math.min(1, u * 4, (1 - u) * 4);
+                                const fade = side * side * (3 - 2 * side) * span;
+                                const alpha = Math.round(peak * fade * 255).toString(16).padStart(2, '0');
+                                if (alpha !== '00') layer.fillRect(cx - layerX - rx * span + rx * span * 2 * ix / sx2,
+                                    cy - layerTop + ry * v, rx * span * 2 / sx2 + 0.4, ry * 2 / sy2 + 0.3,
+                                    '#030405' + alpha);
+                            }
+                        }
+                    };
+                    shadow(carX + width * 0.53, roadY + size * 0.010, width * 0.095, size * 0.010, 0.34);
+                    shadow(carX + width * 0.77, roadY + size * 0.009, width * 0.075, size * 0.009, 0.28);
+                    shadow(carX + width * 0.64, roadY + size * 0.022, width * 0.30, size * 0.022, 0.16);
+                });
+            cv.blit(floor, layerX, layerTop);
+            cv.image(car.id, carX, carY, width, height);
+            // the cast shadow ends at the outside of the frame and falls onto the car
+            const shadowW = Math.round(size * 0.20);
+            const cast = G.layer('vlights:preview-shadow:' + size, shadowW, size, (layer) => {
+                const shadowRows = 32;
+                for (let row = 0; row < shadowRows; row++) {
+                    const top = Math.round(size * row / shadowRows);
+                    const bottom = Math.round(size * (row + 1) / shadowRows);
+                    const v = (row + 0.5) / shadowRows;
+                    const edge = Math.min(1, v * 8, (1 - v) * 8);
+                    const taper = edge * edge * (3 - 2 * edge);
+                    for (let col = 0; col < shadowW; col++) {
+                        const towardFrame = (col + 0.5) / shadowW;
+                        const alpha = Math.round(170 * towardFrame * towardFrame * taper);
+                        if (alpha) layer.fillRect(col, top, 1, bottom - top,
+                            '#000000' + alpha.toString(16).padStart(2, '0'));
+                    }
+                }
+            });
+            cv.blit(cast, sx - shadowW, Math.round(sy));
+        }
         cv.fillRect(sx, sy, size, size, '#33343a');
         cv.fillRect(sx + 1, sy + 1, size - 2, size - 2, '#0d1017');
         this.artIn(cv, 'front', sx, sy, size);
