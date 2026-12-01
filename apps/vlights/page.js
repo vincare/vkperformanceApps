@@ -47,7 +47,6 @@ const SETTINGS_SPLIT = 686 + INNER_SHIFT;        // 718
 const SETTINGS_ROW = 68, SETTINGS_DETAIL_ROW = 82;
 const SETTINGS_LABEL = 31, SETTINGS_SUMMARY = 23;
 const MENU_BOTTOM_INSET = 10;
-const RAIL = 76;                                 // the landing's left rail
 
 const MAIN_MENU = [
     ['welcome', 'Welcome', ['The lamp sweep when the engine starts']],
@@ -142,15 +141,13 @@ class Page {
         const navGrowth = 12;
         const navHeight = 120 + navGrowth;               // 132
         const h = navHeight + extra;
-        const left = RAIL;
+        const left = 0;
         const w = (W - left) / MAIN_MENU.length, y = bottom + 8 - navHeight;
         const navTop = y;
         const focus = this.ctx.display && this.ctx.display.focusKey;
         const active = MAIN_MENU.find(([id]) => focus === 'tgt:menu:' + id);
         const selected = active ? active[0] : this.menuSelection;
         const entry = MAIN_MENU.find(([id]) => id === selected) || MAIN_MENU[0];
-
-        this.drawRail(cv, bottom);
 
         // the hero: the big title and its italic detail lines
         const summaryX = left + 88;
@@ -185,35 +182,6 @@ class Page {
             }, 'menu:' + id, 0, true);
         });
         cv.fillRect(left, y, W - left, 1, '#8e929b');
-    }
-
-    /* ---------- the left rail: gradient, a small car, the angled edge notch ---------- */
-    drawRail(cv, bottom) {
-        const top = cv.chrome ? 0 : 6;
-        const height = bottom + 8 - top;
-        if (this.ctx.display && cv.chrome) {
-            this.ctx.display.drawSidebar = (chrome, width, stop, sbottom) =>
-                rail(chrome, width, stop, sbottom);
-        } else {
-            rail(cv, RAIL, top, bottom + 8);
-        }
-        function rail(c, width, rtop, rbottom) {
-            const h2 = rbottom - rtop;
-            if (width <= 0 || h2 <= 0) return;
-            c.gradientRect(0, rtop, width, h2, [[0, '#16171b'], [0.55, '#121317'], [1, '#101115']]);
-            const mid = rtop + h2 / 2 + rbottom * 0.07;
-            // a small car-front glyph in the rail's middle
-            const cx = width / 2, cy = mid;
-            c.strokeRoundRect(cx - 16, cy - 10, 32, 20, 6, 1.6, '#848b96');
-            c.strokeRoundRect(cx - 11, cy - 15, 22, 8, 4, 1.6, '#848b96');
-            c.fillRect(cx - 13, cy - 3, 7, 4, '#c7ccd3');
-            c.fillRect(cx + 6, cy - 3, 7, 4, '#c7ccd3');
-            const edge = width - 2;
-            c.quad([[edge - 8, mid - 54], [edge, mid - 47], [edge, mid + 47], [edge - 8, mid + 54]], '#848b96');
-            c.quad([[edge - 7, mid - 51], [edge - 2, mid - 46], [edge - 2, mid + 46], [edge - 7, mid + 51]], '#c7ccd3');
-            c.fillRect(edge - 6, mid - 46, 2, 92, '#e7e9ed');
-            c.fillRect(edge - 5, mid - 10, 2, 20, '#30343b');
-        }
     }
 
     /* ---------- shared OEM page chrome ---------- */
