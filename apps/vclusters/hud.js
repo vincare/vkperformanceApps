@@ -3240,6 +3240,11 @@ class HudApp {
             }
             else this._blit(x, null, w.tint ? this._tintArtwork(w, pixels) : pixels);
         }
+        else if (w.type === 'm340Wing') {
+            c.uniform(ref, 'u_size', [w.w, w.h]);
+            c.uniform(ref, 'u_right', [w.right ? 1 : 0]);
+            c.uniform(ref, 'u_map', [!w.right && this.setting('mapUp') && this.mapHostRect === this.mapLeftWindow ? 1 : 0]);
+        }
         else if (w.type === 'icon') this._blit(x, null, paintIcon(w.icon, w.w, w.h, color(t, w.color || 'fg')));
         else if (w.type === 'sdash') {
             c.uniform(ref, 'u_size', [w.w, w.h]);
@@ -3667,6 +3672,7 @@ class HudApp {
             if (x.sheet || !x.c) return;
             if (x.w.holeWhen === 'mapCenterUp' || x.w.holeWhen === 'mapUp') x.c.uniform(x.ref, 'u_hole', this._hole(x.w));
             if (x.w.hole2When === 'mapLeftUp') x.c.uniform(x.ref, 'u_hole2', this._hole(x.w, 'hole2'));
+            if (x.w.type === 'm340Wing' && !x.w.right) x.c.uniform(x.ref, 'u_map', [this.mapShown && this.mapHostRect === this.mapLeftWindow ? 1 : 0]);
         });
         // Seal the cover before sending the restored texture; open it only
         // after scheduling the matching artwork patch.
