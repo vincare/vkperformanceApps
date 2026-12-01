@@ -42,27 +42,51 @@ const PARTY = ['high', 'cornL', 'cornR', 'fog', 'indL', 'indR', 'parkL', 'parkR'
 // Long blasts ask for more than the usual 15 ticks - the lamp still extinguishes itself, so
 // nothing can stay lit past the end of the show.
 const G20 = [
-    // fast side-to-side chase x3, then the first full blast with the centre brake light
-    [1200, 'parkL', 18], [1430, 'parkR', 17], [1660, 'parkL', 15], [1880, 'parkR', 15],
-    [2100, 'parkL', 14], [2290, 'parkR', 12],
-    [2530, 'brake', 35],
-    // slow side-to-side x2 (no centre brake), then the second blast
-    [3230, 'parkL', 20], [3600, 'parkR', 28], [4060, 'parkL', 20], [4400, 'parkR', 23],
-    [5000, 'brake', 45],
-    // the long white wink of the reversing lamps
-    [6180, 'reverse', 80],
-    // fast chase x6, closed by a brake accent
-    [6980, 'parkL', 15], [7160, 'parkR', 15], [7330, 'parkL', 15], [7510, 'parkR', 17],
-    [7690, 'parkL', 17], [7890, 'parkR', 20],
-    [8230, 'brake', 27],
-    // slow chase x2 starting from the right
-    [9460, 'parkR', 20], [9860, 'parkL', 23], [10300, 'parkR', 17], [10660, 'parkL', 12],
-    // the big sustained blast
-    [10760, 'brake', 75],
-    // three reversing-lamp pulses
-    [11930, 'reverse', 15], [12260, 'reverse', 15], [12530, 'reverse', 15],
-    // the finale: left flash, full blast, right flash
-    [12640, 'parkL', 13], [12770, 'brake', 20], [12910, 'parkR', 13],
+    // DETONATION - no intro pause: a full blast snaps open the show, a white snap answers,
+    // then the strips split into the chase
+    [0, 'brake', 25], [260, 'reverse', 20], [470, 'brake', 18],
+    [680, 'parkL', 18], [880, 'parkR', 18], [1080, 'parkL', 18], [1280, 'parkR', 18],
+    // TURBO CHASE - ten side-to-side strokes at the transport's own pace, one after another
+    [1480, 'parkL', 17], [1680, 'parkR', 17], [1880, 'parkL', 17], [2080, 'parkR', 17],
+    [2280, 'parkL', 17], [2480, 'parkR', 17], [2680, 'parkL', 17], [2880, 'parkR', 17],
+    // AMBER INVASION - the indicators join: red strip one side, amber burn the other,
+    // crossing over twice, then both ambers flash together (the pair writes overlap on purpose)
+    [3080, 'indL', 18], [3280, 'parkR', 18], [3480, 'indR', 18], [3680, 'parkL', 18],
+    [3880, 'indL', 18], [4080, 'parkR', 18], [4280, 'indR', 18], [4480, 'parkL', 18],
+    [4680, 'indL', 30], [4720, 'indR', 30],
+    // STROBE - five machine-gun brake pulses, lit 150 ms with darkness between
+    [5100, 'brake', 15], [5330, 'brake', 15], [5560, 'brake', 15], [5790, 'brake', 15], [6020, 'brake', 15],
+    // AMBER SYNC - both indicators flashing as one, then a reversing-lamp double snap
+    [6340, 'indL', 22], [6380, 'indR', 22],
+    [6700, 'indL', 22], [6740, 'indR', 22],
+    [7060, 'indL', 22], [7100, 'indR', 22],
+    [7400, 'reverse', 16], [7620, 'reverse', 16],
+    // MEGA FINALE - the chase accelerates into the wall of light: brake, rear fog and the
+    // reversing lamps written in one quick burst so everything blazes together
+    [7900, 'parkL', 18], [8100, 'parkR', 15], [8290, 'parkL', 13], [8460, 'parkR', 12],
+    [8620, 'parkL', 11], [8770, 'parkR', 11],
+    [8950, 'brake', 45], [8990, 'rearFog', 45], [9030, 'reverse', 45], [9070, 'indL', 40], [9110, 'indR', 40],
+    // ACT TWO - the wall falls away into the chase wave: the strips trade sides ever faster,
+    // tightening towards flicker rate
+    [9500, 'parkL', 14], [9700, 'parkR', 12], [9880, 'parkL', 11], [10050, 'parkR', 10],
+    [10210, 'parkL', 9], [10360, 'parkR', 9],
+    // PULSE CANNON - a red blast, a white answer: the heartbeat quickens
+    [10550, 'brake', 18], [10800, 'reverse', 14], [11020, 'brake', 18], [11270, 'reverse', 14],
+    [11490, 'brake', 22],
+    // AMBER STORM - amber and red crossfire, faster and faster
+    [11750, 'indL', 16], [11990, 'parkR', 15], [12200, 'indR', 15], [12420, 'parkL', 14],
+    [12620, 'indL', 14], [12800, 'indR', 14],
+    // ULTIMATE FINALE - everything returns at once: the wall of light held with renewal
+    // writes, strobing layers on top, and the final blast burning itself out past 17 s
+    [13100, 'brake', 60], [13140, 'rearFog', 60], [13180, 'reverse', 60],
+    [13500, 'indL', 25], [13540, 'indR', 25],
+    [13900, 'brake', 40], [13940, 'reverse', 40],
+    [14300, 'parkL', 15], [14500, 'parkR', 15],
+    [14700, 'brake', 35], [14740, 'indL', 30], [14780, 'indR', 30],
+    [15200, 'reverse', 30],
+    [15500, 'brake', 40], [15540, 'rearFog', 40], [15580, 'reverse', 40],
+    [16100, 'indL', 35], [16140, 'indR', 35],
+    [16600, 'brake', 55],
 ];
 const SHOWS = {
     welcome: { seq: WELCOME, ms: 9000, label: 'Welcome' },
@@ -70,7 +94,7 @@ const SHOWS = {
     police: { seq: ['high', 'high', 'high', 'high', 'pause', 'pause'], ms: 15000, label: 'Police' },
     alternate: { seq: ['cornL', 'cornR'], ms: 15000, label: 'Alternate' },
     flash: { seq: ['high', 'fog'], ms: 15000, label: 'Flash' },
-    g20: { script: G20, ms: 15000, label: 'G20 Show' },
+    g20: { script: G20, ms: 18000, label: 'G20 Show' },
 };
 const SHOW_NAMES = { welcome: 'Welcome', party: 'Party', police: 'Police', alternate: 'Alternate', flash: 'Flash', g20: 'G20 Show' };
 
