@@ -2986,7 +2986,7 @@ class HudApp {
         if (!asset || typeof asset.rgba !== 'string') throw new Error('Missing artwork ' + name);
         const pixels = inflateSync(Buffer.from(asset.rgba, 'base64'));
         if (pixels.length !== w.w * w.h * 4) throw new Error('Artwork dimensions do not match ' + name);
-        return pixels;
+        return name === 'm340' || name === 'm340_bmw' ? require('./panel_art').expandedPanels(pixels, w.w, w.h) : pixels;
     }
 
     _sideBackdrop(x) {

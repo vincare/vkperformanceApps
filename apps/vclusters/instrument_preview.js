@@ -10,6 +10,7 @@ const { THEMES, color } = require('./hud_themes');
 
 const artwork = new Map();
 const textSheets = new Map();
+const { expandedPanels } = require('./panel_art');
 let next = 0x48510000;
 
 function art(w) {
@@ -19,7 +20,7 @@ function art(w) {
         const rgba = inflateSync(Buffer.from(asset.rgba, 'base64'));
         if (rgba.length !== w.w * w.h * 4) return null;
         const id = next++;
-        setImage(id, w.w, w.h, rgba);
+        setImage(id, w.w, w.h, w.asset === 'm340' ? expandedPanels(rgba, w.w, w.h) : rgba);
         artwork.set(w.asset, id);
     }
     return artwork.get(w.asset);
