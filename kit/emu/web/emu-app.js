@@ -1,5 +1,6 @@
 // emu-app.js - the emulator page: the app's renderer stream drawn by the car's draw engine (gfx/mgu-gfx.js,
 // WebAssembly), mouse = touchscreen, keyboard / wheel = iDrive controller, the side panel. Protocol: kit/tools/emu.js.
+import CarView from './carview.js';
 const W = 1920, H = 720;
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs, ...kids) => {
@@ -109,6 +110,7 @@ function onText(m) {
     S.app = m.app;
     S.cluster = m.cluster || null;        // a cluster-render preview to embed (cluster apps only)
     S.clusterApps = m.clusterApps || [];
+    S.carApps = m.carApps || [];          // apps whose UDS lamp writes light the car preview strip
     $('#touchroute').checked = m.touch !== false;
     $('#app').replaceChildren(...m.apps.map((id) => el('option', { value: id, textContent: id, selected: id === m.app })));
     buildPicker(m.apps, m.titles || {});
@@ -123,6 +125,10 @@ function onText(m) {
     { const cl = $('#cluster'), want = !!(S.cluster && S.clusterApps.indexOf(m.spec.id) >= 0);
       if (want && !$('#clusterfr').src) $('#clusterfr').src = '/cluster/';   // same-origin proxy in emu.js: cross-origin iframes are COEP-blocked
       cl.hidden = !want; layout(); }
+    // a lamp app (e.g. vlights) gets the car preview strip under the centre display
+    { const cs = $('#carstrip'), want = S.carApps.indexOf(m.spec.id) >= 0;
+      if (want && !cs.firstChild) CarView.mount(cs);
+      cs.hidden = !want; layout(); }
     break;
   case 'settings': S.values = m.values; syncSettings(); break;
   case 'status': setStatus(m.s, m.text); break;
@@ -139,6 +145,7 @@ function onText(m) {
   case 'soft': { const s = $('#soft'); if (m.png) { s.src = 'data:image/png;base64,' + m.png; s.hidden = false; } else { s.hidden = true; s.removeAttribute('src'); } break; }
   case 'sigmode': S.sig = m; syncSignals(); break;
   case 'ambientpreview': updateAmbientPreview(m.preview); break;
+  case 'extlights': CarView.set(m.lamps); break;
   case 'touchmode': $('#touchroute').checked = !!m.on; break;
   case 'note': toast(m.s, true); break;
   default: break;
@@ -594,13 +601,15 @@ function layout() {
   const lg = $('#legend'), leg = lg.offsetParent ? lg.offsetHeight + px('rowGap') : 0;
   const aw = m.getBoundingClientRect().width - px('paddingLeft') - px('paddingRight');
   const ah = (d === 'bottom' ? document.body.clientHeight - bottomPanelH(document.body.clientHeight) : m.clientHeight) - px('paddingTop') - px('paddingBottom') - leg;
-  // a shown cluster strip sits under the screen at the same width, both full size; #main scrolls when they outgrow it
+  // a shown cluster or car strip sits under the screen at the same width, both full size; #main scrolls when they outgrow it
   const cl = $('#cluster'), clOn = cl && !cl.hidden;
+  const cstrip = $('#carstrip'), csOn = cstrip && !cstrip.hidden;
   const w = Math.max(120, Math.floor(Math.min(aw, ah * W / H)));
   if (stage.style.width !== w + 'px') stage.style.width = w + 'px';
-  if (clOn) { cl.style.width = w + 'px'; cl.style.height = (clusterPreviewHeight || Math.round(w * H / W + 150)) + 'px'; }
-  m.style.overflowY = clOn ? 'auto' : '';
-  m.style.justifyContent = clOn ? 'flex-start' : '';   // centred + overflow would cut the screen's top off the scroll
+if (clOn) { cl.style.width = w + 'px'; cl.style.height = (clusterPreviewHeight || Math.round(w * H / W + 150)) + 'px'; }
+  if (csOn) cstrip.style.width = w + 'px';             // (its height follows the aspect-ratio in emu.css)
+  m.style.overflowY = clOn || csOn ? 'auto' : '';
+  m.style.justifyContent = clOn || csOn ? 'flex-start' : '';   // centred + overflow would cut the screen's top off the scroll
   spreadLog(d);
 }
 // bottom: the log (the last section) takes the rest of its row, so it spreads over the columns the others leave free

@@ -50,6 +50,9 @@
   </div>
   <!-- a cluster-render app's own cluster preview (emu.js --cluster <url>): under the centre display, as in the car -->
   <div id="cluster" hidden><iframe id="clusterfr" title="Instrument cluster"></iframe><button id="bcbtn" title="The stalk's BC button (or the B key): cycles the right info panel">BC</button></div>
+  <!-- a lamp app's car preview (app.json carPreview): the car under the centre display, its outside lamps
+       lighting as the app's UDS writes light them (carview.js) -->
+  <div id="carstrip" hidden></div>
   <div id="legend">
     <span><kbd>wheel</kbd> <kbd>[</kbd> <kbd>]</kbd> turn</span>
     <span><kbd>Enter</kbd> press</span>

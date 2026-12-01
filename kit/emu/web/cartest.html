@@ -1,0 +1,17 @@
+<!doctype html>
+<!-- cartest.html - lamp-by-lamp test stand for the car preview strip, driving the real
+     carview.js module: open /cartest.html in the emulator and toggle lamps from the console
+     with setLamps({parkL:true}) etc. -->
+<meta charset="utf-8">
+<title>car strip test</title>
+<link rel="stylesheet" href="emu.css">
+<style>
+  html, body { margin: 0; background: #07080a; height: 100%; display: flex; flex-direction: column; }
+  #carstrip { flex: 1; display: flex; position: relative; background: radial-gradient(120% 90% at 50% 0%, #171b22 0%, #0e1013 55%, #07080a 100%); }
+</style>
+<div id="carstrip"></div>
+<script type="module">
+    import CarView from './carview.js';
+    CarView.mount(document.getElementById('carstrip'));
+    window.setLamps = (o) => CarView.set(o);
+</script>

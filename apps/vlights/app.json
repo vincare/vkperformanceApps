@@ -1,11 +1,14 @@
 {
   "id": "vlights",
+  "hideBackBtn": true,
+  "sideTitle": false,
   "title": "VLights",
-  "description": "VLights: welcome light shows on the car's own lamps - a sweep of the indicators, parking lights and a high-beam wink when the engine starts. Played through the body controller's workshop light functions (BDC 0x40, UDS), parked only.",
-  "version": "1.0.0",
+  "description": "VLights: light shows on the car's own lamps - the G20 15-second rear-light choreography, the Party show, and the welcome sweep when the engine starts. Played through the body controller's workshop light functions (BDC 0x40, UDS), parked only.",
+  "version": "1.1.0",
   "vendor": "VKPERFORMANCE & VKDIGITALS.ORG",
   "loggingId": "VLI1",
   "autostart": true,
+  "carPreview": true,
   "iconGlyph": "VLI",
   "mguHmi": [
     "ID7",
