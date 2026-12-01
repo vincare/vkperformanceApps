@@ -62,10 +62,31 @@ const G20 = [
     [7060, 'indL', 22], [7100, 'indR', 22],
     [7400, 'reverse', 16], [7620, 'reverse', 16],
     // MEGA FINALE - the chase accelerates into the wall of light: brake, rear fog and the
-    // reversing lamps written in one quick burst so everything blazes together, then hard cut
+    // reversing lamps written in one quick burst so everything blazes together
     [7900, 'parkL', 18], [8100, 'parkR', 15], [8290, 'parkL', 13], [8460, 'parkR', 12],
     [8620, 'parkL', 11], [8770, 'parkR', 11],
     [8950, 'brake', 45], [8990, 'rearFog', 45], [9030, 'reverse', 45], [9070, 'indL', 40], [9110, 'indR', 40],
+    // ACT TWO - the wall falls away into the chase wave: the strips trade sides ever faster,
+    // tightening towards flicker rate
+    [9500, 'parkL', 14], [9700, 'parkR', 12], [9880, 'parkL', 11], [10050, 'parkR', 10],
+    [10210, 'parkL', 9], [10360, 'parkR', 9],
+    // PULSE CANNON - a red blast, a white answer: the heartbeat quickens
+    [10550, 'brake', 18], [10800, 'reverse', 14], [11020, 'brake', 18], [11270, 'reverse', 14],
+    [11490, 'brake', 22],
+    // AMBER STORM - amber and red crossfire, faster and faster
+    [11750, 'indL', 16], [11990, 'parkR', 15], [12200, 'indR', 15], [12420, 'parkL', 14],
+    [12620, 'indL', 14], [12800, 'indR', 14],
+    // ULTIMATE FINALE - everything returns at once: the wall of light held with renewal
+    // writes, strobing layers on top, and the final blast burning itself out past 17 s
+    [13100, 'brake', 60], [13140, 'rearFog', 60], [13180, 'reverse', 60],
+    [13500, 'indL', 25], [13540, 'indR', 25],
+    [13900, 'brake', 40], [13940, 'reverse', 40],
+    [14300, 'parkL', 15], [14500, 'parkR', 15],
+    [14700, 'brake', 35], [14740, 'indL', 30], [14780, 'indR', 30],
+    [15200, 'reverse', 30],
+    [15500, 'brake', 40], [15540, 'rearFog', 40], [15580, 'reverse', 40],
+    [16100, 'indL', 35], [16140, 'indR', 35],
+    [16600, 'brake', 55],
 ];
 const SHOWS = {
     welcome: { seq: WELCOME, ms: 9000, label: 'Welcome' },
@@ -73,7 +94,7 @@ const SHOWS = {
     police: { seq: ['high', 'high', 'high', 'high', 'pause', 'pause'], ms: 15000, label: 'Police' },
     alternate: { seq: ['cornL', 'cornR'], ms: 15000, label: 'Alternate' },
     flash: { seq: ['high', 'fog'], ms: 15000, label: 'Flash' },
-    g20: { script: G20, ms: 15000, label: 'G20 Show' },
+    g20: { script: G20, ms: 18000, label: 'G20 Show' },
 };
 const SHOW_NAMES = { welcome: 'Welcome', party: 'Party', police: 'Police', alternate: 'Alternate', flash: 'Flash', g20: 'G20 Show' };
 
