@@ -54,7 +54,7 @@ const MAIN_MENU = [
     ['settings', 'Settings', ['The master switch · Sweep speed · Demo data']],
 ];
 const SHOW = {
-    g20: { name: 'G20 Show', desc: 'Ten seconds of rear-light warfare: turbo chase, amber invasion, the strobe', dots: ['parkL', 'parkR', 'indL', 'indR', 'brake', 'reverse', 'brake'] },
+    g20: { name: 'G20 Show', desc: 'Seventeen seconds of rear-light warfare: turbo chase, amber invasion, the strobe', dots: ['parkL', 'parkR', 'indL', 'indR', 'brake', 'reverse', 'brake'] },
     party: { name: 'Party', desc: 'Every lamp the body controller offers, in turn', dots: ['high', 'cornL', 'cornR', 'fog', 'indL', 'indR', 'parkL', 'parkR'] },
 };
 

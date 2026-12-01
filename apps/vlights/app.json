@@ -4,7 +4,7 @@
   "sideTitle": false,
   "title": "VLights",
   "description": "VLights: light shows on the car's own lamps - the G20 15-second rear-light choreography, the Party show, and the welcome sweep when the engine starts. Played through the body controller's workshop light functions (BDC 0x40, UDS), parked only.",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "vendor": "VKPERFORMANCE & VKDIGITALS.ORG",
   "loggingId": "VLI1",
   "autostart": true,
