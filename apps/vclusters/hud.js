@@ -3680,6 +3680,12 @@ class HudApp {
         const b = this._boost();
         if (isNum(b) && (!isNum(this.boostPeak) || b > this.boostPeak)) this.boostPeak = b;
         if (!this.client.ready) return;
+        // A configurable SPORT layout can upload map and side-panel pixels on the
+        // same socket. Do not queue another batch of ordinary widget updates while
+        // that socket is backed up: the gauge timer retains only its latest values
+        // and flushes those first when the renderer drains.
+        const busy = this.activeName === 'm340' && !this.layoutActivation && this.clients.some(c => c.blocked);
+        if (busy) return;
         if (!this.layoutActivation && this.sideMenus) this._guard('side menus', () => this._tickSideMenus(now));
         // shift light: blink the whole bar at 8 Hz once the rpm reaches the redline
         const rpm = this._raw('rpm');
