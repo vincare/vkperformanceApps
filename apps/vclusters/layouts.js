@@ -36,7 +36,6 @@ const TYPES = {
     mtach: ['side', 'y0', 'y8', 'ym', 'xm', 'kTop', 'kBot', 'wBot', 'wTop'],
     icon: ['icon'],
     artwork: ['asset'],
-    m340Wing: [],
     swatch: [],
     swatchimg: [],
     boxes: ['boxes'],

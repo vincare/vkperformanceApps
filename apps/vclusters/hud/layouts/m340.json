@@ -20,7 +20,7 @@
    "holeRadius": 0,
    "hole": [686, 140, 548, 448],
    "holeWhen": "mapCenterUp",
-   "hole2": [109, 140, 467, 408],
+   "hole2": [176, 140, 400, 408],
    "hole2When": "mapLeftUp",
    "hole3": [
     268,
@@ -42,8 +42,6 @@
    "h": 546,
    "z": 1
   },
-  { "id": "m340_wing_left", "type": "m340Wing", "x": 0, "y": 84, "w": 600, "h": 546, "z": 1.5 },
-  { "id": "m340_wing_right", "type": "m340Wing", "x": 1320, "y": 84, "w": 600, "h": 546, "z": 1.5, "right": true },
   {
    "id": "m340_rpm_left",
    "type": "mtach",

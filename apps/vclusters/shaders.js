@@ -2239,38 +2239,4 @@ void main() {
     gl_FragColor = vec4(mix(warm, scarlet, max(u_levels.z, step(0.001, red))), max(heightMask, halo) * (amber + red));
 }`;
 
-const M340_WING = `precision mediump float;
-varying vec2 v_uv;
-uniform vec2 u_size;
-uniform float u_right;
-uniform float u_map;
-float ramp(float y,float a,float x,float b,float z){return mix(x,z,clamp((y-a)/(b-a),0.0,1.0));}
-float bend(float y,float a,float x,float b,float z){float t=clamp((y-a)/(b-a),0.0,1.0);return mix(x,z,t*t*(3.0-2.0*t));}
-void main(){
- float x=v_uv.x*u_size.x,y=v_uv.y*u_size.y;
- if(u_right>0.5)x=u_size.x-x;
- float outer=y<40.0?bend(y,28.0,433.0,40.0,360.0):y<60.0?bend(y,40.0,360.0,60.0,263.0):y<100.0?bend(y,60.0,263.0,100.0,193.0):y<160.0?bend(y,100.0,193.0,160.0,120.0):y<240.0?bend(y,160.0,120.0,240.0,70.0):y<320.0?bend(y,240.0,70.0,320.0,94.0):y<400.0?bend(y,320.0,94.0,400.0,140.0):bend(y,400.0,140.0,470.0,209.0);
- float inner=y<240.0?ramp(y,28.0,605.0,240.0,515.0):ramp(y,240.0,515.0,470.0,550.0);
- float a=smoothstep(outer-2.0,outer+2.0,x)*(1.0-smoothstep(inner-2.0,inner+2.0,x))*smoothstep(27.0,31.0,y)*(1.0-smoothstep(466.0,470.0,y));
- // The packed OEM artwork already contains the graphite gradient and the
- // tachometer shadow. Paint only the 67 px extension and fade into that art.
- float originalOuter=outer+67.0;
- float depth=0.027+0.043*smoothstep(outer,originalOuter,x);
- vec3 col=vec3(depth*0.75,depth*0.84,depth);
- col+=vec3(0.026,0.030,0.035)*a*(1.0-smoothstep(0.0,2.0,x-outer));
- a*=1.0-smoothstep(originalOuter-30.0,originalOuter+6.0,x);
- if(u_map>0.5&&u_right<0.5){
-  float yy=y+84.0;
-  float l=yy<198.0?ramp(yy,140.0,254.0,198.0,189.0):yy<255.0?ramp(yy,198.0,189.0,255.0,125.0):yy<330.0?ramp(yy,255.0,125.0,330.0,80.0):yy<406.0?ramp(yy,330.0,80.0,406.0,109.0):ramp(yy,406.0,109.0,548.0,194.0);
-  l+=29.0;
-  float r=yy<198.0?ramp(yy,140.0,564.0,198.0,534.0):yy<330.0?ramp(yy,198.0,534.0,330.0,481.0):ramp(yy,330.0,481.0,548.0,537.0);
-  float opening=smoothstep(140.0,144.0,yy)*(1.0-smoothstep(544.0,548.0,yy))*smoothstep(l,l+4.0,x)*(1.0-smoothstep(r-4.0,r,x));
-  float nearEdge=min(min(abs(x-l),abs(x-r)),min(abs(yy-140.0),abs(yy-548.0)));
-  float border=(1.0-smoothstep(2.0,5.0,nearEdge))*smoothstep(138.0,141.0,yy)*(1.0-smoothstep(547.0,550.0,yy))*smoothstep(l-2.0,l+1.0,x)*(1.0-smoothstep(r-1.0,r+2.0,x));
-  col=mix(col,vec3(0.25,0.29,0.35),border*0.75);
-  a*=1.0-opening;
- }
- gl_FragColor=vec4(col,a);
-}`;
-
-module.exports = { m340Wing: M340_WING, mShiftLights: M_SHIFT_LIGHTS, pngGauge: PNG_GAUGE, pngGaugeDual: PNG_GAUGE_DUAL, cornerArc: CORNER_ARC, mtachPhoto: MTACH_PHOTO, shiftbar: SHIFTBAR, arc: ARC, revbar: REVBAR, lights: LIGHTS, fill: FILL, box: BOX, grid: GRID, segbar: SEGBAR, bscale: BSCALE, mdash: MDASH, mtach: MTACH, sdash: SDASH, boxes: BOXES, atext: ATEXT, meter: METER, gmeter: GMETER, gdot: GDOT, revarc: REVARC, tiles: TILES, ribbon: RIBBON, deco: DECO, mview: MVIEW, vdash: VDASH };
+module.exports = { mShiftLights: M_SHIFT_LIGHTS, pngGauge: PNG_GAUGE, pngGaugeDual: PNG_GAUGE_DUAL, cornerArc: CORNER_ARC, mtachPhoto: MTACH_PHOTO, shiftbar: SHIFTBAR, arc: ARC, revbar: REVBAR, lights: LIGHTS, fill: FILL, box: BOX, grid: GRID, segbar: SEGBAR, bscale: BSCALE, mdash: MDASH, mtach: MTACH, sdash: SDASH, boxes: BOXES, atext: ATEXT, meter: METER, gmeter: GMETER, gdot: GDOT, revarc: REVARC, tiles: TILES, ribbon: RIBBON, deco: DECO, mview: MVIEW, vdash: VDASH };
