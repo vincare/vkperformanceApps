@@ -44,6 +44,45 @@ body[data-dock="bottom"] #log { flex: 1 1 0px; min-height: 260px; max-height: no
 #bcbtn { position: absolute; right: 1.2%; top: 50%; transform: translateY(-50%); z-index: 2; padding: .35em .8em; font-weight: 700; letter-spacing: .05em; background: #20242c; border: 1px solid #454c57; border-radius: 6px; color: #e8ecf1; box-shadow: 0 2px 8px #000a; }
 #bcbtn:hover { background: #2a2f39; border-color: #5a636f; }
 #bcbtn:active { background: #3d9cff; border-color: #3d9cff; color: #fff; }
+/* the car preview strip under the centre display (app.json carPreview): the car's front and rear over one
+   night floor, at the stage's width; #main scrolls when screen + strip outgrow it, as with #cluster */
+#carstrip { position: relative; flex: none; display: flex; aspect-ratio: 2.9 / 1; background: radial-gradient(120% 90% at 50% 0%, #171b22 0%, #0e1013 55%, #07080a 100%); border-radius: 6px; overflow: hidden; box-shadow: 0 0 0 1px #222, 0 10px 40px #000a; margin-top: 8px; }
+#carstrip .pane { position: relative; flex: 1; overflow: hidden; }
+#carstrip .pane + .pane { border-left: 1px solid #ffffff10; }
+#carstrip .cvtag { position: absolute; top: 2.5%; left: 50%; transform: translateX(-50%); font-size: 11px; font-weight: 600; letter-spacing: .55em; text-indent: .55em; color: #4a525c; z-index: 5; font-family: inherit; }
+/* the painted front: same recipe as the rear - base art, the angel-eyes' emission per side as
+   additive layers, baked glow overlays for the rest of the lamps, soft pools on the floor */
+#carstrip .fcar { position: absolute; inset: 0; }
+#carstrip .fcar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+#carstrip .front-drl { mix-blend-mode: plus-lighter; opacity: 0; transition: opacity 90ms linear; }
+#carstrip .foverlay { mix-blend-mode: screen; opacity: 0; transition: opacity 80ms linear; }
+#carstrip .fcar-floor { position: absolute; left: 8%; right: 8%; top: 82%; height: 16%; background: radial-gradient(ellipse at center, #000a 0%, transparent 70%); }
+#carstrip .fpool { position: absolute; pointer-events: none; opacity: 0; transition: opacity 90ms linear; mix-blend-mode: screen; }
+#carstrip .fp-high { left: 12%; top: 76%; width: 76%; height: 20%; background: radial-gradient(ellipse at center, #cfe4ff70 0%, #a8ccf22a 45%, transparent 75%); }
+#carstrip .fp-fog { left: 20%; top: 78%; width: 60%; height: 16%; background: radial-gradient(ellipse at center, #fff3d855 0%, transparent 70%); }
+#carstrip .fp-indL { right: 2%; top: 74%; width: 26%; height: 16%; background: radial-gradient(ellipse at center, #ffb34055 0%, transparent 70%); }
+#carstrip .fp-indR { left: 2%; top: 74%; width: 26%; height: 16%; background: radial-gradient(ellipse at center, #ffb34055 0%, transparent 70%); }
+#carstrip .fp-cornL { right: 4%; top: 76%; width: 24%; height: 15%; background: radial-gradient(ellipse at center, #fff3d84a 0%, transparent 70%); }
+#carstrip .fp-cornR { left: 4%; top: 76%; width: 24%; height: 15%; background: radial-gradient(ellipse at center, #fff3d84a 0%, transparent 70%); }
+#carstrip .fp-parkL { right: 8%; top: 78%; width: 34%; height: 13%; background: radial-gradient(ellipse at center, #bfe0ff38 0%, transparent 70%); }
+#carstrip .fp-parkR { left: 8%; top: 78%; width: 34%; height: 13%; background: radial-gradient(ellipse at center, #bfe0ff38 0%, transparent 70%); }
+/* the painted rear: base art, the lamps' emission as an additive layer, glow spots for the rest */
+#carstrip .rcar { position: absolute; inset: 0; }
+#carstrip .rcar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#carstrip .rear-light { mix-blend-mode: plus-lighter; opacity: 0; transition: opacity 90ms linear; }
+#carstrip .rcar-floor { position: absolute; left: 8%; right: 8%; top: 82%; height: 16%; background: radial-gradient(ellipse at center, #000a 0%, transparent 70%); }
+#carstrip .rl { position: absolute; pointer-events: none; opacity: 0; transition: opacity 80ms linear; mix-blend-mode: screen; }
+#carstrip .rl-indL { left: 7%; top: 37%; width: 13%; height: 10%; background: radial-gradient(ellipse at center, #ffb340f0 0%, #ff9c2066 45%, transparent 72%); }
+#carstrip .rl-indR { right: 7%; top: 37%; width: 13%; height: 10%; background: radial-gradient(ellipse at center, #ffb340f0 0%, #ff9c2066 45%, transparent 72%); }
+#carstrip .rl-revL { left: 24%; top: 39%; width: 9%; height: 8%; background: radial-gradient(ellipse at center, #eef4fff0 0%, #bcd4ff55 45%, transparent 72%); }
+#carstrip .rl-revR { right: 24%; top: 39%; width: 9%; height: 8%; background: radial-gradient(ellipse at center, #eef4fff0 0%, #bcd4ff55 45%, transparent 72%); }
+#carstrip .rl-rearFog { left: 8.5%; top: 53.5%; width: 17%; height: 8.5%; background: radial-gradient(ellipse at center, #fff0e8 0%, #ff3020e8 22%, #ff241866 52%, transparent 78%); }
+#carstrip .rpool { position: absolute; pointer-events: none; opacity: 0; transition: opacity 90ms linear; mix-blend-mode: screen; }
+#carstrip .rp-brake { left: 15%; top: 78%; width: 70%; height: 18%; background: radial-gradient(ellipse at center, #ff2a2060 0%, #ff2a2022 45%, transparent 75%); }
+#carstrip .rp-indL { left: 2%; top: 76%; width: 26%; height: 16%; background: radial-gradient(ellipse at center, #ffb34055 0%, transparent 70%); }
+#carstrip .rp-indR { right: 2%; top: 76%; width: 26%; height: 16%; background: radial-gradient(ellipse at center, #ffb34055 0%, transparent 70%); }
+#carstrip .rp-reverse { left: 30%; top: 76%; width: 40%; height: 15%; background: radial-gradient(ellipse at center, #dfeaff45 0%, transparent 70%); }
+
 /* the HMI's own screen parts, in the screen's pixels: calc(var(--u) * n) is n px of the 1920 x 720 screen at any size */
 #stage { --u: calc(100cqw / 1920); --hmi-red: #ec5530; }
 #hmi { inset: 0; background: #000; }

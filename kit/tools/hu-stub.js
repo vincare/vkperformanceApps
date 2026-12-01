@@ -348,10 +348,61 @@ function liveSignals(hu) {
     function busForDid(did, table) {
         return table.findIndex((x) => x[0] === did[0] && x[1] === did[1]);
     }
+    /* --- the BDC's workshop light functions (TAB_LAMPEN_FUNKTION, write-only DID 0xD542), as VLights
+       uses them: the car lights a function for the ticks x 10 ms written, never longer, so a lamp can
+       never stay lit when the app dies mid-show. Writes need the extended session (10 03), which drops
+       back to default a few seconds after the last request and takes the lit lamps with it. The state
+       goes to the emulator's pages as {t:'extlights'} for the car preview under the screen. --- */
+    const LAMP_FNS = { 0x05: 'high', 0x06: 'indL', 0x07: 'indR', 0x08: 'fog', 0x09: 'cornL', 0x0a: 'cornR',
+        0x0c: 'brake', 0x0d: 'ess', 0x0e: 'rearFog', 0x0f: 'reverse', 0x10: 'parkL', 0x11: 'parkR' };
+    const LAMP_SESSION_MS = 5000;                       // the S3 timer: no request for this long drops the session
+    const lamps = { session: 1, sessionUntil: 0, lit: {}, houseTimer: null, sentJson: null };
+    /** Time passes for the lamps and the session; the state goes out when it changed. One timer for the nearest expiry. */
+    function lampHousekeeping() {
+        clearTimeout(lamps.houseTimer); lamps.houseTimer = null;
+        const now = Date.now();
+        if (lamps.session !== 1 && now >= lamps.sessionUntil) lamps.session = 1;
+        if (lamps.session !== 3) for (const name in lamps.lit) delete lamps.lit[name];
+        const lit = {};
+        let next = lamps.session === 3 ? lamps.sessionUntil : 0;
+        for (const name in lamps.lit) {
+            const exp = lamps.lit[name];
+            if (exp > now) { lit[name] = true; next = next ? Math.min(next, exp) : exp; }
+            else delete lamps.lit[name];
+        }
+        if (next) lamps.houseTimer = setTimeout(lampHousekeeping, Math.max(10, next - now + 5));
+        const json = JSON.stringify({ lamps: lit, session: lamps.session });
+        if (json !== lamps.sentJson) {
+            lamps.sentJson = json;
+            if (process.connected) process.send({ t: 'extlights', lamps: lit, session: lamps.session });
+        }
+    }
     function onTasuRequest(args) {
         const sid = Number(args && args.serviceID), data = byteList(args && args.udsData);
+        // any request reaches the ECU: the extended session's S3 timer starts over
+        if (lamps.session !== 1) { lamps.sessionUntil = Date.now() + LAMP_SESSION_MS; lampHousekeeping(); }
         let uds;
-        if (sid === 0x22) {
+        if (sid === 0x10) {
+            const ses = Number(data[0]);
+            if (ses === 0x03 || ses === 0x01) {
+                lamps.session = ses;
+                if (ses === 0x03) lamps.sessionUntil = Date.now() + LAMP_SESSION_MS;
+                uds = [0x50, ses, 0x00, 0x32, 0x01, 0xf4];        // positive, with the car's P2 / P2* timing bytes
+            } else uds = [0x7f, sid, 0x12];
+            lampHousekeeping();
+        } else if (sid === 0x2e && data[0] === 0xd5 && data[1] === 0x42) {
+            // a workshop light function: [D5 42 00 <fn> <ticks hi> <ticks lo>], ticks x 10 ms lit, 0 = off
+            if (data.length < 6) uds = [0x7f, sid, 0x13];
+            else if (lamps.session !== 0x03) uds = [0x7f, sid, 0x7e];
+            else if (!LAMP_FNS[data[3]]) uds = [0x7f, sid, 0x31];
+            else {
+                const ticks = ((data[4] & 0xff) << 8) | (data[5] & 0xff);
+                if (ticks > 0) lamps.lit[LAMP_FNS[data[3]]] = Date.now() + ticks * 10;
+                else delete lamps.lit[LAMP_FNS[data[3]]];
+                uds = [0x6e, data[0], data[1]];
+            }
+            lampHousekeeping();
+        } else if (sid === 0x22) {
             const bus = busForDid(data, READ_DIDS);
             expireHolds();
             if (bus < 0) uds = [0x7f, sid, 0x31];
