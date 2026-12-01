@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const readdir = require('util').promisify(fs.readdir);
 
 const HEADER = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)\.\d+Z (\w+) (.*)$/;
 const FILTERS = {
@@ -73,7 +74,7 @@ function wrap(line, width, measure) {
 class DiagnosticsLog {
     constructor(dir, id) {
         this.file = path.join(dir, id + '.log');
-        this.parts = [null, null];
+        this.parts = [];
         this.entries = [];
         this.generation = 0;
     }
@@ -82,22 +83,31 @@ class DiagnosticsLog {
         const generation = this.generation;
         // Read the active file first, so a simultaneous rotation can be picked
         // up on the following poll.
-        const current = await read(this.file, this.parts[1]);
-        let older = await read(this.file + '.1', this.parts[0]);
-        if (current && older && current.key === older.key) older = null;
-        if (generation !== this.generation || (current === this.parts[1] && older === this.parts[0])) return false;
-        this.parts = [older, current];
-        this.entries = (older ? older.entries : []).concat(current ? current.entries : []);
+        const names = await readdir(path.dirname(this.file));
+        const base = path.basename(this.file);
+        const archived = names.filter((name) => name.startsWith(base + '.') &&
+            /^\d+$/.test(name.slice(base.length + 1)))
+            .sort((a, b) => Number(a.slice(base.length + 1)) - Number(b.slice(base.length + 1)));
+        const files = archived.map((name) => path.join(path.dirname(this.file), name)).concat(this.file);
+        const parts = await Promise.all(files.map((file) => read(file, this.parts.find((part) => part && part.file === file))));
+        if (generation !== this.generation) return false;
+        const current = parts.map((part, index) => part && Object.assign(part, { file: files[index] })).filter(Boolean);
+        if (current.length === this.parts.length && current.every((part, index) => part === this.parts[index])) return false;
+        this.parts = current;
+        this.entries = current.reduce((all, part) => all.concat(part.entries), []);
         return true;
     }
 
     clear() {
         this.generation++;
         // Zero the contents without requiring permission to unlink in the log directory.
-        [this.file + '.1', this.file].forEach((file) => {
+        fs.readdirSync(path.dirname(this.file)).filter((name) =>
+            name === path.basename(this.file) || (name.startsWith(path.basename(this.file) + '.') &&
+            /^\d+$/.test(name.slice(path.basename(this.file).length + 1)))).forEach((name) => {
+            const file = path.join(path.dirname(this.file), name);
             try { fs.truncateSync(file, 0); } catch (err) { if (err.code !== 'ENOENT') throw err; }
         });
-        this.parts = [null, null];
+        this.parts = [];
         this.entries = [];
     }
 }

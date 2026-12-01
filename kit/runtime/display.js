@@ -293,7 +293,8 @@ class Display {
         const tl = this._tabList();
         const tabs = tl.tabs.length > 1 || tl.settings >= 0 ? tl.tabs.map((x, i) => ({ k: 'tab:' + i, tab: i })) : [];
         const scroll = this.pageScroll && !this.pageScroll.managed && this.onScroll ? [{ k: 'scroll', scroll: true }] : [];
-        const tgts = (this.pageTargets || []).map((q) => ({ k: 'tgt:' + q.key, tgt: q }));
+        const tgts = (this.pageTargets || []).filter(target => !this.controllerTarget || this.controllerTarget(target.key))
+            .map((q) => ({ k: 'tgt:' + q.key, tgt: q }));
         const top = this.pageScroll && this.pageScroll.y != null ? this.pageScroll.y : -Infinity;
         const over = tgts.filter((p) => p.tgt.y + p.tgt.h <= top);
         return tabs.concat(over, scroll, tgts.filter((p) => over.indexOf(p) < 0), this.buttons().map((b) => ({ k: 'bar:' + b.id, bar: b.id })));
@@ -372,9 +373,10 @@ class Display {
     _ccu(v) {
         const k = Number(v.frontRotaryEncoderOperation), pb = Number(v.frontRotaryEncoderPushButton), df = Number(v.frontRotaryEncoderDeflection);
         const L = this.ccuLast;
-        this.ccuLast = { k, pb, df };
         if (pb === 15 && df === 15) return;              // no controller behind it
-        let d = L ? ((k - L.k + 32768) & 0xffff) - 32768 : 0;
+        const validPosition = Number.isInteger(k) && k >= 0 && k < 0xffff;
+        this.ccuLast = { k: validPosition ? k : L && L.k, pb, df };
+        let d = validPosition && L && Number.isInteger(L.k) ? ((k - L.k + 32768) & 0xffff) - 32768 : 0;
         if (Math.abs(d) > 64) d = 0;                     // a counter reset
         const down = (x) => x === 1 || x === 2;
         const press = down(pb) && !(L && down(L.pb));
@@ -397,16 +399,32 @@ class Display {
             return;
         }
         const listStep = tilt === 'N' ? -1 : tilt === 'S' ? 1 : tilt ? 0 : d;
-        if (listStep && this.pageScroll && this.pageScroll.managed && this.onListMove && this.onListMove(listStep)) return;
+        const listMoved = listStep && this.pageScroll && this.pageScroll.managed && this.onListMove && this.onListMove(listStep);
+        if (listMoved) {
+            if (!press) return;
+            d = 0;
+        }
         // pushed up / down / left / right: the nearest place that way; left with nothing there goes back (leaves the app)
-        if (tilt) {
+        if (tilt && !listMoved) {
             const to = this._toward(tilt, here);
             if (to) { this._focus(to); this._repaint(); } else if (tilt === 'W') this._back();
             return;
         }
         // one row of places for the knob: the header's tabs, the page's buttons and rows, the bar
-        const ring = this._ring();
+        let ring = this._ring();
         let i = ring.findIndex((p) => p.k === this.focusKey);
+        if ((press || d) && i < 0 && this.refreshControllerTargets) {
+            // A fast turn and press can arrive before an on-demand frame publishes the new rows.
+            try {
+                Promise.resolve(this.refreshControllerTargets()).catch(e => this.log.error('controller targets', e));
+            } catch (e) { this.log.error('controller targets', e); }
+            ring = this._ring();
+            i = ring.findIndex((p) => p.k === this.focusKey);
+            if (i < 0 && press && !d) {
+                i = ring.findIndex(p => p.tgt);
+                if (i >= 0) this._focus(ring[i]);
+            }
+        }
         if (d && i >= 0 && ring[i].scroll && this._scrollBy(d * 70)) return;
         if (d && ring.length) {
             // the first turn lands on the page shown (or the first place there is)

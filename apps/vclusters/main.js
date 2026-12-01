@@ -12,6 +12,17 @@
 const mgu = require('./kit/mgu');
 const HudApp = require('./hud');
 const Page = require('./page');
+const { DiagnosticsLog } = require('./diagnostics_log');
+const { DiagnosticsUpload } = require('./diagnostics_upload');
+
+let diagnosticsUpload;
+function getDiagnosticsUpload(ctx) {
+    if (!diagnosticsUpload) {
+        const log = new DiagnosticsLog(ctx.dataDir, ctx.spec.id);
+        diagnosticsUpload = new DiagnosticsUpload(ctx.dataDir, log, ctx.spec.version);
+    }
+    return diagnosticsUpload;
+}
 
 /** The engine, started once: by background() when the car starts the app (app.json "autostart", issue #16), or by
  * start() when it was opened first. null when it failed (nothing drawn, but the app stays up: an exit here would
@@ -46,6 +57,7 @@ mgu.run({
         new Page(ctx, hud, {
             title: ctx.spec.title, what: 'cluster',
             instrumentMenu: true,
+            diagnosticsUpload: getDiagnosticsUpload(ctx),
             look: { name: 'Theme', style: 'hero', tags: { m: 'M3 / M4 G80 / G82' } },
             tabs: ['look', 'left', 'readouts', 'badge', 'map', 'alerts', 'gmeter', 'settings'],
             settings: ['units', 'tempUnits', 'pressureUnits', 'timeZone', 'tankLitres', 'redline', 'shiftBefore', 'coldGuard', 'showBoost', 'nightDim', 'cameraNotch', 'keepStrip', 'autoStart', 'holiday', 'demo'],

@@ -308,7 +308,8 @@ const PIXEL_BYTES = 16 * 1024 * 1024;   // cluster-render's pixel memory for eve
 const SHEET_AREA_FRAC = 4;       // the first sheet size limit: 1/4 of the target area (see the header)
 const TICK_MS = 50;              // 20 Hz: shift bar and gauges (the "fps60" setting off)
 const FAST_TICK_MS = 1000 / 60;
-const MTRACK_GAUGE_RESPONSE_MS = 32;
+const MTRACK_DEFAULT_SAMPLE_MS = 100;
+const MTRACK_GAUGE_EPSILON = 1 / 32000;
 const LATEST_GAUGE_POSITION = { latest: true };
 const MTRACK_LOAD_TIMEOUT_MS = 12000;
 const MTRACK_UPLOAD_CHECK_MS = 100;
@@ -608,7 +609,7 @@ class HudApp {
         this.atlases = new Map();        // "<conn>:<font>" -> { ref, c, ci, cols, rows, cellW, cellH, chars, bytes }: R8 assets, kept across rebuilds
         this.targetState = null;         // { state, holder, reason } of our target
         this.rpmF = null; this.rpmShown = null; this.lastTickT = 0;
-        this.rpmInput = null;
+        this.gaugeCadence = {};
         this.themeName = null;
         this.flash = false;
         this.problem = null;             // why nothing shows (a bad layout), for the status line
@@ -683,7 +684,12 @@ class HudApp {
                 }
                 this._status();
             }
-            else if (/^(viewProfile|viewLeft|viewCenter|viewSpeed)/.test(key)) { this._wazeWant(); this._status(); }
+            else if (/^(viewProfile|viewLeft|viewCenter|viewSpeed)/.test(key)) {
+                if (key === 'viewProfile') this.mTrackLights = mShiftLights.configuration(k => this.setting(k));
+                this._wazeWant();
+                this._status();
+                if (key === 'viewProfile') this._rebuild();
+            }
             else if (key === 'fps60' && this.tickTimer) this._startTicks();
             else if (key !== 'demo') this._rebuild(); else this._status();
         });
@@ -810,11 +816,12 @@ class HudApp {
     placeInfo() { return { x: this._offset().x, y: this._offset().y, scale: this._scale(), box: this._placedBox() }; }
 
     /** A setting's value, or its default when the saved value isn't one the schema allows. */
-    /** M-TRACK stays at 60 Hz. Other layouts honor the animation setting. */
-    _tickMs() { return this.activeName === 'm340' || this.setting('fps60') ? FAST_TICK_MS : TICK_MS; }
+    /** Text and auxiliary widgets need less work than the moving M-TRACK gauges. */
+    _tickMs() { return this.activeName !== 'm340' && this.setting('fps60') ? FAST_TICK_MS : TICK_MS; }
 
     _startTicks() {
         clearTimeout(this.tickTimer);
+        clearTimeout(this.gaugeTimer);
         let next = process.uptime() * 1000 + this._tickMs();
         const schedule = () => {
             const delay = Math.max(1, Math.ceil(next - process.uptime() * 1000));
@@ -830,11 +837,31 @@ class HudApp {
             this.tickTimer = timer;
         };
         schedule();
+        let nextGauge = process.uptime() * 1000 + FAST_TICK_MS;
+        const gaugeSchedule = () => {
+            const delay = Math.max(1, Math.ceil(nextGauge - process.uptime() * 1000));
+            const timer = setTimeout(() => {
+                if (this.gaugeTimer !== timer) return;
+                if (this.activeName === 'm340') this._guard('moving gauges', () => this._tickGauges(Date.now()));
+                if (this.gaugeTimer !== timer) return;
+                const now = process.uptime() * 1000;
+                nextGauge += FAST_TICK_MS * Math.max(1, Math.floor((now - nextGauge) / FAST_TICK_MS) + 1);
+                gaugeSchedule();
+            }, delay);
+            this.gaugeTimer = timer;
+        };
+        gaugeSchedule();
     }
 
     setting(key) {
-        if (key === 'leftSide' && this.viewProfile === 'sport') return this.setting('viewLeftsport');
-        if (key === 'convertedSpeed') return this.viewProfile === 'sport' && this.setting('viewSpeedsport');
+        const fixedTrack = this.ctx.settings.get('viewProfile') === 'mtrack';
+        if (key === 'leftSide' && this.viewProfile === 'sport') return fixedTrack ? 'engine' : this.setting('viewLeftsport');
+        if (key === 'rightSide' && this.viewProfile === 'sport' && fixedTrack) return 'powerTorque';
+        if (key === 'convertedSpeed') return this.viewProfile === 'sport' &&
+            this.setting(fixedTrack ? 'viewSpeedmtrack' : 'viewSpeedsport');
+        if (key === 'mTrackShiftEnabled' && fixedTrack) return true;
+        if (key === 'mTrackShiftStart' && fixedTrack) return mShiftLights.M_TRACK_SHIFT_LIGHTS.yellowStart;
+        if (key === 'mTrackShiftEnd' && fixedTrack) return mShiftLights.M_TRACK_SHIFT_LIGHTS.redFull;
         // "mapUp": not saved, the Waze map is showing inside the theme now (the setting on, waze.js says so)
         if (key === 'mapUp') return !!(this.mapHostLive && this.waze && this.waze.up && this.viewProfile === 'sport' && this.mapHostRect && this.mapHostRect === this._wazeWindow());
         if (key === 'mapCenterUp') return this.setting('mapUp') && this.mapHostRect === this.mapWindow;
@@ -970,6 +997,7 @@ class HudApp {
 
     _nextBcWidget() {
         if (this.viewProfile !== 'sport' || this.activeName !== 'm340') return;
+        if (this.ctx.settings.get('viewProfile') === 'mtrack') return;
         const current = this.setting('rightSide');
         const next = BC_WIDGETS[(BC_WIDGETS.indexOf(current) + 1) % BC_WIDGETS.length];
         this.log.info('BC: SPORT right panel ' + current + ' -> ' + next);
@@ -1588,6 +1616,7 @@ class HudApp {
     }
 
     _wazeWindow() {
+        if (this.ctx.settings.get('viewProfile') === 'mtrack') return null;
         if (this.setting('viewLeftsport') === 'waze') return this.mapLeftWindow;
         return this.setting('viewCentersport') === 'waze' ? this.mapWindow : null;
     }
@@ -1691,6 +1720,8 @@ class HudApp {
     stop() {
         clearTimeout(this.tickTimer);
         this.tickTimer = null;
+        clearTimeout(this.gaugeTimer);
+        this.gaugeTimer = null;
         clearInterval(this.themeTimer);
         clearInterval(this.statusTimer);
         clearInterval(this.dmeTimer);
@@ -3624,9 +3655,22 @@ class HudApp {
         this._status();
     }
 
+    _tickGauges(now) {
+        this._smoothRpm(now);
+        if (!this.client.ready) return;
+        // Keep the 60 Hz position updates independent of text rasterization,
+        // map uploads and the other work in the slower UI tick.
+        this.clients.forEach(c => c.beginGaugeFrame());
+        try {
+            this.widgets.forEach(x => {
+                if (this._motionGauge(x.w)) this._guard('widget ' + x.w.id, () => this._update(x, now, false));
+            });
+        } finally { this.clients.forEach(c => c.endGaugeFrame()); }
+    }
+
     _tick() {
         const now = Date.now();
-        this._smoothRpm(now);
+        if (this.activeName !== 'm340') this._smoothRpm(now);
         this._cueTick(now);
         if (now - (this.bumpAt || 0) >= 1000) { this.bumpAt = now; smartTemps.bumpTick(this); }
         // the 0-60 timer only on the car's own data (the demo drive would set a best time)
@@ -3643,7 +3687,9 @@ class HudApp {
         this.flash = flashing ? Math.floor(now / 62.5) % 2 === 0 : false;
         // the count-in's latched flash: the shift bars and arcs flash with it at 5 Hz (shift_cue.js)
         if (!flashing && this._countIn() && this.cue.now.shift) this.flash = this.cue.blink(now);
-        this.widgets.forEach((x) => this._guard('widget ' + x.w.id, () => this._update(x, now, false)));
+        this.widgets.forEach(x => {
+            if (this.activeName !== 'm340' || !this._motionGauge(x.w)) this._guard('widget ' + x.w.id, () => this._update(x, now, false));
+        });
         if (this.layoutActivation) this._guard('layout activation', () => this._tickLayoutActivation(process.uptime() * 1000));
     }
 
@@ -3662,24 +3708,54 @@ class HudApp {
         return this.tripMs >= 60000 ? this.tripKm / (this.tripMs / 3600000) : null;
     }
 
-    /** The M-TRACK needle follows the most recent measurement between car notifications. */
+    _gaugeInterval(signal, at) {
+        const previous = this.gaugeCadence[signal];
+        if (!isNum(at) || (previous && at === previous.at)) return;
+        const gap = previous ? at - previous.at : 0;
+        const ms = gap > 0 && gap < 300 ? previous.ms * 0.65 + gap * 0.35 : MTRACK_DEFAULT_SAMPLE_MS;
+        this.gaugeCadence[signal] = { at, ms: Math.max(50, Math.min(190, ms)) };
+    }
+
+    _motionGauge(w) {
+        return (w.type === 'mtach' && w.finish === 'photo') || (w.type === 'bscale' && w.sportMarker);
+    }
+
+    /** A critically damped needle can follow each new sample without restarting its sweep. */
+    _liveGauge(x, name, target, now, ms, snap) {
+        const g = x.gauge || (x.gauge = { position: target, speed: 0, at: now });
+        const previous = g.position;
+        const dt = Math.max(0, Math.min(50, now - g.at));
+        g.at = now;
+        const offset = previous - target;
+        if (snap || (target < 0) !== (previous < 0) || Math.abs(offset) <= MTRACK_GAUGE_EPSILON) {
+            g.position = target;
+            g.speed = 0;
+        } else if (dt) {
+            const rate = 1 / Math.max(27, Math.min(60, ms / 3.2));
+            const speed = g.speed * offset > 0 ? 0 : g.speed; // reverse promptly after a shift or lift
+            const slope = speed + offset * rate;
+            const decay = Math.exp(-rate * dt);
+            const next = (offset + slope * dt) * decay;
+            if (next * offset <= 0) { g.position = target; g.speed = 0; }
+            else { g.position = target + next; g.speed = (speed - slope * rate * dt) * decay; }
+        }
+        if (g.position === g.drawn) return;
+        x.c.uniform(x.ref, name, [g.position], LATEST_GAUGE_POSITION);
+        g.drawn = g.position;
+    }
+
+    /** Keep the filter for the other tach styles and text readouts. */
     _smoothRpm(now) {
         const test = this._testRpm(now);
         const raw = isNum(test) ? test : this.car.data().rpm;
         this.rpmMeasured = raw;
-        const sampledAt = isNum(test) ? now : this.car.rpmAt;
-        if (isNum(sampledAt) && sampledAt !== this.rpmSampleAt) {
-            const gap = isNum(this.rpmSampleAt) ? sampledAt - this.rpmSampleAt : 0;
-            this.rpmSampleAt = sampledAt;
-            this.rpmFrameMs = gap > 0 && gap <= 350 ? Math.round(Math.max(34, Math.min(115, gap))) : 65;
-        }
+        this._gaugeInterval('rpm', this.car.rpmAt);
+        this._gaugeInterval('torque', this.car.torqueAt);
+        this._gaugeInterval('sport', this.sportAt);
         const dt = this.lastTickT ? Math.max(0, Math.min(500, now - this.lastTickT)) : 0;
         this.lastTickT = now;
-        if (!isNum(raw)) { this.rpmF = null; this.rpmShown = null; this.rpmInput = null; return; }
+        if (!isNum(raw)) { this.rpmF = null; this.rpmShown = null; return; }
         const target = Math.max(0, raw);
-        if (isNum(test) || !isNum(this.rpmInput)) this.rpmInput = target;
-        else this.rpmInput += (target - this.rpmInput) * (1 - Math.exp(-dt / MTRACK_GAUGE_RESPONSE_MS));
-        if (Math.abs(this.rpmInput - target) < 1) this.rpmInput = target;
         // Keep the 120 ms filter and 50 rpm steps used by the other tach styles and text readouts.
         this.rpmF = isNum(this.rpmF) ? this.rpmF + (target - this.rpmF) * (1 - Math.exp(-dt / 120)) : target;
         if (!isNum(this.rpmShown) || Math.abs(this.rpmF - this.rpmShown) >= 40) this.rpmShown = Math.max(0, Math.round(this.rpmF / 50) * 50);
@@ -4013,20 +4089,19 @@ class HudApp {
             if (x.lvls && x.lvls.length) x.c.uniform(x.ref, 'u_lvlV', lv);
         } else if (w.type === 'mtach') {
             const photo = w.finish === 'photo';
-            const native = photo && (x.c.backend === 'id7' || x.c.backend === 'id8');
-            const rpm = photo ? (native ? this.rpmMeasured : this.rpmInput) : this._raw('rpm');
+            const rpm = photo ? this.rpmMeasured : this._raw('rpm');
             const v = isNum(rpm) ? Math.min(1, Math.max(0, rpm / (w.max || 8000))) : 0;
-            const shift = !photo && this._shift().now;
-            const key = photo ? v : Math.round(v * 600) + '|' + shift;
-            if (!force && key === x.last) return;
-            if (native && !this.layoutActivation && isNum(x.last) && v !== x.last) {
-                x.c.animateUniformTo(x.ref, 'u_value', x.last, v, this.rpmFrameMs || 65);
-                x.last = v;
+            if (photo) {
+                const ms = (this.gaugeCadence.rpm || {}).ms || MTRACK_DEFAULT_SAMPLE_MS;
+                this._liveGauge(x, 'u_value', v, now, ms, force || !!this.layoutActivation);
                 return;
             }
+            const shift = this._shift().now;
+            const key = Math.round(v * 600) + '|' + shift;
+            if (!force && key === x.last) return;
             x.last = key;
-            x.c.uniform(x.ref, 'u_value', [v], photo ? LATEST_GAUGE_POSITION : undefined);
-            if (!photo) x.c.uniform(x.ref, 'u_shiftNow', [shift ? 1 : 0]);
+            x.c.uniform(x.ref, 'u_value', [v]);
+            x.c.uniform(x.ref, 'u_shiftNow', [shift ? 1 : 0]);
         } else if (w.type === 'segbar') {
             const v = this._raw(w.signal);
             const lit = isNum(v) ? Math.max(0, Math.min(w.max, Math.round(v))) : 0;
@@ -4048,11 +4123,14 @@ class HudApp {
             const scaleKey = unit + (w.sportMarker ? ':' + this.unitScaleTicks(w.scaleUnit)[2] : '');
             const rescale = scaleKey !== x.scaleLabel;
             x.scaleLabel = scaleKey;
-            const response = w.sportMarker ? MTRACK_GAUGE_RESPONSE_MS : 90;
-            const sportSignalChanged = w.sportMarker && isNum(v) !== x.markerValid;
-            if (w.sportMarker) x.markerValid = isNum(v);
-            x.sm = x.sm === undefined || force || rescale || sportSignalChanged
-                ? lvl : x.sm + (lvl - x.sm) * (1 - Math.exp(-dt / response));
+            if (w.sportMarker) {
+                const source = w.signal === 'powerPct' || w.signal === 'torquePct';
+                const freshSport = source && Date.now() - (this.sportAt || 0) < FRESH_MS;
+                const ms = ((this.gaugeCadence[freshSport ? 'sport' : 'torque']) || {}).ms || MTRACK_DEFAULT_SAMPLE_MS;
+                this._liveGauge(x, 'u_level', isNum(v) ? lvl : -1, now, ms, force || rescale || !!this.layoutActivation);
+                return;
+            }
+            x.sm = x.sm === undefined || force || rescale ? lvl : x.sm + (lvl - x.sm) * (1 - Math.exp(-dt / 90));
             if (Math.abs(x.sm - lvl) < 0.0006) x.sm = lvl;                // settle on the reading itself
             if (w.lightMarker) {
                 const average = isNum(v) ? lvl : -1;
@@ -4067,11 +4145,11 @@ class HudApp {
                 x.c.uniform(x.ref, 'u_fuelInstant', [instant]);
                 return;
             }
-            const hideIndicator = !isNum(v) && (w.sportMarker || w.toggle === 'rightSide=engine');
-            const key = hideIndicator ? -1 : w.sportMarker ? x.sm : Math.round(x.sm * 400);
+            const hideIndicator = !isNum(v) && w.toggle === 'rightSide=engine';
+            const key = hideIndicator ? -1 : Math.round(x.sm * 400);
             if (!force && key === x.last) return;
             x.last = key;
-            x.c.uniform(x.ref, 'u_level', [key < 0 ? -1 : x.sm], w.sportMarker ? LATEST_GAUGE_POSITION : undefined);
+            x.c.uniform(x.ref, 'u_level', [key < 0 ? -1 : x.sm]);
         } else if (w.type === 'revbar') {
             const rpm = this._raw('rpm'), sp = this._shift();
             const v = isNum(rpm) ? Math.round(Math.max(0, rpm) / 10) * 10 : 0;

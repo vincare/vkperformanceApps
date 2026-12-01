@@ -82,7 +82,15 @@ function frameRefused(file, e) {
 function fileLog(level, msg) {
     try {
         const st = fs.existsSync(LOG_FILE) ? fs.statSync(LOG_FILE) : null;
-        if (st && st.size > 256 * 1024) fs.renameSync(LOG_FILE, LOG_FILE + '.1');
+        if (st && st.size > 256 * 1024) {
+            const archived = fs.readdirSync(DATA_DIR)
+                .map((name) => {
+                    const match = new RegExp('^' + SPEC.id + '\\.log\\.(\\d+)$').exec(name);
+                    return match ? Number(match[1]) : 0;
+                })
+                .reduce((highest, number) => Math.max(highest, number), 0);
+            fs.renameSync(LOG_FILE, LOG_FILE + '.' + (archived + 1));
+        }
         fs.appendFileSync(LOG_FILE, new Date().toISOString() + ' ' + level + ' ' + msg + '\n');
     } catch (e) { /* data dir not writable (host preview) */ }
 }
@@ -820,11 +828,12 @@ async function runInner(impl) {
     await Promise.all(entryUuids.map((uuid) => ui.rhmi.mapEntryState(uuid, mainState)
         .then(() => { mapped[uuid] = true; log.info('mapped entry ' + uuid + ' -> ' + mainName); })
         .catch((e) => log.error('map entry state', e))));
-    let opening = null;
+    let opening = null, activeEntry = entryUuids[0];
     // tries: right after a tap started the app the HMI can still refuse the state (INVALID_UUID /
     // INVALID_COMPONENTID) - then it is asked again, 0.8 s apart, instead of needing a second tap
     const openEntry = (uuid, tries) => {
         if (opening) return opening;   // MainApp can send the same tap twice
+        activeEntry = uuid;
         let again = false;
         const map = mapped[uuid] ? Promise.resolve() : ui.rhmi.mapEntryState(uuid, mainState).then(() => { mapped[uuid] = true; });
         opening = map
@@ -841,6 +850,7 @@ async function runInner(impl) {
             });
         return opening;
     };
+    ctx.reopenMain = () => activeEntry ? openEntry(activeEntry) : ui.open(mainName);
     // a tap on the home-screen widget opens the app
     widget.onTap(() => { if (entryUuids[0]) openEntry(entryUuids[0]); });
     app.on('entryPointExecute', (uuid, reason, name) => {

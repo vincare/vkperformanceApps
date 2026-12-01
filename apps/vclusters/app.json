@@ -4,7 +4,7 @@
   "sideTitle": false,
   "title": "VClusters",
   "description": "VClusters: a BMW M3/M4 G80/G82-inspired digital instrument cluster with twin 0–8 rev blades, central gear and speed, M setup rows, side gauges, and the existing live vehicle data.",
-  "version": "1.1.54",
+  "version": "1.1.60",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "loggingId": "VCL1",
   "autostart": true,
@@ -221,11 +221,15 @@
       "options": [
         [
           "road",
-          "ROAD"
+          "DEFAULT OEM"
         ],
         [
           "sport",
           "SPORT"
+        ],
+        [
+          "mtrack",
+          "M-TRACK"
         ]
       ],
       "hidden": true
@@ -287,6 +291,13 @@
     },
     {
       "key": "viewSpeedsport",
+      "label": "Converted speed",
+      "type": "bool",
+      "default": false,
+      "hidden": true
+    },
+    {
+      "key": "viewSpeedmtrack",
       "label": "Converted speed",
       "type": "bool",
       "default": false,

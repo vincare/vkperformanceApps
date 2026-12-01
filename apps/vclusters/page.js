@@ -32,6 +32,8 @@ const sidebar = require('./sidebar');
 const HardwareBack = require('./hardware_back');
 const { qrLogSheet } = require('./kit/qrlog');
 const { DiagnosticsLog, rows: logRows } = require('./diagnostics_log');
+const { CODE_LENGTH } = require('./diagnostics_upload');
+const SEND_LOGS_LABEL = 'Send Logs to Admin';
 
 const W = 1600, H = 520;
 const INNER_SHIFT = W * 0.02;
@@ -59,6 +61,7 @@ const MODES_PAGES = {
 };
 const LOG_TITLES = { all: 'Factory Info', model: 'BMW model', bc: 'BC button' };
 const FACTORY_PIN = '3340';
+const LOG_UPLOAD_PIN = '6663';
 const MAIN_MENU = [
     ['instrument-cluster', 'Instrument cluster', ['Configure View · ' + VIEW_TITLES.shiftLights]],
     ['units', 'Units', ['General Units · Increase Power']],
@@ -131,7 +134,12 @@ class Page {
         this.settingsLogOpen = false;
         this.diagnosticsPin = null;
         this.diagnosticsPinError = false;
+        this.pinFeedback = null;
+        this.pinTransition = null;
         this.diagnosticsLog = new DiagnosticsLog(ctx.dataDir || '.', ctx.spec.id || 'vclusters');
+        this.diagnosticsUpload = cfg.diagnosticsUpload;
+        this.uploadCode = null;
+        this.uploadStatus = null;
         this.logRead = null;
         this.logView = null;
         this.logError = null;
@@ -172,6 +180,8 @@ class Page {
         if (staticMenu) {
             if (ctx.display) {
                 ctx.display.onPageFocus = () => this.kick();
+                ctx.display.controllerTarget = key => key !== 'instrument-back' && key !== 'confirm:close';
+                ctx.display.refreshControllerTargets = () => this.render();
                 ctx.display.touchFocusTarget = key => key.indexOf('menu:') === 0;
                 ctx.display.onListMove = (delta) => this.moveMenuList(delta);
                 ctx.display.onScroll = (dy) => this.swipeMenuList(dy);
@@ -266,6 +276,7 @@ class Page {
 
     /* ---------- drawing ---------- */
     pageTitle() {
+        if (this.uploadCode !== null) return 'Log upload code';
         if (this.diagnosticsPin !== null) return 'Factory PIN';
         if (this.settingsLogOpen) return LOG_TITLES.all;
         if (!this.hud) return 'Settings';
@@ -357,9 +368,10 @@ class Page {
         const navHeight = 120 + navGrowth;
         const h = navHeight + extra;
         const w = (W - left) / MAIN_MENU.length, y = bottom + 8 - navHeight;
-        const focus = this.ctx.display && this.ctx.display.focusKey;
-        const [selected, title, details] = MAIN_MENU.find(([id]) => focus === 'tgt:menu:' + id) ||
+        const display = this.ctx.display;
+        const [selected, title, details] = MAIN_MENU.find(([id]) => display && display.focusKey === 'tgt:menu:' + id) ||
             MAIN_MENU.find(([id]) => id === this.menuSelection) || MAIN_MENU[0];
+        if (display) display.focusKey = 'tgt:menu:' + selected;
         const featureBottom = y + navGrowth;
         this.drawHomeFeature(cv, left, featureBottom, selected);
         const summaryX = left + 88;
@@ -377,7 +389,10 @@ class Page {
             cv.text(title, center, contentY + 94, 30, menuStyle.text, Object.assign({ align: 'center' }, menuStyle.font));
             cv.target(x, y, w, h, () => {
                 this.menuSelection = id;
-                if (id === 'instrument-cluster') this.instrumentOpen = true;
+                if (id === 'instrument-cluster') {
+                    this.instrumentOpen = true;
+                    this.openViewMenu(null, 'configure');
+                }
                 else {
                     this.placeholderPage = title;
                     if (id === 'modes') this.openModesSection(null, 'cluster');
@@ -555,7 +570,9 @@ class Page {
 
     clearLogs() {
         if (!this.settingsLogOpen) return;
+        if (this.diagnosticsUpload && this.diagnosticsUpload.inFlight) return;
         try {
+            if (this.diagnosticsUpload) this.diagnosticsUpload.discardPending();
             this.diagnosticsLog.clear();
             this.diagnosticsPage = 0;
             this.logView = null;
@@ -570,15 +587,21 @@ class Page {
     }
 
     closeDiagnostics() {
+        clearTimeout(this.pinTransition);
+        this.pinTransition = null;
+        this.pinFeedback = null;
         const wasActive = this.settingsLogOpen || this.diagnosticsPin !== null;
         this.settingsLogOpen = false;
         this.diagnosticsPin = null;
         this.diagnosticsPinError = false;
+        this.uploadCode = null;
         this.logView = null;
         if (wasActive && this.ctx.display) this.ctx.display.focusKey = 'tgt:settings:all';
     }
 
     beginDiagnosticsPin() {
+        clearTimeout(this.pinTransition);
+        this.pinFeedback = null;
         this.diagnosticsPin = '';
         this.diagnosticsPinError = false;
         if (this.ctx.display) this.ctx.display.focusKey = 'tgt:pin:1';
@@ -587,14 +610,21 @@ class Page {
     submitDiagnosticsPin() {
         if (this.diagnosticsPin === null || this.diagnosticsPin.length !== FACTORY_PIN.length) return;
         if (this.diagnosticsPin !== FACTORY_PIN) {
-            this.beginDiagnosticsPin();
-            this.diagnosticsPinError = true;
+            this.diagnosticsPin = '';
+            this.pinFeedback = { text: 'Incorrect PIN. Please try again.', color: '#ff5967' };
             return;
         }
-        this.diagnosticsPin = null;
-        this.settingsLogOpen = true;
-        this.setDiagnosticsFilter(null);
-        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:logs-model';
+        this.pinFeedback = { text: 'PIN verified. Opening Factory Info…', color: '#62d68e' };
+        this.pinTransition = setTimeout(() => {
+            this.pinTransition = null;
+            if (this.diagnosticsPin !== FACTORY_PIN) return;
+            this.diagnosticsPin = null;
+            this.pinFeedback = null;
+            this.settingsLogOpen = true;
+            this.setDiagnosticsFilter(null);
+            if (this.ctx.display) this.ctx.display.focusKey = 'tgt:logs-model';
+            this.kick();
+        }, 2000);
     }
 
     setDiagnosticsFilter(filter) {
@@ -615,6 +645,61 @@ class Page {
         this.ctx.display.openSheet(sheet);
     }
 
+    startUploadSetup() {
+        clearTimeout(this.pinTransition);
+        this.pinTransition = null;
+        this.uploadCode = '';
+        this.uploadStatus = null;
+        this.pinFeedback = null;
+        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:pin:1';
+    }
+
+    closeUploadSetup() {
+        clearTimeout(this.pinTransition);
+        this.pinTransition = null;
+        this.pinFeedback = null;
+        this.uploadCode = null;
+        if (this.ctx.display) this.ctx.display.focusKey = 'tgt:logs-upload';
+    }
+
+    async sendDiagnosticLogs() {
+        if (!this.settingsLogOpen || this.uploadStatus === 'sending') return;
+        this.uploadStatus = 'sending';
+        this.kick();
+        try {
+            this.uploadStatus = await this.diagnosticsUpload.send();
+            if (this.uploadCode !== null && this.uploadStatus === 'sent') {
+                this.pinFeedback = { text: 'Diagnostic logs delivered successfully.', color: '#62d68e' };
+                this.pinTransition = setTimeout(() => {
+                    this.pinTransition = null;
+                    if (this.uploadCode === null) return;
+                    this.closeUploadSetup();
+                    this.kick();
+                }, 3000);
+            } else if (this.uploadCode !== null && this.uploadStatus === 'unauthorized') {
+                this.rejectUploadPin();
+            } else if (this.uploadCode !== null && this.uploadStatus !== 'sent') {
+                this.pinFeedback = { text: 'Could not send logs. Try again.', color: '#ff5967' };
+            }
+        } catch (e) {
+            this.uploadStatus = 'unavailable';
+            if (this.uploadCode !== null) this.pinFeedback = { text: 'Could not send logs. Try again.', color: '#ff5967' };
+        }
+        this.kick();
+    }
+
+    rejectUploadPin() {
+        this.uploadCode = '';
+        this.pinFeedback = { text: 'Incorrect PIN. Returning to Factory Info…', color: '#ff5967' };
+        clearTimeout(this.pinTransition);
+        this.pinTransition = setTimeout(() => {
+            this.pinTransition = null;
+            if (this.uploadCode === null) return;
+            this.closeUploadSetup();
+            this.kick();
+        }, 3000);
+    }
+
     factoryPinPage(cv, top, panelBottom) {
         const left = INNER_LEFT - 10, split = SETTINGS_SPLIT, width = split - left - 27;
         const display = this.ctx.display;
@@ -622,15 +707,22 @@ class Page {
         menuStyle.panel(cv, left, top, width, panelHeight);
         this.drawMenuBack(cv);
         cv.fillRect(split, top, 1, panelHeight, '#30343c');
-        cv.text('Enter the 4-digit Factory PIN.', left + 24, top + 52, 28, menuStyle.text, menuStyle.font);
-        for (let i = 0; i < FACTORY_PIN.length; i++) {
-            const x = left + 24 + i * 78, y = top + 86;
-            const edge = i === this.diagnosticsPin.length ? '#ac3544' : '#424550';
-            cv.fillRect(x, y, 62, 60, edge);
-            cv.fillRect(x + 1, y + 1, 60, 58, '#101114');
-            if (i < this.diagnosticsPin.length) cv.circle(x + 31, y + 30, 7, menuStyle.text);
+        const isUpload = this.uploadCode !== null;
+        const field = isUpload ? 'uploadCode' : 'diagnosticsPin';
+        const max = isUpload ? CODE_LENGTH : FACTORY_PIN.length;
+        cv.text(isUpload ? 'Enter the 4-digit log upload code.' : 'Enter the 4-digit Factory PIN.',
+            left + 24, top + 52, 28, menuStyle.text, menuStyle.font);
+        const columns = isUpload ? 8 : max;
+        const pitch = isUpload ? 60 : 78, box = isUpload ? 46 : 62;
+        for (let i = 0; i < max; i++) {
+            const x = left + 24 + (i % columns) * pitch, y = top + 86 + Math.floor(i / columns) * 70;
+            const edge = i === this[field].length ? '#ac3544' : '#424550';
+            cv.fillRect(x, y, box, 60, edge);
+            cv.fillRect(x + 1, y + 1, box - 2, 58, '#101114');
+            if (i < this[field].length) cv.circle(x + box / 2, y + 30, 7, menuStyle.text);
         }
-        if (this.diagnosticsPinError) cv.text('Incorrect PIN. Try again.', left + 24, top + 190, 24, '#ff868d', menuStyle.font);
+        if (this.pinFeedback) cv.text(this.pinFeedback.text, left + 24, top + 248, 24,
+            this.pinFeedback.color, menuStyle.font);
 
         const labels = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'Delete', '0', 'OK'];
         const gap = 12, w = 158, h = Math.min(72, (panelHeight - 4 * gap) / 4);
@@ -644,15 +736,26 @@ class Page {
             cv.text(label, x + w / 2, y + h / 2 + 10, label.length === 1 ? 34 : 26,
                 menuStyle.text, Object.assign({ align: 'center' }, menuStyle.font));
             cv.target(x, y, w, h, () => {
-                if (this.diagnosticsPin === null) return;
+                if (this[field] === null || this.pinTransition || (isUpload && this.uploadStatus === 'sending')) return;
                 if (display) display.focusKey = 'tgt:' + id;
-                if (label === 'OK') this.submitDiagnosticsPin();
-                else {
-                    this.diagnosticsPinError = false;
-                    if (label === 'Delete') this.diagnosticsPin = this.diagnosticsPin.slice(0, -1);
-                    else if (this.diagnosticsPin.length < FACTORY_PIN.length) {
-                        this.diagnosticsPin += label;
-                        if (display && this.diagnosticsPin.length === FACTORY_PIN.length) display.focusKey = 'tgt:pin:OK';
+                if (label === 'OK') {
+                    if (!isUpload) this.submitDiagnosticsPin();
+                    else if (this.uploadCode.length === max) {
+                        if (this.uploadCode !== LOG_UPLOAD_PIN) {
+                            this.rejectUploadPin();
+                        } else try {
+                            this.diagnosticsUpload.configure(this.uploadCode);
+                            this.sendDiagnosticLogs();
+                        } catch (e) {
+                            this.uploadStatus = 'setup-failed';
+                            this.pinFeedback = { text: 'Could not save the code.', color: '#ff5967' };
+                        }
+                    }
+                } else {
+                    this.pinFeedback = null;
+                    if (label === 'Delete') this[field] = this[field].slice(0, -1);
+                    else if (this[field].length < max) {
+                        this[field] += label;
                     }
                 }
                 this.kick();
@@ -661,7 +764,7 @@ class Page {
     }
 
     settingsPage(cv, top, panelBottom) {
-        if (this.diagnosticsPin !== null) {
+        if (this.diagnosticsPin !== null || this.uploadCode !== null) {
             this.factoryPinPage(cv, top, panelBottom);
             return;
         }
@@ -673,30 +776,36 @@ class Page {
         cv.fillRect(split, top, 1, panelHeight, '#30343c');
 
         let y = top;
-        const row = (id, title, run) => {
+        const drawRow = (id, title, run, y, height) => {
             const key = 'tgt:' + id;
-            menuStyle.row(cv, x, y, width, SETTINGS_ROW, display && display.focusKey === key, true);
-            cv.text(title, x + 21, y + SETTINGS_ROW / 2 + 10, SETTINGS_LABEL, menuStyle.text, menuStyle.font);
-            cv.target(x, y, width, SETTINGS_ROW, () => {
+            menuStyle.row(cv, x, y, width, height, display && display.focusKey === key, true);
+            cv.text(title, x + 21, y + height / 2 + 10, SETTINGS_LABEL, menuStyle.text, menuStyle.font);
+            cv.target(x, y, width, height, () => {
                 if (display) display.focusKey = key;
                 run();
                 this.kick();
             }, id, 0, true);
-            y += SETTINGS_ROW;
         };
         if (this.settingsLogOpen) {
-            this.diagnostics(cv, top, panelBottom, row);
+            const rows = this.diagnostics(cv, top, panelBottom);
+            if (display && !rows.some(([id]) => display.focusKey === 'tgt:' + id) &&
+                display.focusKey !== 'tgt:instrument-back') display.focusKey = 'tgt:' + rows[0][0];
+            this.menuRows(cv, 'diagnostics', rows.map(([id]) => 'tgt:' + id), x, top, width, panelHeight,
+                (i, rowY, height) => drawRow(...rows[i], rowY, height));
             return;
         }
 
+        const row = (id, title, run) => {
+            drawRow(id, title, run, y, SETTINGS_ROW);
+            y += SETTINGS_ROW;
+        };
         row('settings:all', LOG_TITLES.all, () => this.beginDiagnosticsPin());
         if (this.hardwareBack) row('settings:physical-back', 'Set up physical BACK', () => this.hardwareBack.configure());
         const previewLeft = split + 37, previewRight = W - 48;
-        const configuring = this.hardwareBack && this.hardwareBack.setupTimer;
         const backFocused = this.hardwareBack && display && display.focusKey === 'tgt:settings:physical-back';
-        const hint = configuring ? 'Press the physical BACK button beside the iDrive controller.'
-            : backFocused ? this.ctx.settings.get('hardwareBackButton') ? 'Physical BACK is configured.' : 'Select to identify the physical BACK button.'
-                : 'Diagnostic tools require the Factory PIN.';
+        const backHint = this.hardwareBack && this.hardwareBack.hint;
+        const hint = backFocused ? backHint || (this.ctx.settings.get('hardwareBackButton') ? 'Physical BACK is configured.' : 'Select to identify the physical BACK button.')
+            : 'Diagnostic tools require the Factory PIN.';
         cv.text(hint, previewLeft, top + 34, 28, menuStyle.secondary, menuStyle.font);
         const preview = this.homePreviewImages && this.homePreviewImages.settings;
         const previewTop = top + 62;
@@ -709,7 +818,7 @@ class Page {
         }
     }
 
-    diagnostics(cv, top, panelBottom, row) {
+    diagnostics(cv, top, panelBottom) {
         const x = SETTINGS_SPLIT + 37, width = W - x - 48;
         const font = menuStyle.font;
         const filter = this.diagnosticsFilter;
@@ -747,17 +856,31 @@ class Page {
 
         const display = this.ctx.display;
         const canQr = display && display.canSheet();
-        if (display) {
-            const choices = [older && 'logs-older', page > 0 && 'logs-newer', canQr && 'logs-qr',
-                'logs-model', 'logs-bc', 'instrument-back', 'logs-clear'].filter(Boolean);
-            if (!choices.some(id => display.focusKey === 'tgt:' + id)) display.focusKey = 'tgt:' + choices[0];
-        }
+        const canUpload = Boolean(this.diagnosticsUpload && this.diagnosticsUpload.endpoint);
+        const actions = [];
+        const row = (...args) => actions.push(args);
         if (older) row('logs-older', 'Older', () => { this.diagnosticsPage = page + 1; });
         if (page > 0) row('logs-newer', 'Newer', () => { this.diagnosticsPage = page - 1; });
         if (canQr) row('logs-qr', 'QR log', () => this.openLogQr());
         ['model', 'bc'].forEach(id => row('logs-' + id, filter === id ? 'All messages' : LOG_TITLES[id],
             () => this.setDiagnosticsFilter(filter === id ? null : id)));
+        if (canUpload) {
+            row('logs-upload', this.uploadStatus === 'sending' ? 'Sending logs…' : SEND_LOGS_LABEL,
+                () => this.startUploadSetup());
+            const status = {
+                sent: 'Diagnostic logs delivered successfully.',
+                configured: 'Code saved. Select Send Logs to Admin.',
+                'setup-failed': 'Could not save the upload code.',
+                current: 'Logs are already up to date.',
+                empty: 'No logs to send.',
+                'too-large': 'Log file is too large to send.',
+                unauthorized: 'Upload code rejected.',
+                unavailable: 'Upload failed. Send again to retry.',
+            }[this.uploadStatus];
+            if (status) cv.text(status, x, top + 82, 20, menuStyle.secondary, font);
+        }
         row('logs-clear', 'Clear Logs', () => this.clearLogs());
+        return actions;
     }
 
     menuRows(cv, key, ids, x, top, width, height, draw) {
@@ -793,8 +916,8 @@ class Page {
         const list = this.activeMenuList, display = this.ctx.display;
         if (!list || !display) return false;
         const current = list.ids.indexOf(display.focusKey);
-        if (current < 0) return false;
-        const next = Math.max(0, Math.min(list.ids.length - 1, current + delta));
+        const next = Math.max(0, Math.min(list.ids.length - 1, current < 0 ? list.start : current + delta));
+        if (next === current) return true;
         list.start = Math.max(next - VISIBLE_MENU_ROWS + 1, Math.min(list.start, next));
         list.drag = 0;
         display.focusKey = list.ids[next];
@@ -953,6 +1076,7 @@ class Page {
         const lights = shiftPage ? this.hud.mTrackLights : null;
         const profile = this.get('viewProfile');
         const sport = profile === 'sport';
+        const fixedTrack = profile === 'mtrack';
         const leftKey = sport ? 'viewLeftsport' : 'leftSide';
         const speedKey = 'viewSpeed' + profile;
         const centerKey = 'viewCenter' + profile;
@@ -988,7 +1112,7 @@ class Page {
 
         if (!menu) {
             row('configure', top, SETTINGS_ROW, 'Configure View', {}, () => this.openViewMenu('configure', 'profile'));
-            row('shiftLights', top + SETTINGS_ROW, SETTINGS_ROW, names.shiftLights, {},
+            if (!fixedTrack) row('shiftLights', top + SETTINGS_ROW, SETTINGS_ROW, names.shiftLights, {},
                 () => this.openViewMenu('shiftLights', 'shift-enabled'));
         } else if (menu === 'shiftLights') {
             row('shift-enabled', top, SETTINGS_ROW, 'Shift Lights', { check: lights.enabled }, () => {
@@ -1025,13 +1149,15 @@ class Page {
         } else if (menu === 'configure') {
             row('profile', top, SETTINGS_ROW, names.profile, { value: profile.toUpperCase() }, () => this.openViewMenu('profile', 'option:' + profile));
             let y = top + SETTINGS_ROW;
-            if (sport) {
+            if (sport || fixedTrack) {
                 row('speed', y, SETTINGS_ROW, 'Converted speed', { check: this.get(speedKey) }, () => this.set(speedKey, !this.get(speedKey)));
                 y += SETTINGS_ROW;
-                row('left', y, SETTINGS_DETAIL_ROW, names.left, { sub: this.optLabel(leftKey, selectedLeft) }, () => this.openViewMenu('left', 'option:' + selectedLeft));
-                y += SETTINGS_DETAIL_ROW;
+                if (sport) {
+                    row('left', y, SETTINGS_DETAIL_ROW, names.left, { sub: this.optLabel(leftKey, selectedLeft) }, () => this.openViewMenu('left', 'option:' + selectedLeft));
+                    y += SETTINGS_DETAIL_ROW;
+                }
             }
-            row('center', y, SETTINGS_DETAIL_ROW, names.center,
+            if (!fixedTrack) row('center', y, SETTINGS_DETAIL_ROW, names.center,
                 { sub: this.optLabel(centerKey, center) }, () => this.openViewMenu('center', 'option:' + center));
         } else {
             const [key, selected] = menu === 'profile' ? ['viewProfile', profile] : menu === 'left' ? [leftKey, selectedLeft] : [centerKey, center];
@@ -1050,11 +1176,16 @@ class Page {
         const section = menu === 'configure' ? focus : menu;
         const option = focus.startsWith('option:') ? focus.slice(7) : null;
         const theme = section === 'profile' && option ? option : profile;
-        const previewSport = shiftPage || theme === 'sport';
-        const side = menu && previewSport ? (section === 'left' && option ? option : this.ctx.settings.get('viewLeftsport')) : null;
-        const central = section === 'center' ? option || center : this.get(previewSport ? 'viewCentersport' : 'viewCenterroad');
+        const previewFixed = theme === 'mtrack';
+        const previewSport = shiftPage || theme === 'sport' || previewFixed;
+        const side = menu && previewSport ? previewFixed ? 'engine'
+            : section === 'left' && option ? option : this.ctx.settings.get('viewLeftsport') : null;
+        const central = previewFixed ? 'off' : section === 'center' ? option || center
+            : this.get(previewSport ? 'viewCentersport' : 'viewCenterroad');
         const descriptions = {
-            profile: (option || profile) === 'sport' ? 'SPORT uses the VClusters M-TRACK design.' : 'ROAD uses the original instrument cluster.',
+            profile: (option || profile) === 'mtrack' ? 'M-TRACK has a fixed sports layout with no custom widgets.'
+                : (option || profile) === 'sport' ? 'SPORT uses the OEM M-TRACK design.'
+                    : 'DEFAULT OEM uses the original instrument cluster.',
             speed: 'Show speed in the other unit of measurement.',
             left: 'Choose what appears in the left display area.',
             center: central === 'off' ? 'Turn off the Waze map.'
@@ -1067,6 +1198,11 @@ class Page {
         const previewX = split + 37;
         let lightPreview, testingLights = false;
         let previewLabel = description;
+        if (previewFixed && menu) {
+            const factoryLights = shiftLights.M_TRACK_SHIFT_LIGHTS;
+            const [yellow, red] = shiftLights.levels(6800, 0, 0, factoryLights);
+            lightPreview = { yellow, red, critical: false, segments: factoryLights.segmentsPerSide };
+        }
         if (shiftPage) {
             previewLabel = lights.enabled ? 'Shift Lights preview' : 'Shift Lights off';
             if (lights.enabled) {
@@ -1083,8 +1219,15 @@ class Page {
                 if (!testingLights) this.shiftLightsTestAt = null;
             }
         }
+        const profileDescription = section === 'profile' && !this.shiftLightsNotice && !shiftPage;
         cv.text(this.shiftLightsNotice || previewLabel, previewX, top + 34, 28, menuStyle.secondary, menuStyle.font);
-        const previewTop = top + 62;
+        if (profileDescription && (theme === 'mtrack' || theme === 'sport')) {
+            cv.text(theme === 'mtrack'
+                ? 'Only Converted speed can change. Use SPORT to customise.'
+                : 'Customise its widgets, central display and Shift Lights.',
+            previewX, top + 69, 26, menuStyle.secondary, menuStyle.font);
+        }
+        const previewTop = top + (profileDescription && (theme === 'mtrack' || theme === 'sport') ? 97 : 62);
         let mapPreview = null;
         if (menu && !shiftPage) {
             mapPreview = previewSport
@@ -1092,9 +1235,9 @@ class Page {
                 : central === 'waze';
         }
         const drivingSample = !!menu && previewSport;
-        const rightSide = drivingSample ? this.get('rightSide') : null;
+        const rightSide = drivingSample ? previewFixed ? 'powerTorque' : this.get('rightSide') : null;
         instrumentArt.draw(cv, this.hud, previewX, previewTop, right - previewX, panelBottom - previewTop - 8,
-            drivingSample && this.get('viewSpeedsport'), side, previewSport, mapPreview,
+            drivingSample && this.get(previewFixed ? 'viewSpeedmtrack' : 'viewSpeedsport'), side, previewSport, mapPreview,
             section === 'left' && side === 'fuelConsumption' ? 'fuelConsumption' : undefined,
             { rightSide, drivingSample, lightPreview, livePanels: shiftPage });
         if ((rightSide || testingLights) && this.loop && !this.bcPreviewTimer) {
@@ -1142,6 +1285,7 @@ class Page {
                 if (this.ctx.display) this.ctx.display.focusKey = 'tgt:menu:modes';
             }
         }
+        else if (this.uploadCode !== null) this.closeUploadSetup();
         else if (this.settingsLogOpen || this.diagnosticsPin !== null) {
             this.closeDiagnostics();
         }
@@ -1165,7 +1309,10 @@ class Page {
             this.openViewMenu(null, 'configure');
             return true;
         }
-        else this.instrumentOpen = false;
+        else {
+            this.instrumentOpen = false;
+            if (this.ctx.display) this.ctx.display.focusKey = 'tgt:menu:instrument-cluster';
+        }
         this.kick();
         return true;
     }
@@ -1900,7 +2047,9 @@ class Page {
         q.lines.forEach((s, i) => cv.text(s, x + 32, y + 98 + i * 30, 19, ink, themed ? face : { literal: true }));
         const bh = 52, by = y + h - bh - 24;
         const yw = cv.textWidth(q.yes, 18, face) + 56, yx = x + w - 32 - yw;
-        const focus = this.ctx.display && this.ctx.display.focusKey;
+        const display = this.ctx.display;
+        if (themed && display && !['tgt:confirm:yes', 'tgt:confirm:no'].includes(display.focusKey)) display.focusKey = 'tgt:confirm:no';
+        const focus = display && display.focusKey;
         if (themed) menuStyle.row(cv, yx, by, yw, bh, focus !== 'tgt:confirm:no');
         else cv.roundRect(yx, by, yw, bh, bh / 2, C.blue);
         cv.text(q.yes, yx + yw / 2, by + 33, 18, '#ffffff', Object.assign({ align: 'center' }, face));
