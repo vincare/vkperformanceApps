@@ -128,7 +128,11 @@ class Page {
         } else if (this.ctx.ui && this.ctx.ui.text) {
             this.ctx.ui.text('MAIN_TITLE', title);
         }
-        if (this.ctx.display && this.page) this.ctx.display.drawSidebar = null;
+        if (this.ctx.display && this.page && cv.chrome && cv.place) {
+            this.ctx.display.drawSidebar = (chrome, width, ctop, cbottom) => {
+                chrome.fillRect(0, ctop, width, cbottom - ctop, '#000000');
+            };
+        }
         if (this.page === 'welcome') this.welcomePage(cv, panelBottom);
         else if (this.page === 'shows') this.showsPage(cv, panelBottom);
         else if (this.page === 'settings') this.settingsPage(cv, panelBottom);
