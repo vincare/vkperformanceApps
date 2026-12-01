@@ -252,16 +252,9 @@ class Page {
         if (this.ctx.display && cv.chrome && cv.place) {
             const stripY = Math.round(y * cv.place.scale + cv.place.oy);
             const stripH = Math.round(h * cv.place.scale);
-            const firstSel = selected === MAIN_MENU[0][0];
             this.ctx.display.drawSidebar = (chrome, width, ctop, cbottom) => {
                 chrome.fillRect(0, ctop, width, Math.max(0, stripY - ctop), '#000000');
                 chrome.gradientRect(0, stripY, width, stripH, [[0, '#151619'], [0.57, '#121317'], [1, '#101014']]);
-                if (firstSel) {
-                    chrome.image(0x48520001, 0, stripY, width + 26, stripH);
-                    chrome.fillRect(0, stripY, width, 1, '#75202e');
-                    chrome.fillRect(0, stripY + stripH - 5, width, 3, '#e0283b25');
-                    chrome.fillRect(0, stripY + stripH - 2, width, 2, '#e1374b');
-                }
                 chrome.fillRect(0, stripY, width, 1, '#8e929b');
                 if (stripY + stripH < cbottom) chrome.fillRect(0, stripY + stripH, width, cbottom - stripY - stripH, '#000000');
             };
