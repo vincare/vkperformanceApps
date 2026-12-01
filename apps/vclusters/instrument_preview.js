@@ -82,9 +82,9 @@ function draw(cv, hud, x, y, width, height, speed, side, sport, map, category, o
         drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed, options);
         const contour = contours[map];
         if (contour) {
-            // The preview indicates the viewport. The native map stays with its live producer.
-            const trace = contour.map(([y, l]) => [px + (l + 14) * scale, py + y * scale]);
-            trace.push(...contour.slice().reverse().map(([y, l, r]) => [px + (r - 14) * scale, py + y * scale]), trace[0]);
+            // The preview indicates the viewport: the contour inset by half the mask's feather.
+            const trace = contour.map(([y, l]) => [px + (l + 8) * scale, py + y * scale]);
+            trace.push(...contour.slice().reverse().map(([y, l, r]) => [px + (r - 8) * scale, py + y * scale]), trace[0]);
             cv.polyline(trace, 1, '#718096');
             if (map === 'left') cv.text('Waze Map', px + 350 * scale, py + 344 * scale, 16, '#bdc6d3',
                 { align: 'center', literal: true });
