@@ -3797,6 +3797,37 @@ class HudApp {
     }
 
     /**
+     * The rpm signal reaches the MGU only ~8 times a second (car log Dec 1 2026: rpmSamples 83-85 per 10 s,
+     * gaps to 266 ms), so a needle chasing the raw samples surges in ~120 ms steps and reacts late to
+     * shifts. Estimate the rpm slope from the recent samples and aim the needle where the engine is now
+     * (sample + slope x age) - the same tracking the stock cluster does with its faster signal. Frozen
+     * around gear changes: a shift ends the climb before the samples can say so, and extrapolating the
+     * climb across it would overshoot visibly. Capped at 220 ms so a stalled signal cannot run away.
+     */
+    _rpmPredict(rpm, now) {
+        if (!isNum(rpm)) return rpm;
+        const sampleAt = this.car.rpmAt || 0;
+        if (sampleAt && sampleAt !== this.rpmPredAt) {
+            const h = this.rpmPredHist = this.rpmPredHist || [];
+            h.push({ v: rpm, t: sampleAt });
+            if (h.length > 5) h.shift();
+            this.rpmPredAt = sampleAt;
+            if (h.length >= 2) {
+                const a = h[Math.max(0, h.length - 3)], b = h[h.length - 1];
+                const dt = b.t - a.t;
+                if (dt >= 60) {
+                    const slope = Math.max(-9, Math.min(9, (b.v - a.v) / dt));   // rpm/ms; engines rarely pass 9000/s
+                    this.rpmRate = this.rpmRate === undefined ? slope : this.rpmRate * 0.35 + slope * 0.65;
+                }
+            }
+        }
+        if (!isNum(this.rpmRate) || !sampleAt) return rpm;
+        if (now - (this.gaugeShiftAt || 0) <= 380) return rpm;   // let the post-shift samples speak first
+        const age = Math.max(0, Math.min(220, now - sampleAt));
+        return rpm + this.rpmRate * age;
+    }
+
+    /**
      * A motion gauge animated by cluster-render itself: each update projects the spring's path forward as
      * keyframes (the renderer's "animate" op), so the needle sweeps at the renderer's own frame rate no
      * matter how uneven the app's ticks are. Key times are dense early (where the spring moves fastest)
@@ -4232,7 +4263,9 @@ class HudApp {
         } else if (w.type === 'mtach') {
             const photo = w.finish === 'photo';
             const rpm = photo ? this.rpmMeasured : this._raw('rpm');
-            const v = isNum(rpm) ? Math.min(1, Math.max(0, rpm / (w.max || 8000))) : 0;
+            let rp = rpm;
+            if (photo) rp = this._rpmPredict(rpm, now);
+            const v = isNum(rp) ? Math.min(1, Math.max(0, rp / (w.max || 8000))) : 0;
             if (photo) {
                 const ms = (this.gaugeCadence.rpm || {}).ms || MTRACK_DEFAULT_SAMPLE_MS;
                 this._animGauge(x, 'u_value', v, now, ms, force || !!this.layoutActivation || this.rpmSnapTick);
