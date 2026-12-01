@@ -44,8 +44,8 @@ assert.strictEqual(hud.rpmSnapTick, false, 'later samples resume smoothing');
 state = { rpm: 2200, gear: 4, demo: false };
 hud.car.rpmAt = 1400;
 hud._smoothRpm(1400);
-assert.strictEqual(hud.rpmSnapTick, true, 'rapid RPM fall responds without waiting for a gear event');
-assert.strictEqual(hud.rpmF, 2200);
+assert.strictEqual(hud.rpmSnapTick, false, 'ordinary RPM fall remains smooth without a gear event');
+assert(hud.rpmF > 2200 && hud.rpmF < 2700, 'needle follows the lower sample without jumping');
 
 for (const name of ['_speedUS', '_distanceUS', '_temperatureF', '_powerHP', '_torqueLbFt']) hud[name] = () => false;
 hud._pressureUnit = () => 'bar';

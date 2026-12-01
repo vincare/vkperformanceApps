@@ -613,6 +613,8 @@ class HudApp {
         this.gaugeGear = null; this.gaugeShiftAt = 0; this.rpmShiftSnappedAt = 0;
         this.lastImmediateRpmAt = null; this.lastImmediateRpmValue = null;
         this.gaugeCadence = {};
+        this.gaugePerf = { since: Date.now(), ticks: 0, late: 0, maxGap: 0, lastTick: 0,
+            samples: 0, maxSampleGap: 0, lastSample: 0, blocked: 0 };
         this.themeName = null;
         this.flash = false;
         this.problem = null;             // why nothing shows (a bad layout), for the status line
@@ -1440,6 +1442,10 @@ class HudApp {
                 (at === this.lastImmediateRpmAt && d.rpm === this.lastImmediateRpmValue)) return;
             this.lastImmediateRpmAt = at;
             this.lastImmediateRpmValue = d.rpm;
+            const perf = this.gaugePerf;
+            if (perf.lastSample) perf.maxSampleGap = Math.max(perf.maxSampleGap, at - perf.lastSample);
+            perf.lastSample = at;
+            perf.samples++;
             this._guard('rpm sample gauges', () => this._tickGauges(Date.now()));
         });
         this.car.onSample((d, t) => this._gSample(d, t), () => { this.gBuf = []; this.gSm = null; this.resetG(); });
@@ -3672,6 +3678,22 @@ class HudApp {
     }
 
     _tickGauges(now) {
+        const perf = this.gaugePerf;
+        if (perf.lastTick) {
+            const gap = now - perf.lastTick;
+            perf.maxGap = Math.max(perf.maxGap, gap);
+            if (gap > 34) perf.late++;
+        }
+        perf.lastTick = now;
+        perf.ticks++;
+        if (this.clients.some(c => c.blocked)) perf.blocked++;
+        if (now - perf.since >= 10000) {
+            if (this.activeName === 'm340') this.log.info('gauge timing: ticks=' + perf.ticks +
+                ' late=' + perf.late + ' maxTickGap=' + perf.maxGap + 'ms rpmSamples=' + perf.samples +
+                ' maxRpmGap=' + perf.maxSampleGap + 'ms blockedTicks=' + perf.blocked);
+            this.gaugePerf = { since: now, ticks: 0, late: 0, maxGap: 0, lastTick: now,
+                samples: 0, maxSampleGap: 0, lastSample: perf.lastSample, blocked: 0 };
+        }
         this._smoothRpm(now);
         if (!this.client.ready) return;
         // Keep the 60 Hz position updates independent of text rasterization,
@@ -3779,7 +3801,9 @@ class HudApp {
         const change = isNum(raw) && isNum(this.rpmSampleValue) ? raw - this.rpmSampleValue : 0;
         const shiftSnap = newSample && now - this.gaugeShiftAt <= 700 &&
             this.rpmShiftSnappedAt !== this.gaugeShiftAt && Math.abs(change) >= 80;
-        this.rpmSnapTick = newSample && (change <= -250 || shiftSnap);
+        // A normal throttle lift can change by hundreds of RPM between sparse
+        // vehicle notifications. Snapping each such sample makes the needle jump.
+        this.rpmSnapTick = shiftSnap;
         if (shiftSnap) this.rpmShiftSnappedAt = this.gaugeShiftAt;
         if (newSample) { this.rpmSampleAt = sampleAt; this.rpmSampleValue = raw; }
         this.rpmMeasured = raw;
