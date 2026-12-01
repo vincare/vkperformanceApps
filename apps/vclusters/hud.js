@@ -3906,7 +3906,7 @@ class HudApp {
         const fastDrop = newSample && this.rpmDropPeak &&
             this.rpmDropPeak.rpm - raw >= 400 && now - this.rpmDropPeak.at <= 250 &&
             now - this.rpmDropSnapAt > 450 && this.rpmDropPeak.rpm >= 2300 &&
-            isNum(data.speed) && data.speed >= 5 && data.stage === 'D';
+            isNum(data.speed) && data.speed >= 5 && (data.stage === 'D' || (isNum(data.gear) && data.gear > 0));
         this.rpmSnapTick = shiftSnap || fastDrop;
         if (fastDrop) {
             this.log.info('gauge fast RPM drop mode=' + this._program(data) + ' ' +
