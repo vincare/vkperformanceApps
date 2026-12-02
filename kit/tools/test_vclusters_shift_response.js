@@ -112,6 +112,20 @@ assert.strictEqual(hud._rpmPredict(2600, 3060), 2600, 'the first post-shift RPM 
 hud.car.rpmAt = 3150;
 assert(hud._rpmPredict(2500, 3166) < 2500, 'new post-shift samples restore prediction without a fixed delay');
 
+hud.gaugeShiftAt = 0;
+hud.rpmPredHist = [];
+hud.rpmPredAt = 0;
+hud.rpmRate = 0;
+hud.rpmRisingFast = false;
+hud.car.rpmAt = 4000;
+hud._rpmPredict(3000, 4000);
+hud.car.rpmAt = 4100;
+const rapidRise = hud._rpmPredict(3600, 4150);
+assert(rapidRise > 3950, 'rapid high-RPM acceleration follows the latest sample promptly');
+assert(hud._rpmPredict(3600, 4400) <= 4800, 'a stalled RPM signal cannot extrapolate without bound');
+hud.car.rpmAt = 4200;
+assert(hud._rpmPredict(3300, 4250) < 3300, 'a throttle lift reverses the estimate promptly');
+
 const delayed = [];
 const delayedGauge = { c: { uniform: (_ref, _name, values) => delayed.push(values[0]) }, ref: 3 };
 hud._animGauge(delayedGauge, 'u_value', 0.2, 4000, 110, false);

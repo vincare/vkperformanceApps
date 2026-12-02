@@ -3830,7 +3830,7 @@ class HudApp {
      * shifts. Estimate the rpm slope from the recent samples and aim the needle where the engine is now
      * (sample + slope x age) - the same tracking the stock cluster does with its faster signal. Frozen
      * at a gear change until the first post-shift sample arrives, so the old rising slope cannot
-     * overshoot the shift. Capped at 220 ms so a stalled signal cannot run away.
+     * overshoot the shift. Bound the estimate while a signal is delayed.
      */
     _rpmPredict(rpm, now) {
         if (!isNum(rpm)) return rpm;
@@ -3845,14 +3845,26 @@ class HudApp {
                 const a = h[Math.max(0, h.length - 3)], b = h[h.length - 1];
                 const dt = b.t - a.t;
                 if (dt >= 60) {
-                    const slope = Math.max(-9, Math.min(9, (b.v - a.v) / dt));   // rpm/ms; engines rarely pass 9000/s
-                    this.rpmRate = this.rpmRate === undefined ? slope : this.rpmRate * 0.35 + slope * 0.65;
+                    const recent = h[h.length - 2];
+                    const recentDt = b.t - recent.t;
+                    const recentSlope = recentDt >= 60 ? (b.v - recent.v) / recentDt : 0;
+                    const risingFast = rpm >= 2500 && recentDt >= 60 && recentDt <= 220 &&
+                        recentSlope > 1.5;
+                    const recentReversal = recentDt >= 60 && isNum(this.rpmRate) && this.rpmRate * recentSlope < 0;
+                    const slope = Math.max(-12, Math.min(12, risingFast || recentReversal
+                        ? recentSlope : (b.v - a.v) / dt));
+                    const reversed = isNum(this.rpmRate) && this.rpmRate * slope < 0;
+                    this.rpmRate = reversed || !isNum(this.rpmRate) ? slope
+                        : risingFast ? this.rpmRate * 0.15 + slope * 0.85
+                            : this.rpmRate * 0.35 + slope * 0.65;
+                    this.rpmRisingFast = risingFast;
                 }
             }
         }
         if (!isNum(this.rpmRate) || !sampleAt) return rpm;
-        const age = Math.max(0, Math.min(220, now - sampleAt));
-        return rpm + this.rpmRate * age;
+        const age = Math.max(0, Math.min(150, now - sampleAt));
+        const lookAhead = this.rpmRisingFast && age <= 130 ? 20 : 0;
+        return rpm + Math.max(-1200, Math.min(1200, this.rpmRate * (age + lookAhead)));
     }
 
     /** Update moving scales on every gauge tick. The renderer's uniform animations did not
@@ -3872,6 +3884,7 @@ class HudApp {
             this.rpmPredHist = [];
             this.rpmPredAt = 0;
             this.rpmRate = 0;
+            this.rpmRisingFast = false;
             this.log.info('gauge shift ' + this.gaugeGear + '->' + gear +
                 ' mode=' + this._program(data) + ' rpm=' + (isNum(raw) ? Math.round(raw) : '--') +
                 ' rpmAge=' + (isNum(this.car.rpmAt) ? Math.max(0, now - this.car.rpmAt) : '--') + 'ms');
