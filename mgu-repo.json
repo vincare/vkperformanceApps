@@ -8,7 +8,6 @@
       "python": "kit/tools/build.py",
       "args": ["--store-package", "{id}"],
       "sdk": "oap-sdk",
-      "output": "dist/{id}@{version}.tgz",
       "network": ["doom", "performance"],
       "shared": ["kit/runtime", "kit/platform", "kit/localization", "kit/tools/build.py", "kit/tools/pack_data.py",
         "kit/tools/localize.py", "kit/tools/locale-revisions.json", "kit/tools/oapgen", "oap-sdk"]

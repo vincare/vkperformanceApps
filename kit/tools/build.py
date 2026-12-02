@@ -860,16 +860,18 @@ def build(app_id, language='en', preview_only=False, store_package=False, previe
 
     # --- archives ---
     os.makedirs(DIST, exist_ok=True)
-    # The MGU Store consumes the npm-format .tgz declared in mgu-repo.json.
-    # Writing the install-helper .mgu as well duplicates the packed app art
-    # and can exceed the Store's 200 MiB build-write budget.
+    # MGU Store counts the entire build directory, including repo, stage and out.
+    # Write its package straight to MGU_OUT to avoid a second copy in repo/dist.
     if not store_package:
         bundle = os.path.join(DIST, f'{app_id}@{ver}.mgu')
         with gz_header_free(bundle) as gz, tarfile.open(fileobj=gz, mode='w') as tf:
             for n in ('meta.json', 'source', 'rhmiData', 'rhmiDataStartWidget', 'oapgen'):
                 if os.path.exists(os.path.join(stage, n)):
                     tf.add(os.path.join(stage, n), arcname=n)
-    npm = os.path.join(DIST, f'{app_id}@{ver}.tgz')
+    store_out = os.environ.get('MGU_OUT') if store_package else None
+    package_dir = store_out or DIST
+    os.makedirs(package_dir, exist_ok=True)
+    npm = os.path.join(package_dir, f'{app_id}@{ver}.tgz')
     with gz_header_free(npm) as gz, tarfile.open(fileobj=gz, mode='w') as tf:
         tf.add(src, arcname='package')
     if store_package:
