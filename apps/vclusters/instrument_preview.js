@@ -67,6 +67,7 @@ function drawTextSheet(cv, entries, px, py, scale, sheetKey) {
 function mapPreview(kind) {
     if (mapPreviewIds.has(kind)) return mapPreviewIds.get(kind);
     const x0 = 82, y0 = 112, w = 530, h = 436;
+    const oem = kind === 'oem';
     const pixels = Buffer.alloc(w * h * 4);
     const contour = contours.left;
     let segment = 0;
@@ -87,15 +88,25 @@ function mapPreview(kind) {
             if (!alpha) continue;
             const roadX = 330 + 30 * Math.sin(y / 92);
             const crossY = 280 + 12 * Math.sin(x / 65);
-            const mainRoad = Math.abs(x - roadX) < 2.2;
+            const mainRoad = Math.abs(x - roadX) < (oem ? 2.4 : 2.2);
             const crossRoad = Math.abs(y - crossY) < 1.5;
             const sideRoad = Math.abs(x - (175 + 18 * Math.sin(y / 77))) < 1;
-            const route = kind === 'waze' && Math.abs(x - roadX) < 1.4 && y > 320;
+            const oemStreet = oem && (Math.abs(y - (212 + 9 * Math.sin(x / 47))) < 0.9 ||
+                Math.abs(x - (447 - 13 * Math.sin(y / 64))) < 0.9);
+            const route = !oem && Math.abs(x - roadX) < 1.4 && y > 320;
             const road = mainRoad || crossRoad || sideRoad;
+            const glow = Math.max(0, 1 - Math.hypot((x - 330) / 400, (y - 280) / 400));
             const i = (row * w + col) * 4;
-            pixels[i] = route ? 58 : road ? 79 : 20;
-            pixels[i + 1] = route ? 169 : road ? 95 : 27;
-            pixels[i + 2] = route ? 211 : road ? 106 : 37;
+            if (oem) {
+                const shade = Math.round(7 * glow);
+                const ink = mainRoad ? [115, 124, 136] : road ? [79, 89, 102]
+                    : oemStreet ? [57, 65, 77] : [29 + shade, 35 + shade, 44 + shade];
+                pixels[i] = ink[0]; pixels[i + 1] = ink[1]; pixels[i + 2] = ink[2];
+            } else {
+                pixels[i] = route ? 58 : road ? 79 : 20;
+                pixels[i + 1] = route ? 169 : road ? 95 : 27;
+                pixels[i + 2] = route ? 211 : road ? 106 : 37;
+            }
             pixels[i + 3] = Math.round(alpha * 255);
         }
     }
