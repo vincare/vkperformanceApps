@@ -4,7 +4,7 @@
   "backBtnX": 21,
   "sideTitle": false,
   "description": "Live engine monitor, ENGINE CONFIG with exhaust and ROM-gated BM3 burble controls, DYNO RUN estimates, and DRAG RUN timers",
-  "version": "0.6.91",
+  "version": "0.6.92",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "assets": [
     {
@@ -407,7 +407,7 @@
       "key": "performanceDiagnostics",
       "label": "Raw diagnostics (troubleshooting)",
       "type": "bool",
-      "default": false,
+      "default": true,
       "hidden": true
     },
     {
@@ -1060,6 +1060,7 @@
     }
   ],
   "config": {
+    "qrLog": false,
     "comment": "The RPM, torque, Sport Display percentage, FES boost and DME boost candidates use the same conversions and candidate order as M Vitals (MIT).",
     "bm3MarkerAddress": "807FFE50",
     "scaling": {

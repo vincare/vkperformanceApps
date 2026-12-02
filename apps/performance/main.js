@@ -29,6 +29,9 @@ const TyreData = require('./tyre_data');
 const { Warmup } = require('./warmup');
 const { Controller: FlapController } = require('./flap_controller');
 const { AutoFlap, flapFor, modeName } = require('./flap_auto');
+const { DiagnosticsLog } = require('./diagnostics_log');
+const { DiagnosticsUpload, readCarVin } = require('./diagnostics_upload');
+const Factory = require('./factory');
 const fs = require('fs');
 const path = require('path');
 
@@ -92,6 +95,14 @@ mgu.run({
     async start(ctx) {
         const { ui, settings, log } = ctx;
         FlapUi.setArtCacheDir(ctx.dataDir, ctx.spec && ctx.spec.version);
+        // Factory menu + log upload: the whole app log (performance.log in the data dir,
+        // rotations included) is what Send Logs ships to PERF_AppLogs.
+        const diagnosticsLog = new DiagnosticsLog(ctx.dataDir, ctx.spec && ctx.spec.id || 'performance');
+        const diagnosticsUpload = new DiagnosticsUpload(ctx.dataDir, diagnosticsLog,
+            ctx.spec && ctx.spec.version || '0.0.0', undefined, ctx.log);
+        diagnosticsUpload.setVinProvider(() =>
+            readCarVin(ctx.signals, log, path.join(ctx.dataDir, 'performance-car-vin.json')));
+        if (ctx.settingsRow) ctx.settingsRow(Factory.row(ctx, diagnosticsLog, diagnosticsUpload));
         const diagnostics = () => settings.get('performanceDiagnostics') === true;
         const config = ctx.spec && ctx.spec.config || {};
         const scaling = config.scaling || {};
