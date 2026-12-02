@@ -4,8 +4,12 @@
 const traced = {
     center: [[140, 738, 1182], [209, 697, 1223], [290, 686, 1234], [447, 686, 1234],
         [526, 697, 1223], [588, 724, 1196]],
-    left: [[140, 321, 564], [198, 198, 538], [255, 126, 499], [330, 90, 481],
-        [406, 116, 493], [478, 160, 518], [548, 268, 542]],
+    /* The real panel is slightly sheared in the corners; a traced copy reads as sloppy next to the
+       blade. So the window is symmetric by construction around y 340: for every mirrored pair of rows
+       the conservative measured inner edge (never outside the true panel), inset from the silver lines. */
+    left: [[140, 293, 540], [148, 293, 540], [180, 227, 526], [212, 177, 514], [244, 138, 504],
+        [276, 115, 490], [308, 100, 482], [340, 91, 482], [372, 100, 482], [404, 115, 490],
+        [436, 138, 504], [468, 177, 514], [500, 227, 526], [532, 293, 540], [548, 293, 540]],
 };
 
 /* Monotone cubic interpolation (Fritsch–Carlson): a smooth curve through every point
