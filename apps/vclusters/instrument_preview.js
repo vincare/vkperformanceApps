@@ -13,6 +13,22 @@ const textSheets = new Map();
 const { expandedPanels } = require('./panel_art');
 let next = 0x48510000;
 
+// Round the traced window's corners once, including the two joins between its
+// upper and lower edges. This affects the menu outline only, not the live mask.
+const leftMapOutline = (() => {
+    const edge = contours.left.filter((point, index, all) => index % 2 === 0 || index === all.length - 1);
+    const points = edge.map(([y, left]) => [left, y])
+        .concat(edge.slice().reverse().map(([y, left, right]) => [right, y]));
+    const rounded = [];
+    for (let i = 0; i < points.length; i++) {
+        const a = points[i], b = points[(i + 1) % points.length];
+        rounded.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]]);
+        rounded.push([0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]]);
+    }
+    rounded.push(rounded[0]);
+    return rounded;
+})();
+
 function art(w) {
     if (!artwork.has(w.asset)) {
         const asset = data.json('art/' + w.asset + '.json');
@@ -81,11 +97,8 @@ function draw(cv, hud, x, y, width, height, speed, side, sport, map, category, o
     if (sport) {
         drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed, options);
         if (map === 'left' || map === 'oemLeft') {
-            const contour = contours.left;
-            const trace = contour.map(([y, l]) => [px + l * scale, py + y * scale]);
-            trace.push(...contour.slice().reverse().map(([y, l, r]) =>
-                [px + r * scale, py + y * scale]), trace[0]);
-            cv.polyline(trace, 1, '#8190a3');
+            const trace = leftMapOutline.map(([x, y]) => [px + x * scale, py + y * scale]);
+            cv.polyline(trace, 1, '#8190a30d'); // 13/255 = 5.1% opacity
             cv.text(map === 'left' ? 'WAZE MAP' : 'OEM NAVI MAP',
                 px + 345 * scale, py + 345 * scale, 18, '#d4dae3',
                 { align: 'center', literal: true });
