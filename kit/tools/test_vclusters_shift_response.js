@@ -92,6 +92,9 @@ hud._animGauge(shiftGauge, 'u_value', 0.3, 2016, 110, true);
 hud._animGauge(shiftGauge, 'u_value', 0.3, 2032, 110, false);
 assert(shiftPositions[1] < 0.6 && shiftPositions[1] > 0.3, 'shift starts immediately without teleporting the scale');
 assert(shiftPositions[2] < shiftPositions[1], 'the fast shift sweep continues on the next frame');
+hud._animGauge(shiftGauge, 'u_value', 0.3, 2048, 110, false);
+hud._animGauge(shiftGauge, 'u_value', 0.3, 2064, 110, false);
+assert(shiftPositions[4] < 0.32, 'the shift scale reaches the new RPM within four 60 Hz frames');
 
 hud.gaugeShiftAt = 3000;
 hud.rpmPredHist = [];

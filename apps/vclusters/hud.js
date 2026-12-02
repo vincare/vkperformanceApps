@@ -3803,12 +3803,15 @@ class HudApp {
         const dt = Math.max(0, Math.min(150, now - g.at));
         g.at = now;
         const offset = previous - target;
-        if (snap) g.snapUntil = now + 120;
+        if (snap) g.snapUntil = now + 100;
         if ((target < 0) !== (previous < 0) || Math.abs(offset) <= MTRACK_GAUGE_EPSILON) {
             g.position = target;
             g.speed = 0;
         } else if (dt) {
-            const rate = now < (g.snapUntil || 0) ? 1 / 22 : 1 / Math.max(27, Math.min(60, ms / 3.2));
+            // A gear change already waits for the next RPM sample (often ~100 ms).
+            // Finish the visible sweep in a few frames instead of adding another
+            // perceptible delay. Normal tracking also settles within one sample.
+            const rate = now < (g.snapUntil || 0) ? 1 / 12 : 1 / Math.max(23, Math.min(45, ms / 4));
             const speed = snap || g.speed * offset > 0 ? 0 : g.speed; // reverse promptly after a shift or lift
             const slope = speed + offset * rate;
             const decay = Math.exp(-rate * dt);
