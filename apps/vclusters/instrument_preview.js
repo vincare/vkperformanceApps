@@ -10,7 +10,6 @@ const { THEMES, color } = require('./hud_themes');
 
 const artwork = new Map();
 const textSheets = new Map();
-const mapPreviewIds = new Map();
 const { expandedPanels } = require('./panel_art');
 let next = 0x48510000;
 
@@ -62,60 +61,6 @@ function drawTextSheet(cv, entries, px, py, scale, sheetKey) {
     cv.image(sheet.id, px + x * scale, py + y * scale, w * scale, h * scale);
 }
 
-// The preview uses the same contour as the live map mask. Keep the map content
-// behind the dial artwork so its edge disappears naturally under the blade.
-function mapPreview(kind) {
-    if (mapPreviewIds.has(kind)) return mapPreviewIds.get(kind);
-    const x0 = 82, y0 = 112, w = 530, h = 436;
-    const oem = kind === 'oem';
-    const pixels = Buffer.alloc(w * h * 4);
-    const contour = contours.left;
-    let segment = 0;
-    const clamp = value => Math.max(0, Math.min(1, value));
-    const ease = value => { const t = clamp(value); return t * t * (3 - 2 * t); };
-    for (let row = 0; row < h; row++) {
-        const y = y0 + row;
-        if (y < contour[0][0] || y >= contour[contour.length - 1][0]) continue;
-        while (segment < contour.length - 2 && contour[segment + 1][0] <= y) segment++;
-        const a = contour[segment], b = contour[segment + 1];
-        const t = clamp((y - a[0]) / (b[0] - a[0]));
-        const min = a[1] + (b[1] - a[1]) * t;
-        const max = a[2] + (b[2] - a[2]) * t;
-        const vertical = ease((y - y0) / 5) * ease((y0 + h - 1 - y) / 5);
-        for (let col = 0; col < w; col++) {
-            const x = x0 + col;
-            const alpha = vertical * ease((x - min) / 5) * ease((max - 1 - x) / 5);
-            if (!alpha) continue;
-            const roadX = 330 + 30 * Math.sin(y / 92);
-            const crossY = 280 + 12 * Math.sin(x / 65);
-            const mainRoad = Math.abs(x - roadX) < (oem ? 2.4 : 2.2);
-            const crossRoad = Math.abs(y - crossY) < 1.5;
-            const sideRoad = Math.abs(x - (175 + 18 * Math.sin(y / 77))) < 1;
-            const oemStreet = oem && (Math.abs(y - (212 + 9 * Math.sin(x / 47))) < 0.9 ||
-                Math.abs(x - (447 - 13 * Math.sin(y / 64))) < 0.9);
-            const route = !oem && Math.abs(x - roadX) < 1.4 && y > 320;
-            const road = mainRoad || crossRoad || sideRoad;
-            const glow = Math.max(0, 1 - Math.hypot((x - 330) / 400, (y - 280) / 400));
-            const i = (row * w + col) * 4;
-            if (oem) {
-                const shade = Math.round(7 * glow);
-                const ink = mainRoad ? [115, 124, 136] : road ? [79, 89, 102]
-                    : oemStreet ? [57, 65, 77] : [29 + shade, 35 + shade, 44 + shade];
-                pixels[i] = ink[0]; pixels[i + 1] = ink[1]; pixels[i + 2] = ink[2];
-            } else {
-                pixels[i] = route ? 58 : road ? 79 : 20;
-                pixels[i + 1] = route ? 169 : road ? 95 : 27;
-                pixels[i + 2] = route ? 211 : road ? 106 : 37;
-            }
-            pixels[i + 3] = Math.round(alpha * 255);
-        }
-    }
-    const id = next++;
-    setImage(id, w, h, pixels);
-    mapPreviewIds.set(kind, id);
-    return id;
-}
-
 function draw(cv, hud, x, y, width, height, speed, side, sport, map, category, options) {
     if (width <= 0 || height <= 0) return;
     const layout = data.json('layouts/m340.json');
@@ -134,8 +79,17 @@ function draw(cv, hud, x, y, width, height, speed, side, sport, map, category, o
         tileX += tile.w * scale;
     }
     if (sport) {
-        drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed,
-            { ...options, mapPreview: map === 'left' ? 'waze' : map === 'oemLeft' ? 'oem' : null });
+        drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed, options);
+        if (map === 'left' || map === 'oemLeft') {
+            const contour = contours.left;
+            const trace = contour.map(([y, l]) => [px + l * scale, py + y * scale]);
+            trace.push(...contour.slice().reverse().map(([y, l, r]) =>
+                [px + r * scale, py + y * scale]), trace[0]);
+            cv.polyline(trace, 1, '#8190a3');
+            cv.text(map === 'left' ? 'WAZE MAP' : 'OEM NAVI MAP',
+                px + 345 * scale, py + 345 * scale, 18, '#d4dae3',
+                { align: 'center', literal: true });
+        }
         if (map === 'center') {
             const contour = contours.center;
             const trace = contour.map(([y, l]) => [px + (l + 19) * scale, py + y * scale]);
@@ -184,7 +138,7 @@ function drawShiftLights(cv, x, y, scale, w, h, { yellow, red, critical, segment
 }
 
 function drawSport(cv, hud, widgets, px, py, scale, side, category, converted,
-    { rightSide, drivingSample, lightPreview, livePanels, mapPreview: showMap } = {}) {
+    { rightSide, drivingSample, lightPreview, livePanels } = {}) {
     const selected = category === 'general' ? 'fuelConsumption' : side;
     const fuel = selected === 'fuelConsumption';
     const engine = category === 'engine';
@@ -250,11 +204,7 @@ function drawSport(cv, hud, widgets, px, py, scale, side, category, converted,
             return;
         }
         const id = widget.type === 'artwork' ? art(widget) : null;
-        if (id !== null) {
-            cv.image(id, left, top, sw, sh);
-            if (showMap && widget.id === 'm340_photo')
-                cv.image(mapPreview(showMap), px + 82 * scale, py + 112 * scale, 530 * scale, 436 * scale);
-        }
+        if (id !== null) cv.image(id, left, top, sw, sh);
         else if (widget.type === 'fill') cv.fillRect(left, top, Math.max(1, sw), Math.max(1, sh), '#64686e');
         else if (widget.type === 'mShiftLights') drawShiftLights(cv, left, top, scale, widget.w, widget.h, lightPreview);
         else if (widget.type === 'segbar') {
