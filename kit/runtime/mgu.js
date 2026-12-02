@@ -841,8 +841,10 @@ async function runInner(impl) {
             .then(() => ui.rhmi.openEntryState(uuid))
             .then(() => ui._setVisible(mainName, true))
             .catch((e) => {
-                if ((tries || 1) > 1 && /INVALID/.test(String(e && e.message ? e.message : e) + ' ' + JSON.stringify(e || {}))) again = true;
-                else log.error('open entry state', e);
+                if ((tries || 1) > 1 && /INVALID/.test(String(e && e.message ? e.message : e) + ' ' + JSON.stringify(e || {}))) {
+                    mapped[uuid] = false;   // the HMI may have dropped the mapping while hiding the app
+                    again = true;
+                } else log.error('open entry state', e);
             })
             .then(() => {
                 opening = null;
@@ -850,12 +852,14 @@ async function runInner(impl) {
             });
         return opening;
     };
-    ctx.reopenMain = () => activeEntry ? openEntry(activeEntry) : ui.open(mainName);
+    // reopening after the physical BACK hid MAIN hits the same window the startup retries cover:
+    // the HMI still refuses the state for a moment - ask again instead of leaving the app hidden
+    ctx.reopenMain = () => activeEntry ? openEntry(activeEntry, 5) : ui.open(mainName);
     // a tap on the home-screen widget opens the app
-    widget.onTap(() => { if (entryUuids[0]) openEntry(entryUuids[0]); });
+    widget.onTap(() => { if (entryUuids[0]) openEntry(entryUuids[0], 3); });
     app.on('entryPointExecute', (uuid, reason, name) => {
         log.info('entry point ' + name + ' (' + reason + ')');
-        openEntry(uuid);
+        openEntry(uuid, 3);
     });
 
     // never let a UI call that the HMI does not answer block the app start:
