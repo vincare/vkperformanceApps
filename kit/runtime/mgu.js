@@ -852,9 +852,11 @@ async function runInner(impl) {
             });
         return opening;
     };
-    // reopening after the physical BACK hid MAIN hits the same window the startup retries cover:
-    // the HMI still refuses the state for a moment - ask again instead of leaving the app hidden
-    ctx.reopenMain = () => activeEntry ? openEntry(activeEntry, 5) : ui.open(mainName);
+    // BACK hides the current state but does not execute the app's entry point.
+    // Reopen the existing state; openEntryState can reject its UUID after the
+    // HMI drops the entry mapping during the OEM BACK transition.
+    ctx.reopenMain = () => ui.rhmi.openState(mainName)
+        .then(() => ui._setVisible(mainName, true));
     // a tap on the home-screen widget opens the app
     widget.onTap(() => { if (entryUuids[0]) openEntry(entryUuids[0], 3); });
     app.on('entryPointExecute', (uuid, reason, name) => {
