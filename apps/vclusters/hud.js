@@ -3719,10 +3719,12 @@ class HudApp {
             if (this.activeName === 'm340') this.log.info('gauge timing: ticks=' + perf.ticks +
                 ' late=' + perf.late + ' maxTickGap=' + perf.maxGap + 'ms rpmSamples=' + perf.samples +
                 ' maxRpmGap=' + perf.maxSampleGap + 'ms blockedTicks=' + perf.blocked +
-                ' maxGaugeWork=' + Math.round(perf.maxWork || 0) + 'ms slowGaugeTicks=' + (perf.slowWork || 0));
+                ' maxGaugeWork=' + Math.round(perf.maxWork || 0) + 'ms slowGaugeTicks=' + (perf.slowWork || 0) +
+                ' maxGaugeCompute=' + Math.round(perf.maxCompute || 0) + 'ms' +
+                ' maxGaugeFlush=' + Math.round(perf.maxFlush || 0) + 'ms');
             this.gaugePerf = { since: now, ticks: 0, late: 0, maxGap: 0, lastTick: now,
                 samples: 0, maxSampleGap: 0, lastSample: perf.lastSample, blocked: 0,
-                maxWork: 0, slowWork: 0 };
+                maxWork: 0, slowWork: 0, maxCompute: 0, maxFlush: 0 };
         }
         const workStart = process.uptime() * 1000;
         this._smoothRpm(now);
@@ -3733,10 +3735,14 @@ class HudApp {
         try {
             this.movingWidgets.forEach(x => this._guard('widget ' + x.w.id, () => this._update(x, now, false)));
         } finally {
+            const flushStart = process.uptime() * 1000;
             this.clients.forEach(c => c.endGaugeFrame());
-            const spent = process.uptime() * 1000 - workStart;
+            const flushEnd = process.uptime() * 1000;
+            const spent = flushEnd - workStart;
             const current = this.gaugePerf;
             current.maxWork = Math.max(current.maxWork || 0, spent);
+            current.maxCompute = Math.max(current.maxCompute || 0, flushStart - workStart);
+            current.maxFlush = Math.max(current.maxFlush || 0, flushEnd - flushStart);
             if (spent > 8) current.slowWork = (current.slowWork || 0) + 1;
         }
     }
