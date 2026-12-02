@@ -76,10 +76,11 @@ assert.strictEqual(hud._token('driveStage'), 'M', 'manual mode keeps M');
 state.stage = 'P';
 assert.strictEqual(hud._token('driveStage'), 'P', 'park stays P');
 
-const animations = [];
-const gauge = { c: { animate: (_ref, options) => { animations.push(options); return 1; } }, ref: 1 };
+const positions = [];
+const gauge = { c: { uniform: (_ref, _name, values) => positions.push(values[0]), animate: () => { throw new Error('native animation should not run'); } }, ref: 1 };
 hud._animGauge(gauge, 'u_value', 0.4, 1000, 110, false);
-hud._animGauge(gauge, 'u_value', 0.4, 1100, 110, false);
-assert.strictEqual(animations.length, 1, 'unchanged RPM does not restart an animation already running in the renderer');
-hud._animGauge(gauge, 'u_value', 0.5, 1200, 110, false);
-assert.strictEqual(animations.length, 2, 'a new RPM target replaces the animation promptly');
+hud._animGauge(gauge, 'u_value', 0.5, 1016, 110, false);
+hud._animGauge(gauge, 'u_value', 0.5, 1032, 110, false);
+assert.strictEqual(positions.length, 3, 'moving RPM is sent on consecutive gauge ticks');
+assert(positions[1] > positions[0] && positions[1] < 0.5, 'the RPM scale moves smoothly toward the new reading');
+assert(positions[2] > positions[1], 'motion continues between sensor samples');
