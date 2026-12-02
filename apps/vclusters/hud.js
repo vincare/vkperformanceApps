@@ -3792,12 +3792,13 @@ class HudApp {
         const dt = Math.max(0, Math.min(50, now - g.at));
         g.at = now;
         const offset = previous - target;
-        if (snap || (target < 0) !== (previous < 0) || Math.abs(offset) <= MTRACK_GAUGE_EPSILON) {
+        if (snap) g.snapUntil = now + 120;
+        if ((target < 0) !== (previous < 0) || Math.abs(offset) <= MTRACK_GAUGE_EPSILON) {
             g.position = target;
             g.speed = 0;
         } else if (dt) {
-            const rate = 1 / Math.max(27, Math.min(60, ms / 3.2));
-            const speed = g.speed * offset > 0 ? 0 : g.speed; // reverse promptly after a shift or lift
+            const rate = now < (g.snapUntil || 0) ? 1 / 22 : 1 / Math.max(27, Math.min(60, ms / 3.2));
+            const speed = snap || g.speed * offset > 0 ? 0 : g.speed; // reverse promptly after a shift or lift
             const slope = speed + offset * rate;
             const decay = Math.exp(-rate * dt);
             const next = (offset + slope * dt) * decay;
@@ -3814,12 +3815,13 @@ class HudApp {
      * gaps to 266 ms), so a needle chasing the raw samples surges in ~120 ms steps and reacts late to
      * shifts. Estimate the rpm slope from the recent samples and aim the needle where the engine is now
      * (sample + slope x age) - the same tracking the stock cluster does with its faster signal. Frozen
-     * around gear changes: a shift ends the climb before the samples can say so, and extrapolating the
-     * climb across it would overshoot visibly. Capped at 220 ms so a stalled signal cannot run away.
+     * at a gear change until the first post-shift sample arrives, so the old rising slope cannot
+     * overshoot the shift. Capped at 220 ms so a stalled signal cannot run away.
      */
     _rpmPredict(rpm, now) {
         if (!isNum(rpm)) return rpm;
         const sampleAt = this.car.rpmAt || 0;
+        if (sampleAt <= (this.gaugeShiftAt || 0)) return rpm;
         if (sampleAt && sampleAt !== this.rpmPredAt) {
             const h = this.rpmPredHist = this.rpmPredHist || [];
             h.push({ v: rpm, t: sampleAt });
@@ -3835,7 +3837,6 @@ class HudApp {
             }
         }
         if (!isNum(this.rpmRate) || !sampleAt) return rpm;
-        if (now - (this.gaugeShiftAt || 0) <= 380) return rpm;   // let the post-shift samples speak first
         const age = Math.max(0, Math.min(220, now - sampleAt));
         return rpm + this.rpmRate * age;
     }
@@ -3854,6 +3855,9 @@ class HudApp {
         const gear = !data.gearGuessed && Number.isInteger(data.gear) && data.gear > 0 ? data.gear : null;
         if (gear !== null && this.gaugeGear !== null && gear !== this.gaugeGear) {
             this.gaugeShiftAt = now;
+            this.rpmPredHist = [];
+            this.rpmPredAt = 0;
+            this.rpmRate = 0;
             this.log.info('gauge shift ' + this.gaugeGear + '->' + gear +
                 ' mode=' + this._program(data) + ' rpm=' + (isNum(raw) ? Math.round(raw) : '--') +
                 ' rpmAge=' + (isNum(this.car.rpmAt) ? Math.max(0, now - this.car.rpmAt) : '--') + 'ms');

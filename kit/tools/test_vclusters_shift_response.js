@@ -84,3 +84,22 @@ hud._animGauge(gauge, 'u_value', 0.5, 1032, 110, false);
 assert.strictEqual(positions.length, 3, 'moving RPM is sent on consecutive gauge ticks');
 assert(positions[1] > positions[0] && positions[1] < 0.5, 'the RPM scale moves smoothly toward the new reading');
 assert(positions[2] > positions[1], 'motion continues between sensor samples');
+
+const shiftPositions = [];
+const shiftGauge = { c: { uniform: (_ref, _name, values) => shiftPositions.push(values[0]) }, ref: 2 };
+hud._animGauge(shiftGauge, 'u_value', 0.6, 2000, 110, false);
+hud._animGauge(shiftGauge, 'u_value', 0.3, 2016, 110, true);
+hud._animGauge(shiftGauge, 'u_value', 0.3, 2032, 110, false);
+assert(shiftPositions[1] < 0.6 && shiftPositions[1] > 0.3, 'shift starts immediately without teleporting the scale');
+assert(shiftPositions[2] < shiftPositions[1], 'the fast shift sweep continues on the next frame');
+
+hud.gaugeShiftAt = 3000;
+hud.rpmPredHist = [];
+hud.rpmPredAt = 0;
+hud.rpmRate = 0;
+hud.car.rpmAt = 2990;
+assert.strictEqual(hud._rpmPredict(3200, 3016), 3200, 'old pre-shift RPM is not extrapolated');
+hud.car.rpmAt = 3050;
+assert.strictEqual(hud._rpmPredict(2600, 3060), 2600, 'the first post-shift RPM is used immediately');
+hud.car.rpmAt = 3150;
+assert(hud._rpmPredict(2500, 3166) < 2500, 'new post-shift samples restore prediction without a fixed delay');
