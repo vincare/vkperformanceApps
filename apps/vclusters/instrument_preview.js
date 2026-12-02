@@ -98,7 +98,7 @@ function draw(cv, hud, x, y, width, height, speed, side, sport, map, category, o
         drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed, options);
         if (map === 'left' || map === 'oemLeft') {
             const trace = leftMapOutline.map(([x, y]) => [px + x * scale, py + y * scale]);
-            cv.polyline(trace, 1, '#8190a30d'); // 13/255 = 5.1% opacity
+            cv.polyline(trace, 1, '#8190a326'); // 38/255 = 14.9% opacity
             cv.text(map === 'left' ? 'WAZE MAP' : 'OEM NAVI MAP',
                 px + 345 * scale, py + 345 * scale, 18, '#d4dae3',
                 { align: 'center', literal: true });
