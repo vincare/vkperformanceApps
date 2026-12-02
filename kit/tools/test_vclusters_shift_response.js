@@ -131,3 +131,16 @@ const delayedGauge = { c: { uniform: (_ref, _name, values) => delayed.push(value
 hud._animGauge(delayedGauge, 'u_value', 0.2, 4000, 110, false);
 hud._animGauge(delayedGauge, 'u_value', 0.8, 4096, 110, false);
 assert(delayed[1] > 0.65 && delayed[1] < 0.8, 'a missed timer slot advances the needle by its full elapsed time');
+
+const scan = Object.create(HudApp.prototype);
+const updated = [];
+scan.gaugePerf = { since: 1000, ticks: 0, late: 0, maxGap: 0, lastTick: 0,
+    samples: 0, maxSampleGap: 0, lastSample: 0, blocked: 0 };
+scan.clients = [{ blocked: false, beginGaugeFrame() {}, endGaugeFrame() {} }];
+scan.client = { ready: true };
+scan.widgets = new Map(Array.from({ length: 116 }, (_, i) => [String(i), { w: { id: String(i) } }]));
+scan.movingWidgets = [scan.widgets.get('4'), scan.widgets.get('8'), scan.widgets.get('12')];
+scan._smoothRpm = () => {};
+scan._update = x => updated.push(x.w.id);
+scan._tickGauges(1016);
+assert.deepStrictEqual(updated, ['4', '8', '12'], 'the gauge timer visits only moving widgets');

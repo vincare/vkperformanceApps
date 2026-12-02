@@ -567,6 +567,8 @@ class HudApp {
         this.layoutTheme = null;         // the active layout's own theme, if it has one
         this.layouts = new Layouts(ctx.dataDir, this.log, this.size);
         this.widgets = new Map();        // widget.id -> { w, ref, sheet | null, last, lastPaint }
+        this.movingWidgets = [];          // RPM and power markers updated on the 60 Hz timer
+        this.otherWidgets = [];           // everything updated on the slower UI timer
         this.sheets = [];                // the packed image layers: { ref, klass, z, x, y, w, h, members, buf }
         this.boostFes = null; this.boostFesAt = 0;    // bar, from the sport display signal
         this.boostDme = null; this.boostDmeAt = 0;    // bar, from the engine unit (fallback)
@@ -2777,6 +2779,8 @@ class HudApp {
         this.placed = [];
         this.sideMenus = null;
         this.widgets.clear();
+        this.movingWidgets = [];
+        this.otherWidgets = [];
         this.navShown = false;           // the nav widget shows a turn ("navHide" texts are empty then)
         this.sheets = [];
         this.pixelBytes = 0;
@@ -3088,6 +3092,8 @@ class HudApp {
         this.placed = this.placed.filter((x) => !remove(x));
         this.sheets = this.sheets.filter((x) => !remove(x));
         this.widgets.forEach((x, id) => { if (x.w.menuSide === key) this.widgets.delete(id); });
+        this.movingWidgets = this.movingWidgets.filter(x => x.w.menuSide !== key);
+        this.otherWidgets = this.otherWidgets.filter(x => x.w.menuSide !== key);
         if (key === 'leftSide') {
             const backdrop = this.widgets.get('m340_photo'), cover = this.widgets.get('m340_cover');
             if (backdrop && backdrop.w.bmwAsset) this._blitDiff(backdrop, this._sideBackdrop(backdrop));
@@ -3233,6 +3239,7 @@ class HudApp {
         }
         const x = { w, ref, c, ci: sheet ? sheet.ci : this._connOf(w), sheet: sheet || null, last: null, lastPaint: 0, px: null };
         this.widgets.set(w.id, x);
+        (this._motionGauge(w) ? this.movingWidgets : this.otherWidgets).push(x);
         if (this.layoutActivation && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_layoutVisible', [opacity]);
         if (w.menuSide && !IMAGE_TYPES[w.type]) c.uniform(ref, 'u_sideOpacity', [this.layoutActivation ? 1 : opacity]);
         const t = this.theme;
@@ -3724,9 +3731,7 @@ class HudApp {
         // map uploads and the other work in the slower UI tick.
         this.clients.forEach(c => c.beginGaugeFrame());
         try {
-            this.widgets.forEach(x => {
-                if (this._motionGauge(x.w)) this._guard('widget ' + x.w.id, () => this._update(x, now, false));
-            });
+            this.movingWidgets.forEach(x => this._guard('widget ' + x.w.id, () => this._update(x, now, false)));
         } finally {
             this.clients.forEach(c => c.endGaugeFrame());
             const spent = process.uptime() * 1000 - workStart;
@@ -3761,9 +3766,8 @@ class HudApp {
         this.flash = flashing ? Math.floor(now / 62.5) % 2 === 0 : false;
         // the count-in's latched flash: the shift bars and arcs flash with it at 5 Hz (shift_cue.js)
         if (!flashing && this._countIn() && this.cue.now.shift) this.flash = this.cue.blink(now);
-        this.widgets.forEach(x => {
-            if (this.activeName !== 'm340' || !this._motionGauge(x.w)) this._guard('widget ' + x.w.id, () => this._update(x, now, false));
-        });
+        const widgets = this.activeName === 'm340' ? this.otherWidgets : this.widgets;
+        widgets.forEach(x => this._guard('widget ' + x.w.id, () => this._update(x, now, false)));
         if (this.layoutActivation) this._guard('layout activation', () => this._tickLayoutActivation(process.uptime() * 1000));
     }
 
