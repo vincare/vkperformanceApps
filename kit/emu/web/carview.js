@@ -49,7 +49,6 @@ const FRONT_POOLS = [
     { cls: 'fp-fog', fn: 'fog' },
     { cls: 'fp-indL', fn: 'indL' }, { cls: 'fp-indR', fn: 'indR' },
     { cls: 'fp-cornL', fn: 'cornL' }, { cls: 'fp-cornR', fn: 'cornR' },
-    { cls: 'fp-parkL', fn: 'parkL' }, { cls: 'fp-parkR', fn: 'parkR' },
 ];
 
 const CarView = {
@@ -60,10 +59,16 @@ const CarView = {
         const rear = el('div', { className: 'rcar' },
             el('div', { className: 'rcar-floor' }),
             el('img', { className: 'rear-base', src: 'car/rear-base.webp', alt: '' }),
-            el('img', { className: 'rear-light', src: 'car/rear-light.webp', alt: '' }),
+            // the tail strips' emission per side (rear view: the viewer's left is the car's left),
+            // each twice - a wide-blurred bloom under the sharp strip, so the light spills onto
+            // the bumper the way a real lamp does instead of stopping at the lens edge
+            el('img', { className: 'rear-bloom', src: 'car/rear-light-l.webp', alt: '', dataset: { side: 'l' } }),
+            el('img', { className: 'rear-bloom', src: 'car/rear-light-r.webp', alt: '', dataset: { side: 'r' } }),
+            el('img', { className: 'rear-light', src: 'car/rear-light-l.webp', alt: '', dataset: { side: 'l' } }),
+            el('img', { className: 'rear-light', src: 'car/rear-light-r.webp', alt: '', dataset: { side: 'r' } }),
             ...REAR_SPOTS.map((s) => el('div', { className: 'rl ' + s.cls, dataset: { fn: s.fn } })),
             ...REAR_POOLS.map((s) => el('div', { className: 'rpool ' + s.cls, dataset: { fn: s.fn } })));
-        this.light = rear.querySelector('.rear-light');
+        this.light = rear.querySelectorAll('.rear-light,.rear-bloom');
         const front = el('div', { className: 'fcar' },
             el('div', { className: 'fcar-floor' }),
             el('img', { className: 'front-base', src: 'car/front-base.webp', alt: '' }),
@@ -75,7 +80,7 @@ const CarView = {
             ...FRONT_POOLS.map((s) => el('div', { className: 'fpool ' + s.cls, dataset: { fn: s.fn } })));
         const plusLighter = window.CSS && CSS.supports && CSS.supports('mix-blend-mode', 'plus-lighter');
         if (!plusLighter) {
-            this.light.style.mixBlendMode = 'screen';
+            rear.querySelectorAll('.rear-light,.rear-bloom').forEach((n) => { n.style.mixBlendMode = 'screen'; });
             front.querySelectorAll('.front-drl').forEach((n) => { n.style.mixBlendMode = 'screen'; });
         }
         root.replaceChildren(
@@ -101,8 +106,15 @@ const CarView = {
         });
         // the painted rear: the glow spots and floor pools
         this.rear.querySelectorAll('[data-fn]').forEach((n) => { n.style.opacity = this.lamps[n.dataset.fn] ? 1 : 0; });
-        // the tail strips are the painting's own emission: parking lamps dim, brake / ess full
-        this.light.style.opacity = this.lamps.brake || this.lamps.ess ? 1 : (this.lamps.parkL || this.lamps.parkR) ? 0.42 : 0;
+        // the tail strips are the painting's own emission, side by side: the chase really
+        // alternates (parkL lights the left strip only), brake / ess blast both at full;
+        // the bloom copy under each strip carries the glow out onto the bumper
+        const full = this.lamps.brake || this.lamps.ess;
+        const vis = { l: full ? 1 : this.lamps.parkL ? 0.42 : 0, r: full ? 1 : this.lamps.parkR ? 0.42 : 0 };
+        this.rear.querySelectorAll('.rear-light,.rear-bloom').forEach((n) => {
+            const v = vis[n.dataset.side];
+            n.style.opacity = n.className === 'rear-bloom' ? Math.min(1, v * 1.25) : v;
+        });
     },
 };
 export default CarView;

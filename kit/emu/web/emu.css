@@ -70,6 +70,7 @@ body[data-dock="bottom"] #log { flex: 1 1 0px; min-height: 260px; max-height: no
 #carstrip .rcar { position: absolute; inset: 0; }
 #carstrip .rcar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 #carstrip .rear-light { mix-blend-mode: plus-lighter; opacity: 0; transition: opacity 90ms linear; }
+#carstrip .rear-bloom { mix-blend-mode: plus-lighter; opacity: 0; transition: opacity 90ms linear; filter: blur(9px) brightness(1.35) saturate(1.15); }
 #carstrip .rcar-floor { position: absolute; left: 8%; right: 8%; top: 82%; height: 16%; background: radial-gradient(ellipse at center, #000a 0%, transparent 70%); }
 #carstrip .rl { position: absolute; pointer-events: none; opacity: 0; transition: opacity 80ms linear; mix-blend-mode: screen; }
 #carstrip .rl-indL { left: 7%; top: 37%; width: 13%; height: 10%; background: radial-gradient(ellipse at center, #ffb340f0 0%, #ff9c2066 45%, transparent 72%); }
