@@ -10,6 +10,7 @@ const { THEMES, color } = require('./hud_themes');
 
 const artwork = new Map();
 const textSheets = new Map();
+let mapPreviewId = null;
 const { expandedPanels } = require('./panel_art');
 let next = 0x48510000;
 
@@ -61,6 +62,47 @@ function drawTextSheet(cv, entries, px, py, scale, sheetKey) {
     cv.image(sheet.id, px + x * scale, py + y * scale, w * scale, h * scale);
 }
 
+// The preview uses the same contour as the live map mask. Keep the map content
+// behind the dial artwork so its edge disappears naturally under the blade.
+function mapPreview() {
+    if (mapPreviewId !== null) return mapPreviewId;
+    const x0 = 82, y0 = 112, w = 530, h = 436;
+    const pixels = Buffer.alloc(w * h * 4);
+    const contour = contours.left;
+    let segment = 0;
+    const clamp = value => Math.max(0, Math.min(1, value));
+    const ease = value => { const t = clamp(value); return t * t * (3 - 2 * t); };
+    for (let row = 0; row < h; row++) {
+        const y = y0 + row;
+        while (segment < contour.length - 2 && contour[segment + 1][0] <= y) segment++;
+        const a = contour[segment], b = contour[segment + 1];
+        const t = clamp((y - a[0]) / (b[0] - a[0]));
+        const min = a[1] + (b[1] - a[1]) * t;
+        const max = a[2] + (b[2] - a[2]) * t;
+        const vertical = ease((y - y0) / 5) * ease((y0 + h - 1 - y) / 5);
+        for (let col = 0; col < w; col++) {
+            const x = x0 + col;
+            const alpha = vertical * ease((x - min) / 5) * ease((max - 1 - x) / 5);
+            if (!alpha) continue;
+            const roadX = 330 + 30 * Math.sin(y / 92);
+            const crossY = 280 + 12 * Math.sin(x / 65);
+            const mainRoad = Math.abs(x - roadX) < 2.2;
+            const crossRoad = Math.abs(y - crossY) < 1.5;
+            const sideRoad = Math.abs(x - (175 + 18 * Math.sin(y / 77))) < 1;
+            const route = Math.abs(x - roadX) < 1.4 && y > 320;
+            const road = mainRoad || crossRoad || sideRoad;
+            const i = (row * w + col) * 4;
+            pixels[i] = route ? 58 : road ? 79 : 20;
+            pixels[i + 1] = route ? 169 : road ? 95 : 27;
+            pixels[i + 2] = route ? 211 : road ? 106 : 37;
+            pixels[i + 3] = Math.round(alpha * 255);
+        }
+    }
+    mapPreviewId = next++;
+    setImage(mapPreviewId, w, h, pixels);
+    return mapPreviewId;
+}
+
 function draw(cv, hud, x, y, width, height, speed, side, sport, map, category, options) {
     if (width <= 0 || height <= 0) return;
     const layout = data.json('layouts/m340.json');
@@ -79,15 +121,14 @@ function draw(cv, hud, x, y, width, height, speed, side, sport, map, category, o
         tileX += tile.w * scale;
     }
     if (sport) {
-        drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed, options);
-        const contour = contours[map];
-        if (contour) {
-            // The preview indicates the viewport: the contour inset by half the mask's feather.
-            const trace = contour.map(([y, l]) => [px + (l + 8) * scale, py + y * scale]);
-            trace.push(...contour.slice().reverse().map(([y, l, r]) => [px + (r - 8) * scale, py + y * scale]), trace[0]);
+        drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed,
+            { ...options, mapPreview: map === 'left' });
+        if (map === 'center') {
+            const contour = contours.center;
+            const trace = contour.map(([y, l]) => [px + (l + 19) * scale, py + y * scale]);
+            trace.push(...contour.slice().reverse().map(([y, l, r]) =>
+                [px + (r - 19) * scale, py + y * scale]), trace[0]);
             cv.polyline(trace, 1, '#718096');
-            if (map === 'left') cv.text('Waze Map', px + 350 * scale, py + 344 * scale, 16, '#bdc6d3',
-                { align: 'center', literal: true });
         }
     }
     if (map && !sport) {
@@ -130,7 +171,7 @@ function drawShiftLights(cv, x, y, scale, w, h, { yellow, red, critical, segment
 }
 
 function drawSport(cv, hud, widgets, px, py, scale, side, category, converted,
-    { rightSide, drivingSample, lightPreview, livePanels } = {}) {
+    { rightSide, drivingSample, lightPreview, livePanels, mapPreview: showMap } = {}) {
     const selected = category === 'general' ? 'fuelConsumption' : side;
     const fuel = selected === 'fuelConsumption';
     const engine = category === 'engine';
@@ -196,7 +237,11 @@ function drawSport(cv, hud, widgets, px, py, scale, side, category, converted,
             return;
         }
         const id = widget.type === 'artwork' ? art(widget) : null;
-        if (id !== null) cv.image(id, left, top, sw, sh);
+        if (id !== null) {
+            cv.image(id, left, top, sw, sh);
+            if (showMap && widget.id === 'm340_photo')
+                cv.image(mapPreview(), px + 82 * scale, py + 112 * scale, 530 * scale, 436 * scale);
+        }
         else if (widget.type === 'fill') cv.fillRect(left, top, Math.max(1, sw), Math.max(1, sh), '#64686e');
         else if (widget.type === 'mShiftLights') drawShiftLights(cv, left, top, scale, widget.w, widget.h, lightPreview);
         else if (widget.type === 'segbar') {

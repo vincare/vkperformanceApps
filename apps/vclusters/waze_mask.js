@@ -73,7 +73,7 @@ function mask(base, widget, rect, position) {
     const center = position === 'center';
     // The left window's feather is tighter: the driver asked for the map filling the panel,
     // a small inset inside the inner edge (the silver outline sits further out anyway).
-    const featherX = center ? 38 : 16, featherTop = center ? 27 : 14, featherBottom = center ? 32 : 14;
+    const featherX = center ? 38 : 5, featherTop = center ? 27 : 5, featherBottom = center ? 32 : 5;
     const shadow = center ? Array.from({ length: width }, (_, col) => Math.exp(-Math.pow((left + col - 1000) / 136, 2))) : null;
     let segment = 0;
     for (let y = top; y < top + height; y++) {
