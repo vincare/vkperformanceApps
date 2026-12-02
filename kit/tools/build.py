@@ -208,6 +208,34 @@ def fetch_assets(adir, assets):
     return downloaded
 
 
+def fetch_store_packs(adir, src, packs):
+    """Use checksum-verified artwork packs directly in Store builds.
+
+    This avoids writing every source PNG and then writing its packed copy;
+    the Store has a 200 MiB total build-write budget.
+    """
+    import hashlib, urllib.request
+    for item in packs:
+        name = item['file']
+        if os.path.basename(name) != name or not name.endswith('.pack'):
+            raise SystemExit('Invalid Store pack name: ' + name)
+        out = os.path.join(src, 'javascript', name)
+        local = os.path.join(adir, name)
+        digest = hashlib.sha256()
+        print('  fetching Store pack ' + name)
+        with (open(local, 'rb') if os.path.isfile(local) else urllib.request.urlopen(item['url'], timeout=300)) as stream:
+            with open(out, 'wb') as dst:
+                while True:
+                    chunk = stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    dst.write(chunk)
+        if digest.hexdigest() != item['sha256']:
+            os.remove(out)
+            raise SystemExit(name + ': download does not match its SHA-256')
+
+
 def build_ui(spec, language='en', hmi='ID7'):
     """screens/settings -> (application.xml, uiDescription.json, strings, screen meta) for hmi 'ID7' or 'ID8'
     (the same ids and names on both)"""
@@ -651,7 +679,9 @@ def build(app_id, language='en', preview_only=False, store_package=False, previe
     json.dump({'rhmiLoadingEnabled': True, 'entryPointLoadingEnabled': True, 'settings': {app_id: spec.get('config', {})}},
               open(os.path.join(src, 'config', 'base.json'), 'w', encoding='utf-8', newline='\n'), indent=2)
     # app code
-    fetched_assets = fetch_assets(adir, spec.get('assets', []))
+    store_packs = spec.get('storePacks', []) if store_package else []
+    packed_folders = {item['file'][:-5] for item in store_packs}
+    fetched_assets = [] if store_packs else fetch_assets(adir, spec.get('assets', []))
     for f in os.listdir(adir):
         if f.endswith('.js'):
             shutil.copy(os.path.join(adir, f), os.path.join(src, 'javascript', 'app.js' if f == 'main.js' else f))
@@ -659,6 +689,8 @@ def build(app_id, language='en', preview_only=False, store_package=False, previe
             # files the app reads as they are (doom: the game as WebAssembly, its data, its licences)
             shutil.copy(os.path.join(adir, f), os.path.join(src, 'javascript', f))
         elif os.path.isdir(os.path.join(adir, f)):
+            if f in packed_folders:
+                continue
             # data folders go along as one compressed file, read with kit/runtime/pack.js
             # (e.g. dtc_scanner/dtc_db, the fault text database -> dtc_db.pack)
             raw, size, _ = pack_data.pack(os.path.join(adir, f), os.path.join(src, 'javascript', f + '.pack'))
@@ -667,6 +699,8 @@ def build(app_id, language='en', preview_only=False, store_package=False, previe
             # a committed pack (e.g. dtc_scanner/dtc_db.pack); a local folder of the same name replaces it
             shutil.copy(os.path.join(adir, f), os.path.join(src, 'javascript', f))
             print('  %s (committed)' % f)
+    if store_packs:
+        fetch_store_packs(adir, src, store_packs)
     if store_package and fetched_assets:
         # All folders have been embedded in source/*.pack. MGU Store builds
         # run in a throwaway checkout, so drop only files fetched by this build

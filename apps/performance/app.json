@@ -4,8 +4,20 @@
   "backBtnX": 21,
   "sideTitle": false,
   "description": "Live engine monitor, ENGINE CONFIG with exhaust and ROM-gated BM3 burble controls, DYNO RUN estimates, and DRAG RUN timers",
-  "version": "0.6.93",
+  "version": "0.6.94",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
+  "storePacks": [
+    {
+      "file": "assets.pack",
+      "url": "https://raw.githubusercontent.com/vincare/vkperformanceApps/dcb1c68b310c53b8ce7067458512da86a5ec5b00/apps/performance/assets.pack",
+      "sha256": "7933fa36a6fea1a738185abcc2f774b9ba6a9e0fbbfe200cecdb3111e9cdfd5b"
+    },
+    {
+      "file": "designs.pack",
+      "url": "https://raw.githubusercontent.com/vincare/vkperformanceApps/dcb1c68b310c53b8ce7067458512da86a5ec5b00/apps/performance/designs.pack",
+      "sha256": "228fa82af1851a95ea0e8f34240bd734158b001907ead8adc6edf6186ff866cd"
+    }
+  ],
   "assets": [
     {
       "file": "assets/car-models/M340i_Black.png",
