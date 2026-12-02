@@ -2,14 +2,14 @@
   "id": "vclusters",
   "hideBackBtn": true,
   "sideTitle": false,
-  "title": "VClusters",
-  "description": "VClusters: a BMW M3/M4 G80/G82-inspired digital instrument cluster with twin 0–8 rev blades, central gear and speed, M setup rows, side gauges, and the existing live vehicle data.",
-  "version": "1.1.92",
+  "title": "MView",
+  "description": "MView: a BMW M3/M4 G80/G82-inspired digital instrument cluster with twin 0–8 rev blades, central gear and speed, M setup rows, side gauges, and live vehicle data.",
+  "version": "1.1.93",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "loggingId": "VCL1",
   "autostart": true,
   "internet": true,
-  "iconGlyph": "VCL",
+  "iconGlyph": "MV",
   "mguHmi": [
     "ID7",
     "ID8"

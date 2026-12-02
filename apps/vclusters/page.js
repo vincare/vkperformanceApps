@@ -842,7 +842,7 @@ class Page {
         const buttonY = panelBottom - 46, firstRow = top + 100, rowHeight = 29, size = 22;
         const pageSize = Math.max(1, Math.floor((buttonY - firstRow - 12) / rowHeight) + 1);
         this.refreshDiagnostics();
-        const version = 'VClusters ' + this.ctx.spec.version;
+        const version = 'MView ' + this.ctx.spec.version;
         cv.text(version, x, top + 30, 24, menuStyle.text, font);
         cv.text(this.hud ? this.hud.statusText() : 'Cluster failed to start', x, top + 57, size, menuStyle.secondary, font);
 
@@ -860,8 +860,8 @@ class Page {
             cv.text(row.text, x, firstRow + i * rowHeight, size, row.continued ? '#b4becd' : '#f1f3f7', font);
         });
         if (!visible.length || this.logError) {
-            const message = this.logError === 'clear' ? 'Could not clear the VClusters logs.'
-                : this.logError ? 'Could not read the VClusters logs.'
+            const message = this.logError === 'clear' ? 'Could not clear the MView logs.'
+                : this.logError ? 'Could not read the MView logs.'
                 : this.logsCleared ? 'Logs cleared.'
                     : filter === 'bc' ? 'No BC button messages.' : filter === 'model' ? 'No BMW model messages.' : 'No log entries.';
             const y = this.logError && visible.length ? top + 51 : firstRow;
@@ -1212,7 +1212,7 @@ class Page {
             left: 'Choose what appears in the left display area.',
             center: central === 'off' ? 'Turn off the Waze map.'
                 : central === 'waze' ? (sport ? 'Show Waze in the center of M-TRACK.' : 'Choose Map view in the original BMW cluster.')
-                    : 'BMW visualization is unavailable in VClusters.',
+                    : 'BMW visualization is unavailable in MView.',
         };
         const description = section === 'left' && side === 'waze' ? 'Show the live Waze map in the left display area.'
             : section === 'left' && side === 'oemNavi' ? 'Show BMW\'s own navigation map in the left display area (experimental: depends on what the car draws there).'
