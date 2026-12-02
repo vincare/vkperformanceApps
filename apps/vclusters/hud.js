@@ -3883,11 +3883,12 @@ class HudApp {
             else v = target + (off0 + slope * t) * Math.exp(-rate * t);
             keys.push([t, Math.round(v * 4096) / 4096]);
         }
-        let sig = '';
-        for (let i = 0; i < keys.length; i++) sig += keys[i][1] + ',';
-        if (!snap && sig === g.sentKeys) return;
-        if (!snap && g.sentAt && now - g.sentAt < 33) return;   // fresh keys are already playing ahead
-        g.sentKeys = sig;
+        // The renderer continues a submitted animation on its own. Replacing it
+        // every other JS tick restarts that motion even when the sensor has not
+        // supplied a new value, making an otherwise smooth scale look stepped.
+        if (!snap && target === g.sentTarget) return;
+        if (!snap && g.sentAt && now - g.sentAt < 33) return;
+        g.sentTarget = target;
         g.sentAt = now;
         g.animId = x.c.animate(x.ref, { anim: g.animId, property: 'uniform', name: name, keys: keys, interp: 'linear' });
     }
@@ -4278,7 +4279,12 @@ class HudApp {
             const photo = w.finish === 'photo';
             const rpm = photo ? this.rpmMeasured : this._raw('rpm');
             let rp = rpm;
-            if (photo) rp = this._rpmPredict(rpm, now);
+            if (photo && (force || this.car.rpmAt !== x.rpmAnimSampleAt || rpm !== x.rpmAnimRaw)) {
+                x.rpmAnimSampleAt = this.car.rpmAt;
+                x.rpmAnimRaw = rpm;
+                x.rpmAnimTarget = this._rpmPredict(rpm, now);
+            }
+            if (photo) rp = x.rpmAnimTarget;
             const v = isNum(rp) ? Math.min(1, Math.max(0, rp / (w.max || 8000))) : 0;
             if (photo) {
                 const ms = (this.gaugeCadence.rpm || {}).ms || MTRACK_DEFAULT_SAMPLE_MS;

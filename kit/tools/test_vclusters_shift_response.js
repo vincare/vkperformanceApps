@@ -75,3 +75,11 @@ state.program = 'M';
 assert.strictEqual(hud._token('driveStage'), 'M', 'manual mode keeps M');
 state.stage = 'P';
 assert.strictEqual(hud._token('driveStage'), 'P', 'park stays P');
+
+const animations = [];
+const gauge = { c: { animate: (_ref, options) => { animations.push(options); return 1; } }, ref: 1 };
+hud._animGauge(gauge, 'u_value', 0.4, 1000, 110, false);
+hud._animGauge(gauge, 'u_value', 0.4, 1100, 110, false);
+assert.strictEqual(animations.length, 1, 'unchanged RPM does not restart an animation already running in the renderer');
+hud._animGauge(gauge, 'u_value', 0.5, 1200, 110, false);
+assert.strictEqual(animations.length, 2, 'a new RPM target replaces the animation promptly');
