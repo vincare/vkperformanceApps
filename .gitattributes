@@ -10,3 +10,6 @@ kit/renderd/prebuilt/mgu-renderd binary
 # PERFORMANCE art stays in GitHub but is fetched and checksum-verified during the Store build.
 apps/performance/assets/** export-ignore
 apps/performance/designs/**/*.png export-ignore
+
+# Store source archives need only build inputs, not documentation screenshots/videos.
+docs/media/** export-ignore
