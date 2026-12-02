@@ -10,7 +10,7 @@ const { THEMES, color } = require('./hud_themes');
 
 const artwork = new Map();
 const textSheets = new Map();
-let mapPreviewId = null;
+const mapPreviewIds = new Map();
 const { expandedPanels } = require('./panel_art');
 let next = 0x48510000;
 
@@ -64,8 +64,8 @@ function drawTextSheet(cv, entries, px, py, scale, sheetKey) {
 
 // The preview uses the same contour as the live map mask. Keep the map content
 // behind the dial artwork so its edge disappears naturally under the blade.
-function mapPreview() {
-    if (mapPreviewId !== null) return mapPreviewId;
+function mapPreview(kind) {
+    if (mapPreviewIds.has(kind)) return mapPreviewIds.get(kind);
     const x0 = 82, y0 = 112, w = 530, h = 436;
     const pixels = Buffer.alloc(w * h * 4);
     const contour = contours.left;
@@ -90,7 +90,7 @@ function mapPreview() {
             const mainRoad = Math.abs(x - roadX) < 2.2;
             const crossRoad = Math.abs(y - crossY) < 1.5;
             const sideRoad = Math.abs(x - (175 + 18 * Math.sin(y / 77))) < 1;
-            const route = Math.abs(x - roadX) < 1.4 && y > 320;
+            const route = kind === 'waze' && Math.abs(x - roadX) < 1.4 && y > 320;
             const road = mainRoad || crossRoad || sideRoad;
             const i = (row * w + col) * 4;
             pixels[i] = route ? 58 : road ? 79 : 20;
@@ -99,9 +99,10 @@ function mapPreview() {
             pixels[i + 3] = Math.round(alpha * 255);
         }
     }
-    mapPreviewId = next++;
-    setImage(mapPreviewId, w, h, pixels);
-    return mapPreviewId;
+    const id = next++;
+    setImage(id, w, h, pixels);
+    mapPreviewIds.set(kind, id);
+    return id;
 }
 
 function draw(cv, hud, x, y, width, height, speed, side, sport, map, category, options) {
@@ -123,7 +124,7 @@ function draw(cv, hud, x, y, width, height, speed, side, sport, map, category, o
     }
     if (sport) {
         drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed,
-            { ...options, mapPreview: map === 'left' });
+            { ...options, mapPreview: map === 'left' ? 'waze' : map === 'oemLeft' ? 'oem' : null });
         if (map === 'center') {
             const contour = contours.center;
             const trace = contour.map(([y, l]) => [px + (l + 19) * scale, py + y * scale]);
@@ -241,7 +242,7 @@ function drawSport(cv, hud, widgets, px, py, scale, side, category, converted,
         if (id !== null) {
             cv.image(id, left, top, sw, sh);
             if (showMap && widget.id === 'm340_photo')
-                cv.image(mapPreview(), px + 82 * scale, py + 112 * scale, 530 * scale, 436 * scale);
+                cv.image(mapPreview(showMap), px + 82 * scale, py + 112 * scale, 530 * scale, 436 * scale);
         }
         else if (widget.type === 'fill') cv.fillRect(left, top, Math.max(1, sw), Math.max(1, sh), '#64686e');
         else if (widget.type === 'mShiftLights') drawShiftLights(cv, left, top, scale, widget.w, widget.h, lightPreview);

@@ -1244,7 +1244,9 @@ class Page {
         let mapPreview = null;
         if (menu && !shiftPage) {
             mapPreview = previewSport
-                ? section === 'center' && option === 'waze' ? 'center' : side === 'waze' ? 'left' : central === 'waze' ? 'center' : null
+                ? section === 'center' && option === 'waze' ? 'center'
+                    : side === 'waze' ? 'left' : side === 'oemNavi' ? 'oemLeft'
+                        : central === 'waze' ? 'center' : null
                 : central === 'waze';
         }
         const drivingSample = !!menu && previewSport;
