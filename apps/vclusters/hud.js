@@ -3711,10 +3711,13 @@ class HudApp {
         if (now - perf.since >= 10000) {
             if (this.activeName === 'm340') this.log.info('gauge timing: ticks=' + perf.ticks +
                 ' late=' + perf.late + ' maxTickGap=' + perf.maxGap + 'ms rpmSamples=' + perf.samples +
-                ' maxRpmGap=' + perf.maxSampleGap + 'ms blockedTicks=' + perf.blocked);
+                ' maxRpmGap=' + perf.maxSampleGap + 'ms blockedTicks=' + perf.blocked +
+                ' maxGaugeWork=' + Math.round(perf.maxWork || 0) + 'ms slowGaugeTicks=' + (perf.slowWork || 0));
             this.gaugePerf = { since: now, ticks: 0, late: 0, maxGap: 0, lastTick: now,
-                samples: 0, maxSampleGap: 0, lastSample: perf.lastSample, blocked: 0 };
+                samples: 0, maxSampleGap: 0, lastSample: perf.lastSample, blocked: 0,
+                maxWork: 0, slowWork: 0 };
         }
+        const workStart = process.uptime() * 1000;
         this._smoothRpm(now);
         if (!this.client.ready) return;
         // Keep the 60 Hz position updates independent of text rasterization,
@@ -3724,7 +3727,13 @@ class HudApp {
             this.widgets.forEach(x => {
                 if (this._motionGauge(x.w)) this._guard('widget ' + x.w.id, () => this._update(x, now, false));
             });
-        } finally { this.clients.forEach(c => c.endGaugeFrame()); }
+        } finally {
+            this.clients.forEach(c => c.endGaugeFrame());
+            const spent = process.uptime() * 1000 - workStart;
+            const current = this.gaugePerf;
+            current.maxWork = Math.max(current.maxWork || 0, spent);
+            if (spent > 8) current.slowWork = (current.slowWork || 0) + 1;
+        }
     }
 
     _tick() {
@@ -3789,7 +3798,9 @@ class HudApp {
     _liveGauge(x, name, target, now, ms, snap) {
         const g = x.gauge || (x.gauge = { position: target, speed: 0, at: now });
         const previous = g.position;
-        const dt = Math.max(0, Math.min(50, now - g.at));
+        // Use the full elapsed time after a missed timer slot. A 50 ms cap made
+        // the needle fall behind and visibly catch up over several later frames.
+        const dt = Math.max(0, Math.min(150, now - g.at));
         g.at = now;
         const offset = previous - target;
         if (snap) g.snapUntil = now + 120;

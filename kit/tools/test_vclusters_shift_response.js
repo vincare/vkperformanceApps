@@ -103,3 +103,9 @@ hud.car.rpmAt = 3050;
 assert.strictEqual(hud._rpmPredict(2600, 3060), 2600, 'the first post-shift RPM is used immediately');
 hud.car.rpmAt = 3150;
 assert(hud._rpmPredict(2500, 3166) < 2500, 'new post-shift samples restore prediction without a fixed delay');
+
+const delayed = [];
+const delayedGauge = { c: { uniform: (_ref, _name, values) => delayed.push(values[0]) }, ref: 3 };
+hud._animGauge(delayedGauge, 'u_value', 0.2, 4000, 110, false);
+hud._animGauge(delayedGauge, 'u_value', 0.8, 4096, 110, false);
+assert(delayed[1] > 0.65 && delayed[1] < 0.8, 'a missed timer slot advances the needle by its full elapsed time');
