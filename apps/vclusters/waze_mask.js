@@ -58,7 +58,13 @@ function smoothContour(rows, step) {
 
 const contours = {
     center: smoothContour(traced.center, 6),
-    left: smoothContour(traced.left, 6),
+    // At the crown the traced edge touched the bright panel outline. Ease it
+    // eight pixels inward so the visible gap matches the sides and lower edge.
+    left: smoothContour(traced.left.map(([y, min, max]) => {
+        const t = Math.max(0, Math.min(1, (y - 112) / 208));
+        const easing = t * t * (3 - 2 * t);
+        return [y + 8 * (1 - easing), min, max];
+    }), 6),
 };
 
 function smooth(start, end, value) {
@@ -77,6 +83,7 @@ function mask(base, widget, rect, position) {
     const shadow = center ? Array.from({ length: width }, (_, col) => Math.exp(-Math.pow((left + col - 1000) / 136, 2))) : null;
     let segment = 0;
     for (let y = top; y < top + height; y++) {
+        if (y < contour[0][0] || y >= contour[contour.length - 1][0]) continue;
         while (segment < contour.length - 2 && contour[segment + 1][0] <= y) segment++;
         const a = contour[segment], b = contour[segment + 1];
         const t = (y - a[0]) / (b[0] - a[0]);

@@ -74,6 +74,7 @@ function mapPreview() {
     const ease = value => { const t = clamp(value); return t * t * (3 - 2 * t); };
     for (let row = 0; row < h; row++) {
         const y = y0 + row;
+        if (y < contour[0][0] || y >= contour[contour.length - 1][0]) continue;
         while (segment < contour.length - 2 && contour[segment + 1][0] <= y) segment++;
         const a = contour[segment], b = contour[segment + 1];
         const t = clamp((y - a[0]) / (b[0] - a[0]));
