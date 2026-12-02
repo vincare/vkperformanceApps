@@ -222,7 +222,11 @@ class Page {
 
     /* ---------- settings ---------- */
     get(k) { return this.hud.setting(k); }
-    set(k, v) { if (this.ctx.settings.get(k) !== v) this.ctx.settings.set(k, v); this.kick(); }
+    set(k, v) {
+        if (v === 'oemNavi') return; // No OEM map frames are available to this app yet.
+        if (this.ctx.settings.get(k) !== v) this.ctx.settings.set(k, v);
+        this.kick();
+    }
     item(k) { return this.ctx.settings.item(k); }
     optLabel(k, v) {
         const s = this.item(k), o = s && (s.options || []).find((x) => x[0] === v);
@@ -1100,7 +1104,7 @@ class Page {
         const row = (id, y, height, label, opts, run) => {
             const selected = this.ctx.display && this.ctx.display.focusKey === 'tgt:view:' + id;
             const highlighted = selected || (!menu && id === 'configure' && focus !== 'shiftLights');
-            menuStyle.row(cv, x, y, width, height, highlighted, true);
+            menuStyle.row(cv, x, y, width, height, highlighted && !opts.disabled, !opts.disabled);
             let tx = x + 21;
             const mid = y + height / 2;
             if (opts.check !== undefined) {
@@ -1112,8 +1116,10 @@ class Page {
                 tx += 38;
             }
             cv.text(label, tx, mid + (opts.sub ? -5 : 10), SETTINGS_LABEL, menuStyle.text, menuStyle.font);
-            if (opts.sub) cv.text(opts.sub, tx, mid + 22, SETTINGS_SUMMARY, menuStyle.secondary, menuStyle.font);
+            if (opts.sub) cv.text(opts.sub, tx, mid + 22, SETTINGS_SUMMARY,
+                opts.subColor || menuStyle.secondary, menuStyle.font);
             if (opts.value) menuStyle.profileValue(cv, x + width - 165, mid - 20, 142, opts.value);
+            if (opts.disabled) return;
             cv.target(x, y, width, height, () => {
                 if (this.ctx.display) this.ctx.display.focusKey = 'tgt:view:' + id;
                 run();
@@ -1178,7 +1184,10 @@ class Page {
             this.menuRows(cv, 'view:' + key, options.map(([id]) => 'tgt:view:option:' + id),
                 x, top, width, panelHeight, (i, y, height) => {
                 const [id, label] = options[i];
-                row('option:' + id, y, height, label, { radio: id === selected }, () => {
+                const unavailable = id === 'oemNavi';
+                row('option:' + id, y, height, label,
+                    { radio: !unavailable && id === selected, disabled: unavailable,
+                        sub: unavailable ? 'Currently Unavailable' : null, subColor: '#e44858' }, () => {
                     this.set(key, id);
                     if (menu === 'profile') this.openViewMenu('configure', 'profile');
                 });
@@ -1640,8 +1649,10 @@ class Page {
             cv.arc(x + 34, y + rh / 2, 10, 12, 0, 360, sel ? C.blueHi : C.dim);
             if (sel) cv.circle(x + 34, y + rh / 2, 6, C.blue);
             cv.text(o[1], x + 62, y + rh / 2 - 4, 20, sel ? '#ffffff' : C.text, { font: sel ? 'bold' : 'label', literal: true });
-            cv.text(DESC[o[0]] || '', x + 62, y + rh / 2 + 18, 14, C.dim, { literal: true });
-            cv.target(x, y, w, rh, () => { this.set('leftSide', o[0]); }, 'left:' + o[0], 14);
+            const unavailable = o[0] === 'oemNavi';
+            cv.text(unavailable ? 'Currently Unavailable' : DESC[o[0]] || '',
+                x + 62, y + rh / 2 + 18, 14, unavailable ? '#e44858' : C.dim, { literal: true });
+            if (!unavailable) cv.target(x, y, w, rh, () => { this.set('leftSide', o[0]); }, 'left:' + o[0], 14);
         });
         note(cv, CX + w + 28, 150, [
             'Shown in the cluster\'s left panel,',

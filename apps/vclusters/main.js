@@ -31,6 +31,10 @@ function getDiagnosticsUpload(ctx) {
 function startHud(ctx) {
     try {
         const settings = ctx.settings;
+        // A saved choice from an earlier version must not reopen an empty OEM map window.
+        for (const key of ['leftSide', 'viewLeftsport']) {
+            if (settings.get(key) === 'oemNavi') settings.set(key, 'none');
+        }
         const legacyLeft = settings.get('leftSide');
         const defaultLeft = settings.item('leftSide').options.some(([id]) => id === legacyLeft) ? legacyLeft : 'none';
         // Preserve the previous shared selection on first use of each independent profile.
