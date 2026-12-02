@@ -4,12 +4,12 @@
 const traced = {
     center: [[140, 738, 1182], [209, 697, 1223], [290, 686, 1234], [447, 686, 1234],
         [526, 697, 1223], [588, 724, 1196]],
-    /* The real panel is slightly sheared in the corners; a traced copy reads as sloppy next to the
-       blade. So the window is symmetric by construction around y 340: for every mirrored pair of rows
-       the conservative measured inner edge (never outside the true panel), inset from the silver lines. */
-    left: [[140, 293, 540], [148, 293, 540], [180, 227, 526], [212, 177, 514], [244, 138, 504],
-        [276, 115, 490], [308, 100, 482], [340, 91, 482], [372, 100, 482], [404, 115, 490],
-        [436, 138, 504], [468, 177, 514], [500, 227, 526], [532, 293, 540], [548, 293, 540]],
+    /* Traced from the panel as the cluster renders it (the expanded artwork, measured every 8 px
+       and verified against the black gap before the blade trim), inset a few px from the silver lines. */
+    left: [[118, 442, 590], [128, 383, 590], [136, 333, 585], [144, 307, 570], [176, 235, 553],
+        [208, 183, 528], [240, 142, 505], [272, 110, 493], [304, 91, 484], [336, 91, 480],
+        [368, 99, 483], [400, 113, 495], [432, 130, 506], [464, 150, 516], [496, 172, 527],
+        [528, 206, 540], [536, 220, 543], [548, 250, 470]],
 };
 
 /* Monotone cubic interpolation (Fritsch–Carlson): a smooth curve through every point

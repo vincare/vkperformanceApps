@@ -4,7 +4,7 @@
   "sideTitle": false,
   "title": "VClusters",
   "description": "VClusters: a BMW M3/M4 G80/G82-inspired digital instrument cluster with twin 0–8 rev blades, central gear and speed, M setup rows, side gauges, and the existing live vehicle data.",
-  "version": "1.1.78",
+  "version": "1.1.79",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "loggingId": "VCL1",
   "autostart": true,
@@ -579,11 +579,11 @@
       "options": [
         [
           "us",
-          "mph, \u00d0\u2019\u00c2\u00b0F, psi"
+          "mph, Ð’Â°F, psi"
         ],
         [
           "metric",
-          "km/h, \u00d0\u2019\u00c2\u00b0C, bar"
+          "km/h, Ð’Â°C, bar"
         ]
       ]
     },
@@ -631,11 +631,11 @@
         ],
         [
           "c",
-          "\u00d0\u2019\u00c2\u00b0C"
+          "Ð’Â°C"
         ],
         [
           "f",
-          "\u00d0\u2019\u00c2\u00b0F"
+          "Ð’Â°F"
         ]
       ]
     },
@@ -1191,7 +1191,7 @@
       "key": "warnOil",
       "label": "Oil temperature warning",
       "type": "number",
-      "unit": "\u00d0\u2019\u00c2\u00b0C",
+      "unit": "Ð’Â°C",
       "default": 130,
       "steps": [
         0,
@@ -1210,7 +1210,7 @@
       "key": "warnCoolant",
       "label": "Coolant temperature warning",
       "type": "number",
-      "unit": "\u00d0\u2019\u00c2\u00b0C",
+      "unit": "Ð’Â°C",
       "default": 115,
       "steps": [
         0,
