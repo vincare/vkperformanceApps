@@ -84,6 +84,10 @@ hud._animGauge(gauge, 'u_value', 0.5, 1032, 110, false);
 assert.strictEqual(positions.length, 3, 'moving RPM is sent on consecutive gauge ticks');
 assert(positions[1] > positions[0] && positions[1] < 0.5, 'the RPM scale moves smoothly toward the new reading');
 assert(positions[2] > positions[1], 'motion continues between sensor samples');
+hud._animGauge(gauge, 'u_value', 0.5, 1048, 110, false);
+hud._animGauge(gauge, 'u_value', 0.5, 1064, 110, false);
+hud._animGauge(gauge, 'u_value', 0.5, 1080, 110, false);
+assert(positions[5] > 0.485, 'normal tracking settles before the next typical RPM sample');
 
 const shiftPositions = [];
 const shiftGauge = { c: { uniform: (_ref, _name, values) => shiftPositions.push(values[0]) }, ref: 2 };
@@ -95,6 +99,7 @@ assert(shiftPositions[2] < shiftPositions[1], 'the fast shift sweep continues on
 hud._animGauge(shiftGauge, 'u_value', 0.3, 2048, 110, false);
 hud._animGauge(shiftGauge, 'u_value', 0.3, 2064, 110, false);
 assert(shiftPositions[4] < 0.32, 'the shift scale reaches the new RPM within four 60 Hz frames');
+assert(shiftPositions[4] > 0.3, 'the shift response remains a continuous sweep');
 
 hud.gaugeShiftAt = 3000;
 hud.rpmPredHist = [];
