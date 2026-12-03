@@ -51,6 +51,7 @@ const PAGE = { w: 1600, h: 520 };
 const PAGER = ['BTN_PAGE', 'BTN_PREV'];
 // px between the header (and the screen's bottom) and a page with no bar under it
 const PAGE_GAP = 6;
+const STARTUP_LABEL_DELAY_MS = 180;
 
 /* HMI geometry on the 1920 x 720 centre display (measured on the unit's HMI) */
 const HMI7 = {
@@ -122,7 +123,12 @@ class Display {
         this.ui.onVisible((name, v) => {
             if (name === 'SETTINGS') { this._syncVisible(); if (!v) this._lost(); return; }
             if (name !== this.screen.name) return;
-            if (v && this.place && this._keepFrameOnBack()) {
+            const retained = v && this.place && this._keepFrameOnBack();
+            if (this.screen.nativeFallbackButtons && !retained) {
+                this.fallbackFrameReady = false;
+                this._hmiBar();
+            }
+            if (retained) {
                 // A matched BACK reopens the same RHMI state and uses the existing surface.
                 this.lastWords = null;
             } else if (v) {
@@ -143,6 +149,10 @@ class Display {
                 this.closeSheet();
             }
             this._syncVisible();
+            clearTimeout(this.startupLabelTimer);
+            if (v && !retained && this.screen.startupLabel && this.ui._image) {
+                this.startupLabelTimer = setTimeout(() => this._startupLabel(), STARTUP_LABEL_DELAY_MS);
+            }
         });
         if (this.ui.onFocus) this.ui.onFocus((name) => {
             if (name === this.screen.name) {
@@ -685,7 +695,8 @@ class Display {
     /** The HMI's own bar buttons: hidden where the kit runs the screen (its bar, tabs and page buttons
      *  take their place), so none shows around an HMI popup; shown for every other path. */
     _hmiBar() {
-        const hide = this.ownable() && !this.blocked;
+        const hide = (this.screen.nativeFallbackButtons && !this.fallbackFrameReady) ||
+            (this.ownable() && !this.blocked);
         if (this.hmiBarHidden === hide) return;
         this.hmiBarHidden = hide;
         (this.screen.buttons || []).forEach((b) => { if (this.ui.visible) this.ui.visible(b[0], !hide); });
@@ -824,6 +835,14 @@ class Display {
         return this.atomicFirstFrame && this.gpu && !this.blocked && (!this.gpu.ready || !this._shown());
     }
 
+    _startupLabel() {
+        if (!this._shown() || (this.gpu && this.gpu.onScreen)) return;
+        const canvas = new Canvas(PAGE.w, PAGE.h).clear('#000000');
+        canvas.text(this.screen.startupLabel, PAGE.w / 2, PAGE.h / 2 + 19, 52, '#ffffff',
+            { align: 'center', font: 'bold' });
+        this.ui._image(this.screen.graphic || this.screen.name + '_GFX', canvas);
+    }
+
     /** GPU path usable for this screen right now? */
     active(stateName) {
         return !!(this.gpu && this.gpu.ready && this.place && !this.blocked && (!stateName || stateName === this.screen.name) && this._shown());
@@ -855,6 +874,7 @@ class Display {
      */
     present(name, r, softImage) {
         if (this._waitForFirstFrame()) return Promise.resolve();
+        clearTimeout(this.startupLabelTimer);
         if (!(r instanceof Recorder)) return softImage(name, r);
         if (r.chrome && r.chrome.tabs) this.tabInfo = r.chrome.tabs;
         else if (r.tabInfo) this.tabInfo = r.tabInfo;
@@ -892,6 +912,10 @@ class Display {
             else if (this.own()) this._claimTabs(null, null);
             else this._claimTabs(r.tabRects, r);
             this._send(name, out, softImage, false);
+            if (this.screen.nativeFallbackButtons && !this.fallbackFrameReady) {
+                this.fallbackFrameReady = true;
+                this._hmiBar();
+            }
             // the HMI's own image under the renderer's surface: a plain background, once
             const t = this.theme();
             if (this.bgShown !== t.bg) {
@@ -906,7 +930,13 @@ class Display {
         if (this.ownable() && !this.blocked && this.gpu.visible === false && this.ui.isVisible(this.screen.name)) return Promise.resolve();
         const cv = new Canvas(r.w, r.h);
         play(r.words(), cv);
-        return softImage(name, cv);
+        const frame = softImage(name, cv);
+        if (!this.screen.nativeFallbackButtons || this.fallbackFrameReady) return frame;
+        return Promise.resolve(frame).then(() => {
+            if (!this._shown() || this.active()) return;
+            this.fallbackFrameReady = true;
+            this._hmiBar();
+        });
     }
 
     /** Send a frame to the renderer (skipped when identical to the last one, within a second). */

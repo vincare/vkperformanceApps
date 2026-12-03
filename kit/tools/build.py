@@ -355,8 +355,9 @@ def build_ui(spec, language='en', hmi='ID7'):
             items.append((gid, gx, gc))
             groups.append(('List', items))
             bar = []
+            initial_props = {2: 0} if scr.get('nativeFallbackButtons') else None
             for b in scr.get('buttons', []):
-                bid, bx, bc = comp('barbutton', b[0], rows=[text_row(b[0], b[1])])
+                bid, bx, bc = comp('barbutton', b[0], rows=[text_row(b[0], b[1])], extra_props=initial_props)
                 bar.append((bid, bx, bc))
             if bar and id8:
                 items += bar

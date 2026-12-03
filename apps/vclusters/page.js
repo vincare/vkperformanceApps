@@ -215,7 +215,7 @@ class Page {
             this.lastMenuStatus = status;
             this.kick();
         });
-        this.render();
+        if (!staticMenu || ctx.ui.isVisible('MAIN')) this.render();
         if (staticMenu) {
             const cards = MAIN_MENU.slice(1);
             const warmNext = () => {
@@ -312,7 +312,7 @@ class Page {
             return setting ? setting.title : group ? group.title : this.unitsSection === 'general' ? 'General Units' : 'Units';
         }
         if (this.placeholderPage === 'Modes' && this.modesSection) return MODES_PAGES[this.modesSection];
-        return this.placeholderPage || 'MViews';
+        return this.placeholderPage || this.ctx.spec.title;
     }
 
     instrumentHeader(cv) {

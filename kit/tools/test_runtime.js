@@ -126,6 +126,43 @@ test('an atomic focus change keeps the already drawn background', async () => {
     assert.strictEqual(uploads, 1, 'a real renderer loss still redraws the fallback');
 });
 
+test('startup label keeps native controls hidden until the software page is written', async () => {
+    let visibility, finishPage;
+    let mainVisible = true;
+    const buttons = [], images = [];
+    const d = new Display({
+        onVisible: fn => { visibility = fn; },
+        isVisible: name => name === 'MAIN' && mainVisible,
+        visible: (name, on) => buttons.push([name, on]),
+        _image: (name, image) => images.push([name, image]),
+    }, { info() {} }, {
+        screens: [{ name: 'MAIN', kind: 'canvas', atomicFirstFrame: true,
+            startupLabel: 'MView', nativeFallbackButtons: true, buttons: [['BTN_SETTINGS', 'All settings']] }],
+    }, { get: () => 'software', onChange() {} }, () => themes.theme());
+    try {
+        visibility('MAIN', true);
+        assert.deepStrictEqual(buttons, [['BTN_SETTINGS', false]]);
+        assert(await waitFor(() => images.length === 1), 'the loading graphic appears when the page is delayed');
+        const [name, splash] = images[0];
+        assert.strictEqual(name, 'MAIN_GFX');
+        assert.deepStrictEqual(Array.from(splash.d.slice(0, 4)), [0, 0, 0, 255]);
+        assert(splash.d.some((value, i) => i % 4 === 0 && value > 200), 'the black graphic contains the white label');
+        const frame = d.present('MAIN_GFX', d.canvas(1600, 520), () => new Promise(resolve => { finishPage = resolve; }));
+        assert.deepStrictEqual(buttons, [['BTN_SETTINGS', false]], 'the loading graphic cannot reveal the controls');
+        finishPage();
+        await frame;
+        assert.deepStrictEqual(buttons, [['BTN_SETTINGS', false], ['BTN_SETTINGS', true]]);
+        mainVisible = false;
+        visibility('MAIN', false);
+        assert.deepStrictEqual(buttons[2], ['BTN_SETTINGS', false], 'fallback controls are hidden for the next launch');
+        mainVisible = true;
+        visibility('MAIN', true);
+        await d.present('MAIN_GFX', d.canvas(1600, 520), () => Promise.resolve());
+        await sleep(220);
+        assert.strictEqual(images.length, 1, 'a page ready immediately skips the loading label');
+    } finally { clearInterval(d.keepTimer); clearTimeout(d.startupLabelTimer); }
+});
+
 test('unchanged frames: not sent again, but one a second (the renderer hides an app quiet for 3 s)', async () => {
     const t = await setup(), c = t.c;
     try {

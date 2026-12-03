@@ -40,6 +40,15 @@ for path in sorted(glob.glob(os.path.join(build.APPS, '*', 'app.json'))):
     first = ui8['containers'][str(min(ids8.values()))]['components']
     mark = [c for c in first.values() if c['name'] == build.HMI8_MARK]
     ok(len(mark) == 1 and mark[0]['properties']['Visible']['value'] == 0, app + ': hidden mark in the first state')
+    for screen in spec.get('screens', []):
+        if not screen.get('nativeFallbackButtons'):
+            continue
+        buttons = {b[0] for b in screen.get('buttons', [])}
+        for desc, ids, hmi in ((ui7, ids7, 'ID7'), (ui8, ids8, 'ID8')):
+            components = desc['containers'][str(ids[screen['name']])]['components']
+            hidden = {c['name'] for c in components.values()
+                      if c.get('properties', {}).get('Visible', {}).get('value') == 0}
+            ok(bool(buttons) and buttons <= hidden, app + ': fallback controls start hidden on ' + hmi)
     for cont in ui8['containers'].values():
         for c in cont['components'].values():
             if c['type'] == 'button':
