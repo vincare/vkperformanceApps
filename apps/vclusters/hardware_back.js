@@ -1,9 +1,11 @@
 'use strict';
 
 const FRONT_CCU = 'de.bmw.infotainment.controlelements.FrontCCU';
-const BEFORE_HIDE_MS = 2000;
-const AFTER_HIDE_MS = 1000;
+const BEFORE_HIDE_MS = 400;
+const AFTER_HIDE_MS = 400;
 const SETUP_TIMEOUT_MS = 12000;
+const REOPEN_RETRY_MS = 100;
+const REOPEN_CONFIRM_MS = 350;
 
 function pressed(value) {
     if (value && typeof value === 'object') value = value.name || value.value;
@@ -26,9 +28,10 @@ class HardwareBack {
             if (visible) {
                 if (this.hideAt) this.finishExit();
                 this.press = null;
-                clearTimeout(this.reopenTimer);
+                this.cancelReopen();
                 return;
             }
+            if (this.reopening) return;
             if (!this.setupTimer && !this.ctx.settings.get('hardwareBackButton')) {
                 this.onExit();
                 return;
@@ -71,7 +74,11 @@ class HardwareBack {
             } else this.down.delete(id);
         }
         if (!edges.length) return;
-        clearTimeout(this.reopenTimer);
+        if (this.reopening) {
+            const configured = this.ctx.settings.get('hardwareBackButton');
+            if (edges.some(id => id !== configured)) this.finishExit();
+            return;
+        }
         this.press = null;
         if (edges.length !== 1) return;
         const id = edges[0], at = Date.now();
@@ -96,23 +103,48 @@ class HardwareBack {
         this.press = null;
         this.hideAt = 0;
         clearTimeout(this.exitTimer);
-        if (!setup && !this.back()) {
-            this.onExit();
-            return true;
+        const request = this.reopening = {};
+        let changed = false;
+        if (!setup) {
+            try { changed = this.back(); }
+            catch (error) { this.ctx.log.warn('Physical BACK: ' + error); }
         }
-        // The OEM transition owns MAIN first. Reopen it only for the matched BACK event.
-        this.reopenTimer = setTimeout(() => {
-            if (!this.ctx.ui.isVisible('MAIN')) {
-                this.ctx.log.info('Physical BACK: reopening MViews' + (setup ? ' after setup' : ' one page back'));
-                const reopen = this.ctx.reopenMain || (() => this.ctx.ui.open('MAIN'));
-                Promise.resolve().then(reopen).catch(error => this.ctx.log.warn('Physical BACK: ' + error));
-            }
-        }, 200);
+        this.ctx.log.info('Physical BACK: restore MView ' + (setup ? 'after setup' : changed ? 'one page back' : 'at the main menu'));
+        // Let iDrive finish dispatching its visibility event, then ask for the
+        // existing screen immediately. Only real HMI visibility ends recovery.
+        this.reopenTimer = setTimeout(() => this.reopen(request, false), 0);
         return true;
+    }
+
+    reopen(request, retry) {
+        if (this.reopening !== request) return;
+        if (this.ctx.ui.isVisible('MAIN')) { this.cancelReopen(); return; }
+        const open = this.ctx.reopenMain || (() => this.ctx.ui.open('MAIN'));
+        const again = (delay) => {
+            if (this.reopening !== request) return;
+            if (retry) {
+                this.reopenTimer = setTimeout(() => {
+                    if (this.reopening !== request) return;
+                    this.ctx.log.warn('Physical BACK: MView visibility was not confirmed');
+                    this.finishExit();
+                }, delay);
+            } else this.reopenTimer = setTimeout(() => this.reopen(request, true), delay);
+        };
+        Promise.resolve().then(open).then(() => again(REOPEN_CONFIRM_MS), (error) => {
+            this.ctx.log.warn('Physical BACK: reopen rejected: ' + error);
+            again(REOPEN_RETRY_MS);
+        });
+    }
+
+    cancelReopen() {
+        clearTimeout(this.reopenTimer);
+        this.reopenTimer = null;
+        this.reopening = null;
     }
 
     finishExit() {
         clearTimeout(this.exitTimer);
+        this.cancelReopen();
         this.hideAt = 0;
         this.press = null;
         if (this.setupTimer) this.hint = 'BACK setup cancelled. Select this row to try again.';

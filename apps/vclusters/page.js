@@ -41,6 +41,7 @@ const INNER_LEFT = 55 + INNER_SHIFT;
 const SETTINGS_SPLIT = 686 + INNER_SHIFT;
 const SETTINGS_ROW = 68, SETTINGS_DETAIL_ROW = 82, SETTINGS_OPTION_ROW = 63;
 const SETTINGS_LABEL = 31, SETTINGS_SUMMARY = 23;
+const unavailableMap = (key, value) => value === 'oemNavi' || (key === 'viewCentersport' && value === 'map');
 const MENU_BOTTOM_INSET = 10;
 const VISIBLE_MENU_ROWS = 6;
 const HOME_PREVIEW_FADE_MS = 225;
@@ -223,7 +224,7 @@ class Page {
     /* ---------- settings ---------- */
     get(k) { return this.hud.setting(k); }
     set(k, v) {
-        if (v === 'oemNavi') return; // No OEM map frames are available to this app yet.
+        if (unavailableMap(k, v)) return;
         if (this.ctx.settings.get(k) !== v) this.ctx.settings.set(k, v);
         this.kick();
     }
@@ -1184,10 +1185,10 @@ class Page {
             this.menuRows(cv, 'view:' + key, options.map(([id]) => 'tgt:view:option:' + id),
                 x, top, width, panelHeight, (i, y, height) => {
                 const [id, label] = options[i];
-                const unavailable = id === 'oemNavi';
+                const unavailable = unavailableMap(key, id);
                 row('option:' + id, y, height, label,
                     { radio: !unavailable && id === selected, disabled: unavailable,
-                        sub: unavailable ? 'Currently Unavailable' : null, subColor: '#e44858' }, () => {
+                        sub: unavailable ? 'Currently unavailable' : null, subColor: '#e44858' }, () => {
                     this.set(key, id);
                     if (menu === 'profile') this.openViewMenu('configure', 'profile');
                 });
@@ -1202,8 +1203,9 @@ class Page {
         const previewSport = shiftPage || theme === 'sport' || previewFixed;
         const side = menu && previewSport ? previewFixed ? 'engine'
             : section === 'left' && option ? option : this.ctx.settings.get('viewLeftsport') : null;
-        const central = previewFixed ? 'off' : section === 'center' ? option || center
+        const centralChoice = previewFixed ? 'off' : section === 'center' ? option || center
             : this.get(previewSport ? 'viewCentersport' : 'viewCenterroad');
+        const central = unavailableMap('viewCentersport', centralChoice) ? 'off' : centralChoice;
         const descriptions = {
             profile: (option || profile) === 'mtrack' ? 'M-TRACK has a fixed sports layout with no custom widgets.'
                 : (option || profile) === 'sport' ? 'SPORT uses the OEM M-TRACK design.'
@@ -1650,7 +1652,7 @@ class Page {
             if (sel) cv.circle(x + 34, y + rh / 2, 6, C.blue);
             cv.text(o[1], x + 62, y + rh / 2 - 4, 20, sel ? '#ffffff' : C.text, { font: sel ? 'bold' : 'label', literal: true });
             const unavailable = o[0] === 'oemNavi';
-            cv.text(unavailable ? 'Currently Unavailable' : DESC[o[0]] || '',
+            cv.text(unavailable ? 'Currently unavailable' : DESC[o[0]] || '',
                 x + 62, y + rh / 2 + 18, 14, unavailable ? '#e44858' : C.dim, { literal: true });
             if (!unavailable) cv.target(x, y, w, rh, () => { this.set('leftSide', o[0]); }, 'left:' + o[0], 14);
         });
