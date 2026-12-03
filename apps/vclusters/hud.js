@@ -3123,9 +3123,12 @@ class HudApp {
 
     _tickLeftSide(now) {
         const key = 'leftSide', menu = this.sideMenus[key], target = this.setting(key);
-        const changing = target !== menu.current;
         const dt = Math.max(0, now - menu.at);
         menu.at = now;
+        // Keep the previous readouts up until both the video producer and the
+        // host at the left destination are ready.
+        if (target === 'waze' && !this.mapShown) return;
+        const changing = target !== menu.current;
         if (!changing && menu.alpha === 1) return;
         menu.alpha = changing ? Math.max(0, menu.alpha - dt / 100) : Math.min(1, menu.alpha + dt / 140);
         const refs = this._sideRefs(key, menu.current);
@@ -3858,6 +3861,11 @@ class HudApp {
      */
     _mapLive() {
         this.mapShown = this.setting('mapUp');
+        const left = this.sideMenus && this.sideMenus.leftSide;
+        if (left && left.current !== 'waze' && this.setting('mapLeftUp') && this.setting('leftSide') === 'waze') {
+            this._sideOpacity(this._sideRefs('leftSide', left.current), 0);
+            left.alpha = 0;
+        }
         const setHole = () => this.widgets.forEach((x) => {
             if (x.sheet || !x.c) return;
             if (x.w.holeWhen === 'mapCenterUp' || x.w.holeWhen === 'mapUp') x.c.uniform(x.ref, 'u_hole', this._hole(x.w));

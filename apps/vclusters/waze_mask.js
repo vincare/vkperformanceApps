@@ -66,6 +66,8 @@ const contours = {
         return [y + 8 * (1 - easing), min, max];
     }), 6),
 };
+const outerLeft = Math.min(...contours.left.map(row => row[1]));
+const leftBendWidth = 250;
 
 function smooth(start, end, value) {
     const t = Math.max(0, Math.min(1, (value - start) / (end - start)));
@@ -80,6 +82,7 @@ function mask(base, widget, rect, position) {
     // The left window's feather is tighter: the driver asked for the map filling the panel,
     // a small inset inside the inner edge (the silver outline sits further out anyway).
     const featherX = center ? 38 : 5, featherTop = center ? 27 : 5, featherBottom = center ? 32 : 5;
+    const inset = center ? 0 : Math.max(0, left + 2 - outerLeft);
     const shadow = center ? Array.from({ length: width }, (_, col) => Math.exp(-Math.pow((left + col - 1000) / 136, 2))) : null;
     let segment = 0;
     for (let y = top; y < top + height; y++) {
@@ -87,7 +90,11 @@ function mask(base, widget, rect, position) {
         while (segment < contour.length - 2 && contour[segment + 1][0] <= y) segment++;
         const a = contour[segment], b = contour[segment + 1];
         const t = (y - a[0]) / (b[0] - a[0]);
-        const min = a[1] + (b[1] - a[1]) * t, max = a[2] + (b[2] - a[2]) * t;
+        const inner = a[1] + (b[1] - a[1]) * t, max = a[2] + (b[2] - a[2]) * t;
+        // Ease the whole outside arc inward where the host stops short of the
+        // fuel dial, with a continuous slope where it meets the original contour.
+        const bend = Math.max(0, 1 - (inner - outerLeft) / leftBendWidth);
+        const min = inner + inset * bend * bend;
         const vertical = smooth(top, top + featherTop, y) * (1 - smooth(top + height - featherBottom, top + height - 1, y));
         const separator = center && y >= 382 && y <= 400;
         const readouts = center

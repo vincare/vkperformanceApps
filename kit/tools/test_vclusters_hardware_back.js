@@ -79,6 +79,33 @@ async function main() {
     assert.strictEqual(seenSheet, modal, 'the display reports the modal before its normal cleanup');
     assert.strictEqual(display.sheet, null);
 
+    let mainVisible = true, nativeSettingsVisible = false, recovering = true;
+    const calls = [];
+    const retained = Object.assign(Object.create(Display.prototype), {
+        atomicFirstFrame: true, screen: { name: 'MAIN' },
+        ui: { isVisible: name => name === 'MAIN' ? mainVisible : nativeSettingsVisible },
+        keepFrameOnBack: () => recovering,
+        gpu: { ready: true, native: true, info: { frontGate: true }, visible: true, show: on => calls.push(on) },
+    });
+    mainVisible = false;
+    retained._syncVisible();
+    assert.deepStrictEqual(calls, [], 'a short matched BACK does not send HIDE');
+    mainVisible = true;
+    retained._syncVisible();
+    assert.strictEqual(retained.backFrameTimer, null, 'visibility cancels the delayed hide');
+    assert.deepStrictEqual(calls, [], 'the existing foreground-gated frame is reused');
+    mainVisible = false;
+    retained._syncVisible();
+    await until(() => calls.length === 1, 'a page still hidden after the grace period must disappear');
+    assert.deepStrictEqual(calls, [false]);
+    nativeSettingsVisible = true;
+    retained._syncVisible();
+    assert.deepStrictEqual(calls, [false, false], 'native settings must never retain the app frame');
+    nativeSettingsVisible = false;
+    recovering = false;
+    retained._syncVisible();
+    assert.deepStrictEqual(calls, [false, false, false], 'an ordinary exit still hides the app immediately');
+
     const early = fixture();
     early.state.signal(2, 1, 'getter');
     assert.strictEqual(early.page.viewMenu, 'profile', 'a getter snapshot is not a physical press');
@@ -97,6 +124,16 @@ async function main() {
     late.state.show();
     assert.strictEqual(late.page.viewMenu, 'configure', 'the hide may arrive before the press');
     assert.deepStrictEqual(late.state.painted, ['configure']);
+
+    const covered = fixture();
+    covered.state.tap();
+    covered.state.hide();
+    covered.state.focus = false;
+    covered.state.show();
+    assert.deepStrictEqual(covered.state.painted, [], 'a reopened state waits for the focus event to settle');
+    covered.state.focus = true;
+    await until(() => covered.state.painted.length === 1, 'repaint after HMI focus returns');
+    assert.deepStrictEqual(covered.state.painted, ['configure']);
 
     const sheet = fixture();
     sheet.page.ctx.display.sheet = {};

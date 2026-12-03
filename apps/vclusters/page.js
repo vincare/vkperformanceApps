@@ -168,6 +168,7 @@ class Page {
                 if (ctx.display.active('MAIN')) return this.render();
                 this.kick();
             });
+            ctx.display.keepFrameOnBack = () => this.hardwareBack.keepsFrame();
             ctx.display.onHiddenSheet = () => this.hardwareBack.noteClosedSheet();
             this.hardwareBack.start();
             if (this.hud && this.hud.probeVehicleModel) this.hud.probeVehicleModel(() => this.kick());

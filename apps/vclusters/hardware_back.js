@@ -143,6 +143,10 @@ class HardwareBack {
 
     noteClosedSheet() { this.sheetClosedOnHide = true; }
 
+    keepsFrame() {
+        return !!this.reopening || !!(this.press && Date.now() - this.press.at < BEFORE_HIDE_MS);
+    }
+
     reopen(request, retry) {
         if (this.reopening !== request) return;
         if (this.ctx.ui.isVisible('MAIN')) { this.completeReopen(); return; }
@@ -174,8 +178,15 @@ class HardwareBack {
         if (queued && Date.now() - lastQueuedAt < REOPEN_CONFIRM_MS) {
             this.press = { at: lastQueuedAt, handled: true, changed };
         }
-        try { Promise.resolve(this.repaint()).catch(error => this.ctx.log.warn('Physical BACK redraw: ' + error)); }
-        catch (error) { this.ctx.log.warn('Physical BACK redraw: ' + error); }
+        const paint = () => {
+            if (!this.ctx.ui.isVisible('MAIN') || this.reopening) return;
+            try { Promise.resolve(this.repaint()).catch(error => this.ctx.log.warn('Physical BACK redraw: ' + error)); }
+            catch (error) { this.ctx.log.warn('Physical BACK redraw: ' + error); }
+        };
+        // The HMI reports visibility and restores focus in separate callbacks.
+        // Let that dispatch finish before painting if it still reports a popup.
+        if (this.ctx.ui.hasFocus && !this.ctx.ui.hasFocus('MAIN')) setImmediate(paint);
+        else paint();
     }
 
     finishExit() {

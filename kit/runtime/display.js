@@ -122,7 +122,10 @@ class Display {
         this.ui.onVisible((name, v) => {
             if (name === 'SETTINGS') { this._syncVisible(); if (!v) this._lost(); return; }
             if (name !== this.screen.name) return;
-            if (v) {
+            if (v && this.place && this._keepFrameOnBack()) {
+                // A matched BACK reopens the same RHMI state and uses the existing surface.
+                this.lastWords = null;
+            } else if (v) {
                 this.barOff = 0;                       // the HMI builds the screen afresh
                 if (this.gpu && this.gpu.ready) {
                     // Re-entry can follow a screen-size/placement change while this renderer stayed alive.
@@ -205,6 +208,7 @@ class Display {
         gpu.on('close', () => {
             if (this.gpu !== gpu) return;
             clearTimeout(this.frontTimer);
+            clearTimeout(this.backFrameTimer); this.backFrameTimer = null;
             this.blocked = false;
             if (this.atomicFirstFrame) gpu.show(false);
             this._lost();
@@ -770,11 +774,31 @@ class Display {
         return this.ui.isVisible(this.screen.name) && !this.ui.isVisible('SETTINGS') && (!this.ui.hasFocus || this.ui.hasFocus(this.screen.name));
     }
 
+    _keepFrameOnBack() {
+        const gpu = this.gpu;
+        return !!(this.atomicFirstFrame && this.keepFrameOnBack && gpu && gpu.ready && gpu.visible &&
+            gpu.native && gpu.info && gpu.info.frontGate && !this.blocked &&
+            !this.ui.isVisible('SETTINGS') && this.keepFrameOnBack());
+    }
+
     _syncVisible() {
         if (!this.gpu) return;
         const on = this._shown();
         if (!on && this.showTimer) { clearTimeout(this.showTimer); this.showTimer = null; }
         if (this.atomicFirstFrame) {
+            if (!on && this._keepFrameOnBack()) {
+                // The native foreground gate still decides whether the surface is visible.
+                // Avoid a redundant hide/show while RHMI briefly leaves this same page.
+                if (!this.backFrameTimer) {
+                    const gpu = this.gpu;
+                    this.backFrameTimer = setTimeout(() => {
+                        this.backFrameTimer = null;
+                        if (this.gpu === gpu && !this._shown()) gpu.show(false);
+                    }, 120);
+                }
+                return;
+            }
+            clearTimeout(this.backFrameTimer); this.backFrameTimer = null;
             if (!on) this.gpu.show(false);
             return; // The first frame, with its resources and placement, is queued before SHOW.
         }
