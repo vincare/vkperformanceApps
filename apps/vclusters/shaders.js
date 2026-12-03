@@ -298,6 +298,7 @@ uniform vec4 u_color;
 uniform vec4 u_hole;
 uniform vec4 u_hole2;
 uniform vec4 u_hole3;
+uniform vec4 u_fuelMapGuard;
 uniform float u_holeR;
 uniform float u_gaugeWindows;
 uniform float u_oemStripTrim;
@@ -307,12 +308,12 @@ float gaugeEdge(vec2 p, vec2 a, vec2 b) {
     vec2 d = normalize(b - a);
     return d.y * (p.x - a.x) - d.x * (p.y - a.y);
 }
-float fuelWindow(vec2 p) {
+float fuelDistance(vec2 p) {
     float inset = ${fuelWidth} * smoothstep(${fuelStart}, ${fuelFull}, p.y)
         * (1.0 - smoothstep(${fuelTaper}, ${fuelEnd}, p.y));
     float d = -10000.0;
 ${fuelWindowEdges}
-    return smoothstep(-1.5, 1.5, d);
+    return d;
 }
 float tempWindow(vec2 p) {
     float d = -10000.0;
@@ -342,7 +343,14 @@ void main() {
     if (u_hole.z > 0.0) a *= holeMask(p, u_hole, u_holeR);
     if (u_hole2.z > 0.0) a *= holeMask(p, u_hole2, u_holeR);
     if (u_hole3.z > 0.0) a *= holeMask(p, u_hole3, u_holeR);
-    if (u_gaugeWindows > 0.5) a *= fuelWindow(p + vec2(0.0, 26.0)) * tempWindow(p + vec2(0.0, 26.0));
+    if (u_gaugeWindows > 0.5) {
+        vec2 screen = p + vec2(0.0, 26.0);
+        float fuel = fuelDistance(screen);
+        a *= smoothstep(-1.5, 1.5, fuel) * tempWindow(screen);
+        // Only the compositor's cut-outs can reveal fuel under a wide host.
+        // Seal the spaces between those bands even before the artwork arrives.
+        if (u_fuelMapGuard.z > 0.0 && fuel <= 3.0 && holeMask(p, u_fuelMapGuard, 0.0) < 1.0) a = u_color.a;
+    }
     if (u_oemStripTrim > 0.5) {
         // Below the main cover, retain only the two masks over the old gauge borders.
         float left = smoothstep(205.0, 211.0, p.x) * (1.0 - smoothstep(739.0, 745.0, p.x));

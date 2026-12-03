@@ -42,6 +42,10 @@ for (let y = top; y < top + height; y++) {
     assert(right <= far - 3, 'a rectangular cut-out must never expose the OEM line beside the fuel gauge at y=' + y);
     assert(far - right < 16, 'preserve as much of the fuel opening as each rectangular band permits at y=' + y);
     assert.strictEqual(alphaAt(wide, right - 1, y), 255, 'the fuel clip stays outside the visible map');
+    const guardEdge = Math.ceil(far + 3 * Math.hypot(by - ey, bx - ex) / (by - ey));
+    for (let x = right; x <= guardEdge; x++) {
+        assert.strictEqual(alphaAt(wide, x, y), 255, 'the loading guard stays outside the visible map');
+    }
 }
 assert.strictEqual(alphaAt(wide, 105, 350), 0, 'the full map follows the outside panel arc');
 const backdrop = mask(Buffer.alloc(photo.w * photo.h * 4, 255), photo, safe, 'left');
@@ -152,35 +156,81 @@ connection.cutout(0);
 assert.deepStrictEqual(messages.map(x => [x.op, x.target, x.id, x.w]), [
     ['cutout', 'panel', 0, cutouts[0][2]], ['cutout', 'panel', 0, 0],
 ]);
+connection.hostMap(rect, true);
+assert.strictEqual(messages[2].shown, 0);
+assert.strictEqual(messages[2].hide, 1, 'a hidden host can keep the producer ready without showing its picture');
 
 const client = new EventEmitter();
 Object.assign(client, {
     ready: true, hostLayers: true, hostHide: true, canCutout: true,
     cutout: (id, band) => events.push(['cut', id, band]),
     hostMap: (which, hidden) => events.push(['host', which, hidden]),
+    uniform: (_ref, name, values) => events.push([name, values]),
 });
 let leftChoice = 'waze';
+const cover = layout.widgets.find(w => w.id === 'm340_cover');
 const routed = Object.assign(Object.create(HudApp.prototype), {
     client, started: true, viewProfile: 'sport', activeName: 'm340',
     mapLayout: true, mapLeftWindow: rect, safeLeftMapWindow: safe, mapWindow: [686, 140, 548, 448],
     ctx: { settings: { get: () => 'sport' } },
     log: { warn() {} },
     setting: key => key === 'viewLeftsport' ? leftChoice : key === 'viewCentersport' ? 'waze' : false,
-    vstate: { hold: () => false }, waze: { want() {} },
+    vstate: { hold: () => false }, waze: { up: false, want() {} },
+    widgets: new Map([['m340_cover', { w: cover, c: client, ref: 1 }]]),
 });
+const hostEvent = (which, shown) => client.emit('host', {
+    target: 'map', into: 'panel', shown, x: which[0], y: which[1], w: which[2], h: which[3],
+});
+const guard = ['u_fuelMapGuard', [rect[0] - cover.x, rect[1] - cover.y, rect[2], rect[3]]];
+const clearGuard = ['u_fuelMapGuard', [0, 0, 0, 0]];
+const addCuts = cutouts.map((band, id) => ['cut', id, band]);
+const clearCuts = cutouts.map((_, id) => ['cut', id, undefined]);
 routed._wireClientEvents(client, 0);
 events.length = 0;
 routed._wazeWant();
-assert.deepStrictEqual(events.slice(0, -1), cutouts.map((band, id) => ['cut', id, band]));
-assert.deepStrictEqual(events[events.length - 1], ['host', rect, false]);
+assert.deepStrictEqual(events, [['host', rect, true]], 'no cut-outs or visible wide host while Waze loads');
+hostEvent(rect, 0);
+assert.strictEqual(routed.mapHostLive, false);
+routed.waze.up = true;
+events.length = 0;
+routed._wazeWant();
+assert.deepStrictEqual(events, addCuts.concat([guard, ['host', rect, false]]), 'cover the fuel gap before showing the wide host');
+hostEvent(rect, 1);
+assert.strictEqual(routed.mapHostLive, true);
+
+routed.waze.up = false;
+events.length = 0;
+routed._wazeWant();
+assert.deepStrictEqual(events, [['host', rect, true]], 'keep the fuel protection while the old host hides');
+hostEvent(rect, 1);
+assert.strictEqual(events.length, 1, 'an acknowledgement for the old visible host cannot remove protection');
+hostEvent(rect, 0);
+assert.deepStrictEqual(events.slice(1), [clearGuard].concat(clearCuts));
+
+routed.waze.up = true;
+routed._wazeWant();
 events.length = 0;
 client.emit('refused', 'cutout');
 assert.deepStrictEqual(events, [['host', safe, false]]);
-client.emit('host', { target: 'map', into: 'panel', shown: 1, x: rect[0], y: rect[1], w: rect[2], h: rect[3] });
+hostEvent(rect, 1);
 assert.strictEqual(events.length, 1, 'a stale wide host event cannot remove the fuel protection');
-client.emit('host', { target: 'map', into: 'panel', shown: 1, x: safe[0], y: safe[1], w: safe[2], h: safe[3] });
-assert.deepStrictEqual(events.slice(1), cutouts.map((_, id) => ['cut', id, undefined]));
+hostEvent(safe, 1);
+assert.deepStrictEqual(events.slice(1), [clearGuard].concat(clearCuts));
+
+client.hostHide = false;
+routed.mapCutoutRefused = false;
+routed.waze.up = false;
+events.length = 0;
+routed._wazeWant();
+assert.deepStrictEqual(events, [], 'older renderers keep the safe window while Waze loads');
+routed.waze.up = true;
+routed._wazeWant();
+assert.deepStrictEqual(events, addCuts.concat([guard, ['host', rect, false]]));
+
+events.length = 0;
 leftChoice = 'none';
 routed._wazeWant();
-assert.deepStrictEqual(events[events.length - 1], ['host', routed.mapWindow, false]);
-console.log('MView Waze: full panel contour, fuel cut-outs, renderer fallback and ready transition passed');
+assert.deepStrictEqual(events, [['host', routed.mapWindow, false]]);
+hostEvent(routed.mapWindow, 1);
+assert.deepStrictEqual(events.slice(1), [clearGuard].concat(clearCuts));
+console.log('MView Waze: full panel contour, guarded loading, fuel cut-outs, renderer fallback and ready fade passed');

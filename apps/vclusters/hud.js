@@ -650,6 +650,7 @@ class HudApp {
         this.mapLayout = false;          // the active layout has a map window (a widget with holeWhen "mapUp")
         // the Waze map inside the theme (Cluster Themes, config.waze; waze.js): "mapUp" is on while it shows
         this.waze = this.config.waze ? new Waze(Object.assign({ dataDir: ctx.dataDir }, this.config.waze), this.log, () => this._guard('waze', () => {
+            if (this.mapLive && this.setting('viewLeftsport') === 'waze') this._wazeWant();
             if (this.mapLayout && this._mapVisible() !== this.mapShown) { if (this.mapLive) this._mapLive(); else this._rebuild(); } else this._status();
         })) : null;
         this.mapShown = false;           // whether the cover is open at the hosted map
@@ -1525,18 +1526,21 @@ class HudApp {
             // live event cannot open the other window after a position change.
             const rect = this.mapHostRect;
             const fuelRect = this.mapFuelCutoutRect;
-            if (fuelRect && rect !== fuelRect && (!ev.shown || ev.into !== 'panel' ||
-                fuelRect[0] !== ev.x || fuelRect[1] !== ev.y || fuelRect[2] !== ev.w || fuelRect[3] !== ev.h)) {
+            const atDestination = !!rect && ev.into === 'panel' &&
+                rect[0] === ev.x && rect[1] === ev.y && rect[2] === ev.w && rect[3] === ev.h;
+            const shown = !!ev.shown;
+            if (shown && ev.into === 'panel' && !atDestination) return;
+            if (fuelRect && (rect !== fuelRect || this.mapHostHidden) &&
+                (rect ? atDestination && shown !== this.mapHostHidden : !shown || ev.into !== 'panel')) {
                 this._setMapFuelCutouts(null);
             }
-            this.mapHostLive = !!rect && !this.mapHostHidden && ev.into === 'panel' && !!ev.shown &&
-                rect[0] === ev.x && rect[1] === ev.y && rect[2] === ev.w && rect[3] === ev.h;
+            this.mapHostLive = atDestination && shown && !this.mapHostHidden;
             if (this.mapLive && this.mapShown !== this._mapVisible()) this._mapLive();
         });
         if (ci === 0) c.on('hosting', (target, into, state) => {
             if (target !== 'map' || into !== 'panel' || state === 'live') return;
             this.mapHostLive = false;
-            if (this.mapFuelCutoutRect && this.mapHostRect !== this.mapFuelCutoutRect) this._setMapFuelCutouts(null);
+            if (this.mapFuelCutoutRect && !this.mapHostRect) this._setMapFuelCutouts(null);
             if (this.mapLive && this.mapShown) this._mapLive();
         });
         c.on('disconnected', () => {
@@ -1727,11 +1731,19 @@ class HudApp {
     _setMapFuelCutouts(rect) {
         if (rect === this.mapFuelCutoutRect) return;
         const bands = rect ? panelArt.fuelMapCutouts(rect) : [];
+        const cover = this.widgets.get('m340_cover');
+        this.mapFuelCutoutRect = rect;
+        if (!rect && cover) cover.c.uniform(cover.ref, 'u_fuelMapGuard', this._fuelMapGuard(cover.w));
         for (let i = 0; i < Math.max(this.mapFuelCutoutCount || 0, bands.length); i++) {
             this.client.cutout(i, bands[i]);
         }
-        this.mapFuelCutoutRect = rect;
+        if (rect && cover) cover.c.uniform(cover.ref, 'u_fuelMapGuard', this._fuelMapGuard(cover.w));
         this.mapFuelCutoutCount = bands.length;
+    }
+
+    _fuelMapGuard(w) {
+        const rect = this.mapFuelCutoutRect;
+        return rect ? [rect[0] - w.x, rect[1] - w.y, rect[2], rect[3]] : [0, 0, 0, 0];
     }
 
     /** Route Waze to the native cluster or the M-TRACK window for the active driving profile. */
@@ -1744,15 +1756,17 @@ class HudApp {
             this.client.ready && this.client.hostLayers && this.activeName === 'm340';
         const window = sport && this._wazeWindow();
         const hosting = !!(canHost && window);
-        // Hide only the hosted map when SPORT is Off. Keep the producer ready for the next On.
-        const hidden = !!(canHost && !hosting && this.client.hostHide);
-        const rect = hosting ? window : hidden ? this.mapWindow : null;
+        // A wide host can draw through the factory fuel opening even while the
+        // panel's own aperture is closed. Keep it hidden until Waze has pixels.
+        const loadingLeft = hosting && this.setting('viewLeftsport') === 'waze' && !this.waze.up;
+        const hidden = !!(canHost && (!hosting || loadingLeft) && this.client.hostHide);
+        const rect = hosting ? (loadingLeft && !hidden ? this.safeLeftMapWindow : window) : hidden ? this.mapWindow : null;
         if (rect !== this.mapHostRect || hidden !== this.mapHostHidden) {
             this.mapHostRect = rect;
             this.mapHostHidden = hidden;
             this.mapHostLive = false;
             if (this.mapLive && this.mapShown) this._mapLive();
-            if (hosting && window === this.mapLeftWindow) this._setMapFuelCutouts(window);
+            if (rect && rect === this.mapLeftWindow && !hidden) this._setMapFuelCutouts(rect);
             if (this.client.ready && (rect || this.client.hostLayers)) this.client.hostMap(rect, hidden);
         }
         this.waze.want(!available || hidden || (sport && (selected === 'waze' || this.setting('viewLeftsport') === 'waze') && !hosting) ? null
@@ -3770,6 +3784,7 @@ class HudApp {
             c.uniform(ref, 'u_hole3', this._hole(w, 'hole3'));
             c.uniform(ref, 'u_holeR', [this._holeRadius(w)]);
             c.uniform(ref, 'u_gaugeWindows', [w.gaugeWindows ? 1 : 0]);
+            if (w.gaugeWindows) c.uniform(ref, 'u_fuelMapGuard', this._fuelMapGuard(w));
             c.uniform(ref, 'u_oemStripTrim', [w.oemStripTrim ? 1 : 0]);
         } else if (w.type === 'box') {
             c.uniform(ref, 'u_size', [w.w, w.h]);
