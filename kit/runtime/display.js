@@ -135,7 +135,10 @@ class Display {
                     this.log.info('display: screen reopened; placement and first frame refreshed');
                 }
             }
-            if (!v) this.closeSheet();
+            if (!v) {
+                if (this.sheet && this.onHiddenSheet) this.onHiddenSheet();
+                this.closeSheet();
+            }
             this._syncVisible();
         });
         if (this.ui.onFocus) this.ui.onFocus((name) => { if (name === this.screen.name) { this._syncVisible(); this._lost(); } });
