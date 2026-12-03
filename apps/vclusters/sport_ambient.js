@@ -1,7 +1,7 @@
 'use strict';
 
 const { Diag } = require('./kit/diag');
-const { FactoryAmbient, isSlot } = require('./factory_ambient');
+const { FactoryAmbientRecovery, RECOVERY_RETRY_MS } = require('./factory_ambient');
 
 const BDC = 0x40;
 const BUSES = [
@@ -15,7 +15,6 @@ const WRITE_MS = 2500;
 const APPLY_RETRY_MS = 1500;
 const CACHE_MS = 15000;
 const RELEASE_RETRY_MS = 750;
-const FACTORY_RESTORE_RETRY_MS = 2500;
 
 function foundLights(bus, response) {
     const modules = [];
@@ -34,7 +33,7 @@ class SportAmbient {
         this.changed = changed || (() => {});
         this.buses = new Map();
         this.applied = new Map();
-        this.factory = new FactoryAmbient(ctx);
+        this.factoryRecovery = new FactoryAmbientRecovery(ctx);
         this.status = 'Off';
         this.applyRetry = RENEW_MS;
     }
@@ -49,37 +48,6 @@ class SportAmbient {
         return this.enabled() && this.mode === 'sport';
     }
 
-    factorySlot() {
-        const slot = this.ctx.settings.get('sportAmbientFactorySlot');
-        return isSlot(slot) ? slot : 0;
-    }
-
-    factoryTarget() { return this.want() ? this.factorySlot() : 0; }
-
-    wantsModuleColour() { return this.want() && !this.factorySlot() && !this.factory.session; }
-
-    async captureFactoryColour() {
-        if (this.captureBusy) return;
-        if (this.ctx.simulator) { this.setStatus('Read the BMW colour in the car'); return; }
-        if (this.mode !== 'comfort' || this.applied.size || this.factory.session) {
-            this.setStatus('Use COMFORT with BMW lighting restored to save a colour');
-            return;
-        }
-        this.captureBusy = true;
-        try {
-            const slot = await this.factory.read();
-            if (this.stopped || this.mode !== 'comfort' || this.applied.size || this.factory.session) return;
-            if (!isSlot(slot)) { this.setStatus('Select a regular colour in BMW iDrive'); return; }
-            this.ctx.settings.set('sportAmbientFactorySlot', slot);
-            this.setStatus('BMW colour #' + slot + ' saved for SPORT');
-        } catch (e) {
-            this.ctx.log.warn('SPORT ambient BMW colour capture: ' + e.message);
-            this.setStatus('BMW colour could not be read');
-        } finally {
-            this.captureBusy = false;
-        }
-    }
-
     enabled() { return !this.stopped && this.ctx.settings.get('sportAmbient'); }
 
     setStatus(status) {
@@ -90,8 +58,7 @@ class SportAmbient {
 
     sync() {
         if (this.ctx.simulator) {
-            const slot = this.factoryTarget();
-            this.setStatus(this.want() ? (slot ? 'Simulator · BMW colour #' + slot : 'Simulator · red requested') : '');
+            this.setStatus(this.want() ? 'Simulator · red requested' : '');
             return;
         }
         clearTimeout(this.timer);
@@ -101,19 +68,15 @@ class SportAmbient {
         this.run().catch(e => {
             this.ctx.log.warn('SPORT ambient: ' + e);
             this.applyRetry = APPLY_RETRY_MS;
-            this.setStatus(this.factory.session || this.factorySlot() ? 'BMW ambient colour status unavailable'
-                : 'Ambient modules did not respond');
+            this.setStatus('Ambient modules did not respond');
         }).then(() => {
             this.busy = false;
             if (this.pending) this.sync();
-            else {
-                const session = this.factory.session;
-                let retry = 0;
-                if (session && this.mode && this.factoryTarget() !== session.target) retry = FACTORY_RESTORE_RETRY_MS;
-                else if (this.wantsModuleColour()) retry = this.applyRetry;
-                else if (this.applied.size) retry = RELEASE_RETRY_MS;
-                if (!retry) return;
-                this.timer = setTimeout(() => this.sync(), retry);
+            else if (this.want() || this.applied.size) {
+                this.timer = setTimeout(() => this.sync(), this.want() ? this.applyRetry : RELEASE_RETRY_MS);
+                if (this.timer.unref) this.timer.unref();
+            } else if (this.factoryRecovery.canRetry()) {
+                this.timer = setTimeout(() => this.sync(), RECOVERY_RETRY_MS);
                 if (this.timer.unref) this.timer.unref();
             }
         });
@@ -164,7 +127,7 @@ class SportAmbient {
 
     async release() {
         for (const [key, light] of this.applied) {
-            if (this.wantsModuleColour()) return;
+            if (this.want()) return;
             if (Date.now() >= light.expires) { this.applied.delete(key); continue; }
             try {
                 const reply = await this.request(0x2e, light.bus.write, [light.nad, 0, 0, 0, 0, 0, 0], WRITE_MS);
@@ -175,38 +138,16 @@ class SportAmbient {
 
     async run() {
         this.pending = false;
-        if (!this.mode && !this.stopped) return;
-        const slot = this.factorySlot();
-        const session = this.factory.session;
-        let restored;
-        if (session && this.factoryTarget() !== session.target) {
-            restored = await this.factory.restore(() => this.factoryTarget() !== session.target);
-            if (restored) this.setStatus(restored);
-            if (this.factory.session || this.pending) return;
-        }
-        if (slot) {
-            if (this.applied.size) await this.release();
-            if (this.applied.size) { this.setStatus('Restoring BMW lighting'); return; }
-            if (this.pending) return;
-            if (this.factoryTarget() === slot) {
-                const status = await this.factory.apply(slot, () => this.factoryTarget() === slot);
-                if (status && this.factoryTarget() === slot) this.setStatus(status);
-            } else if (!restored) {
-                this.setStatus((this.enabled() ? 'Ready' : 'Off') + ' · BMW colour #' + slot + ' saved');
-            }
-            return;
-        }
-        await this.runModules();
-    }
-
-    async runModules() {
-        const sport = this.wantsModuleColour();
+        // A 1.1.98 factory override may have survived an update in SPORT.
+        // Recover it before issuing custom colour commands to the modules.
+        if (!this.applied.size && this.factoryRecovery.canRetry()) await this.factoryRecovery.restore();
+        const sport = this.want();
         if (!sport) {
             if (this.applied.size) await this.release();
-            if (this.wantsModuleColour()) return;
+            if (this.want()) return;
             this.setStatus(this.applied.size ? 'Restoring BMW lighting'
                 : this.enabled() ? 'Ready · BMW lighting' : 'Off · BMW lighting');
-            if (!this.enabled() || this.applied.size || this.factorySlot()) return;
+            if (!this.enabled() || this.applied.size) return;
         }
 
         if (!this.diag || !this.diag.p) {
@@ -215,19 +156,19 @@ class SportAmbient {
         }
         let confirmed = 0, total = 0;
         for (const bus of BUSES) {
-            if (!this.enabled() || this.factorySlot() || this.wantsModuleColour() !== sport) return;
+            if (!this.enabled() || this.want() !== sport) return;
             const modules = await this.discover(bus);
             if (!sport) continue;
             total += modules.length;
             // A group write may be acknowledged without changing the LEDs.
             for (const light of modules) {
-                if (!this.wantsModuleColour()) return;
+                if (!this.want()) return;
                 if (await this.apply(light)) confirmed++;
             }
         }
         if (!sport) return;
         this.applyRetry = confirmed ? RENEW_MS : APPLY_RETRY_MS;
-        if (!this.wantsModuleColour()) return;
+        if (!this.want()) return;
         this.setStatus(confirmed ? 'Red requested · ' + confirmed + ' / ' + total + ' lights acknowledged'
             : 'No active RGB lights confirmed');
     }

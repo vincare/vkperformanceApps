@@ -680,7 +680,8 @@ class HudApp {
             }
             // a theme or layout picked anywhere (the page asks first, the kit's All settings list doesn't): no longer stepping aside
             if (['hudLayout', 'inComfort', 'inSport', 'inEco', 'byMode'].indexOf(key) >= 0 && this.screen.yielded) this.screen.release();
-            if (/^sportAmbient/.test(key)) { this.sportAmbient.sync(); return; }
+            if (key === 'sportAmbient') this.sportAmbient.sync();
+            if (/^sportAmbient/.test(key)) return;
             if (/^clusterMode/.test(key)) { this._applyClusterMode(); return; }
             if (PLACE_KEYS.indexOf(key) >= 0) this._guard('place', () => this._place());
             else if (UNIT_KEYS.has(key)) {

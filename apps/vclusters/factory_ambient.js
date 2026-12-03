@@ -8,6 +8,8 @@ const STATUS = 'statusAmbientLightInteriorColour';
 const CONTROL = 'ambientLightInteriorColour';
 const MENU = 'statusMenuAmbientePanoramicRoofInteriorLighting';
 const CONFIRM_DELAYS = [0, 180, 400, 800];
+const RECOVERY_RETRY_MS = 5000;
+const MAX_ATTEMPTS = 4;
 
 function isSlot(value) { return Number.isInteger(value) && value >= 1 && value <= 12; }
 
@@ -36,12 +38,14 @@ function request(slot) {
     };
 }
 
-class FactoryAmbient {
+class FactoryAmbientRecovery {
     constructor(ctx, delay = ms => new Promise(resolve => setTimeout(resolve, ms))) {
         this.ctx = ctx;
         this.delay = delay;
         this.file = path.join(ctx.dataDir || '.', 'sport-ambient-restore.json');
         this.session = null;
+        this.attempts = 0;
+        this.nextAttempt = 0;
         if (ctx.simulator) return;
         try {
             const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));
@@ -51,17 +55,9 @@ class FactoryAmbient {
             this.session = saved;
         } catch (e) {
             if (e.code !== 'ENOENT') {
-                this.storageFailed = true;
                 ctx.log.warn('SPORT ambient recovery: ' + e.message);
             }
         }
-    }
-
-    save(session) {
-        const temporary = this.file + '.' + process.pid + '.tmp';
-        fs.writeFileSync(temporary, JSON.stringify(session), { mode: 0o600 });
-        fs.renameSync(temporary, this.file);
-        this.session = session;
     }
 
     clear() {
@@ -100,47 +96,30 @@ class FactoryAmbient {
         }
     }
 
-    async apply(target, stillSport) {
-        if (this.storageFailed) return 'BMW colour recovery file unavailable';
-        const before = await this.read();
-        if (!stillSport()) return '';
-        if (this.session) {
-            if (before === target) return 'BMW colour #' + target + ' confirmed';
-            if (before !== null) this.clear();
-            return before === null ? 'SPORT colour awaiting BMW status' : 'Current BMW colour kept';
-        }
-        if (!isSlot(before)) return 'Select a regular BMW colour before SPORT';
-        if (before === target) return 'BMW colour #' + target + ' already active';
-        // Save before sending to recover the previous colour on the next app start.
-        this.save({ previous: before, target });
-        await this.write(target);
-        const observed = await this.confirm(target, before);
-        if (observed === target) {
-            this.ctx.log.info('SPORT ambient: BMW colour #' + target + ' confirmed; previous #' + before);
-            return 'BMW colour #' + target + ' confirmed';
-        }
-        if (observed !== null && observed !== before) this.clear();
-        return 'BMW SPORT colour not confirmed';
-    }
+    canRetry() { return !!this.session && this.attempts < MAX_ATTEMPTS; }
 
-    async restore(stillLeaving) {
-        const { target, previous } = this.session;
-        const current = await this.read();
-        if (!stillLeaving()) return '';
-        if (current === null) return 'Waiting to restore BMW colour';
-        if (current !== target) {
-            // Preserve a colour selected in iDrive while SPORT was active.
+    async restore() {
+        if (!this.canRetry() || Date.now() < this.nextAttempt) return;
+        this.attempts++;
+        this.nextAttempt = Date.now() + RECOVERY_RETRY_MS;
+        try {
+            const { target, previous } = this.session;
+            const current = await this.read();
+            if (current === null) throw new Error('BMW colour status unavailable');
+            if (current !== target) {
+                // Preserve a colour selected manually after the 1.1.98 override.
+                this.clear();
+                return;
+            }
+            await this.write(previous);
+            const observed = await this.confirm(previous, target);
+            if (observed === null || observed === target) throw new Error('previous BMW colour not confirmed');
             this.clear();
-            return 'Current BMW colour kept';
+            if (observed === previous) this.ctx.log.info('SPORT ambient: BMW colour #' + previous + ' restored after update');
+        } catch (e) {
+            this.ctx.log.warn('SPORT ambient 1.1.98 recovery: ' + e.message);
         }
-        await this.write(previous);
-        const observed = await this.confirm(previous, target);
-        if (observed === null || observed === target) return 'Waiting to restore BMW colour';
-        this.clear();
-        if (observed !== previous) return 'Current BMW colour kept';
-        this.ctx.log.info('SPORT ambient: BMW colour #' + previous + ' restored');
-        return 'BMW colour #' + previous + ' restored';
     }
 }
 
-module.exports = { FactoryAmbient, isSlot };
+module.exports = { FactoryAmbientRecovery, RECOVERY_RETRY_MS };
