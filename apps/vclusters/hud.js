@@ -255,6 +255,7 @@
  * app exit, and on the car a second unexpected exit uninstalls the app.
  */
 const wazeMask = require('./waze_mask');
+const panelArt = require('./panel_art');
 const fs = require('fs');
 const path = require('path');
 const sensors = require('./sensors');
@@ -887,7 +888,8 @@ class HudApp {
             return this._oemMapPicked() ? true : !!(this.waze && this.waze.up);
         }
         if (key === 'mapCenterUp') return this.setting('mapUp') && this.mapHostRect === this.mapWindow;
-        if (key === 'mapLeftUp') return this.setting('mapUp') && this.mapHostRect === this.mapLeftWindow;
+        if (key === 'mapLeftUp') return this.setting('mapUp') &&
+            (this.mapHostRect === this.mapLeftWindow || this.mapHostRect === this.safeLeftMapWindow);
         if (key === 'oemLeftWindow') return this.setting('leftSide') === 'bmw';
         // "ribScale": not saved, the Ribbon's scale numbers to show: thousands on the bar, "c" while the camera dip is on
         if (key === 'ribScale') return String(this._barMax() / 1000) + (this._cameraOn() ? 'c' : '');
@@ -1499,12 +1501,19 @@ class HudApp {
         c.on('ready', () => {
             this.log.info('cluster-render ready' + tag + ' (backend=' + c.backend + ')');
             if (ci === 0) {
+                this.mapCutoutRefused = false;
                 this.panelPreloadRefused = false;
                 this._rebuild(false, this.activeName === 'm340');
             }
             else this._status();
         });
-        if (ci === 0) c.on('refused', (op) => {
+        if (ci === 0) c.on('refused', (op, ref, reason) => {
+            if (op === 'cutout' && !this.mapCutoutRefused) {
+                this.mapCutoutRefused = true;
+                this.log.warn('Left Waze fuel cut-outs unavailable: ' + reason);
+                this._wazeWant();
+                return;
+            }
             if (op !== 'host') return;
             this.mapHostLive = false;
             if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
@@ -1514,6 +1523,11 @@ class HudApp {
             // A live hosting broadcast carries the actual destination. A previous
             // live event cannot open the other window after a position change.
             const rect = this.mapHostRect;
+            const fuelRect = this.mapFuelCutoutRect;
+            if (fuelRect && rect !== fuelRect && (!ev.shown || ev.into !== 'panel' ||
+                fuelRect[0] !== ev.x || fuelRect[1] !== ev.y || fuelRect[2] !== ev.w || fuelRect[3] !== ev.h)) {
+                this._setMapFuelCutouts(null);
+            }
             this.mapHostLive = !!rect && !this.mapHostHidden && ev.into === 'panel' && !!ev.shown &&
                 rect[0] === ev.x && rect[1] === ev.y && rect[2] === ev.w && rect[3] === ev.h;
             if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
@@ -1521,6 +1535,7 @@ class HudApp {
         if (ci === 0) c.on('hosting', (target, into, state) => {
             if (target !== 'map' || into !== 'panel' || state === 'live') return;
             this.mapHostLive = false;
+            if (this.mapFuelCutoutRect && this.mapHostRect !== this.mapFuelCutoutRect) this._setMapFuelCutouts(null);
             if (this.mapLive && this.mapShown) this._mapLive();
         });
         c.on('disconnected', () => {
@@ -1542,6 +1557,8 @@ class HudApp {
                 this.layerStates.delete(key);
             });
             if (ci === 0) {
+                this.mapFuelCutoutRect = null;
+                this.mapFuelCutoutCount = 0;
                 this.mapHostRect = null;
                 this.mapHostHidden = false;
                 this.mapHostLive = false;
@@ -1588,6 +1605,7 @@ class HudApp {
             this._statusSoon();
         });
         c.on('refused', (op, ref, reason) => {
+            if (op === 'cutout') return;
             if (ci === 0 && this.panelPreloadRef && ref === this.panelPreloadRef) {
                 this.panelPreloadRefused = true;
                 this._releasePanelPreload();
@@ -1686,7 +1704,9 @@ class HudApp {
     _wazeWindow() {
         if (this.ctx.settings.get('viewProfile') === 'mtrack') return null;
         const left = this.setting('viewLeftsport');
-        if (left === 'waze' || left === 'oemNavi') return this.mapLeftWindow;
+        if (left === 'waze' || left === 'oemNavi') {
+            return this.client.canCutout && !this.mapCutoutRefused ? this.mapLeftWindow : this.safeLeftMapWindow;
+        }
         const center = this.setting('viewCentersport');
         return (center === 'waze' || center === 'oemNavi') ? this.mapWindow : null;
     }
@@ -1695,6 +1715,16 @@ class HudApp {
     _oemMapPicked() {
         return this.viewProfile === 'sport' &&
             (this.setting('viewLeftsport') === 'oemNavi' || this.setting('viewCentersport') === 'oemNavi');
+    }
+
+    _setMapFuelCutouts(rect) {
+        if (rect === this.mapFuelCutoutRect) return;
+        const bands = rect ? panelArt.fuelMapCutouts(rect) : [];
+        for (let i = 0; i < Math.max(this.mapFuelCutoutCount || 0, bands.length); i++) {
+            this.client.cutout(i, bands[i]);
+        }
+        this.mapFuelCutoutRect = rect;
+        this.mapFuelCutoutCount = bands.length;
     }
 
     /** Route Waze to the native cluster or the M-TRACK window for the active driving profile. */
@@ -1715,6 +1745,7 @@ class HudApp {
             this.mapHostHidden = hidden;
             this.mapHostLive = false;
             if (this.mapLive && this.mapShown) this._mapLive();
+            if (hosting && window === this.mapLeftWindow) this._setMapFuelCutouts(window);
             if (this.client.ready && (rect || this.client.hostLayers)) this.client.hostMap(rect, hidden);
         }
         this.waze.want(!available || hidden || (sport && (selected === 'waze' || this.setting('viewLeftsport') === 'waze') && !hosting) ? null
@@ -2867,6 +2898,7 @@ class HudApp {
         const mapCover = layout.widgets.find((w) => w.holeWhen === 'mapCenterUp' || w.holeWhen === 'mapUp');
         this.mapWindow = mapCover && mapCover.hole;
         this.mapLeftWindow = mapCover && mapCover.hole2When === 'mapLeftUp' && mapCover.hole2;
+        this.safeLeftMapWindow = this.mapLeftWindow && panelArt.safeLeftMapWindow(this.mapLeftWindow);
         this.mapLayout = !!mapCover;
         // "mapLive" holds only while nothing else changes with the map (a widget toggled on mapUp needs the rebuild)
         this.mapLive = layout.mapLive === true && !layout.widgets.some((w) => typeof w.toggle === 'string' && w.toggle.indexOf('mapUp') >= 0);
@@ -3081,7 +3113,7 @@ class HudApp {
         if (!asset || typeof asset.rgba !== 'string') throw new Error('Missing artwork ' + name);
         const pixels = inflateSync(Buffer.from(asset.rgba, 'base64'));
         if (pixels.length !== w.w * w.h * 4) throw new Error('Artwork dimensions do not match ' + name);
-        return name === 'm340' || name === 'm340_bmw' ? require('./panel_art').expandedPanels(pixels, w.w, w.h) : pixels;
+        return name === 'm340' || name === 'm340_bmw' ? panelArt.expandedPanels(pixels, w.w, w.h) : pixels;
     }
 
     _sideBackdrop(x) {
@@ -3101,7 +3133,7 @@ class HudApp {
         }
         const rect = this.mapHostRect;
         if (!x.mapBackdrops.has(rect)) {
-            x.mapBackdrops.set(rect, wazeMask.mask(base, x.w, rect, rect === this.mapLeftWindow ? 'left' : 'center'));
+            x.mapBackdrops.set(rect, wazeMask.mask(base, x.w, rect, rect === this.mapWindow ? 'center' : 'left'));
         }
         return x.mapBackdrops.get(rect);
     }
@@ -3791,7 +3823,7 @@ class HudApp {
         const when = w[key === 'hole' ? 'holeWhen' : key + 'When'] !== undefined
             ? w[key === 'hole' ? 'holeWhen' : key + 'When'] : w.holeWhen;
         const on = when === true || (when && this._toggleOn(when));
-        const h = w[key] && on ? w[key] : null;
+        const h = w[key] && on ? (when === 'mapLeftUp' ? this.mapHostRect : w[key]) : null;
         if (!h) return [0, 0, 0, 0];
         const inset = isNum(w.holeInset) ? w.holeInset : 6;
         return [h[0] + inset - w.x, h[1] + inset - w.y, Math.max(0, h[2] - 2 * inset), Math.max(0, h[3] - 2 * inset)];

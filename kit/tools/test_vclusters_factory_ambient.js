@@ -115,7 +115,49 @@ async function main() {
     assert.deepStrictEqual(unknown.factoryWrites, []);
     assert.strictEqual(unknown.moduleWrites.length, 1, 'an unavailable BMW profile does not disable legacy red');
 
-    console.log('MView ambient rollback: legacy red and release, guarded factory recovery and retry passed');
+    const warm = fixture(2, false);
+    warm.ambient.discover = SportAmbient.prototype.discover;
+    warm.ambient.request = async (service, did, data) => {
+        warm.moduleWrites.push({ service, data });
+        return service === 0x22 ? [0x62, ...did, 5, 0, 0, 0, 70, 0, 0, 0, 0, 0] : [0x6e];
+    };
+    const realNow = Date.now;
+    let time = 100000;
+    Date.now = () => time;
+    try {
+        await warm.ambient.run();
+        assert.deepStrictEqual(warm.moduleWrites.map(item => item.service), [0x22, 0x22], 'Comfort warms the two buses without changing a light');
+        time += 29000;
+        await warm.ambient.run();
+        assert.strictEqual(warm.moduleWrites.length, 2, 'do not poll a fresh Comfort snapshot');
+        warm.ambient.mode = 'sport';
+        await warm.ambient.run();
+        assert.deepStrictEqual(warm.moduleWrites.map(item => item.service), [0x22, 0x22, 0x2e, 0x2e],
+            'SPORT can start with colour writes without another scan');
+        assert.deepStrictEqual(warm.moduleWrites.slice(2).map(item => item.data),
+            [[1, 1, 70, 254, 0, 0, 30], [1, 1, 70, 254, 0, 0, 30]], 'keep individual writes, brightness and the temporary lease');
+
+        const partial = fixture(2, false);
+        partial.ambient.discover = async bus => bus.read[0] === 0xda
+            ? [1, 2].map(nad => ({ bus, nad, brightness: 70 })) : [];
+        partial.ambient.mode = 'sport';
+        let misses = 1;
+        partial.ambient.request = async (_, _did, data) => {
+            partial.moduleWrites.push(data);
+            return data[0] === 2 && misses-- > 0 ? null : [0x6e];
+        };
+        await partial.ambient.run();
+        assert.strictEqual(partial.ambient.applyRetry, 1500);
+        time += 1500;
+        await partial.ambient.run();
+        assert.deepStrictEqual(partial.moduleWrites.map(data => data[0]), [1, 2, 2],
+            'retry the missing light early without repeating the acknowledged one');
+        time += 12001;
+        await partial.ambient.run();
+        assert.deepStrictEqual(partial.moduleWrites.slice(-2).map(data => data[0]), [1, 2], 'regular renewal still refreshes both lights');
+    } finally { Date.now = realNow; }
+
+    console.log('MView ambient: early SPORT writes, targeted retries, release and guarded BMW recovery passed');
 }
 
 main().catch(e => { console.error(e); process.exitCode = 1; }).then(() => {

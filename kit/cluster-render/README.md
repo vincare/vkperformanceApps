@@ -1,6 +1,6 @@
 # cluster-render (vendored)
 
-Unmodified files of the **cluster-render** service, release `cluster-render@0.8.14`, from
+Unmodified files of the **cluster-render** service, release `cluster-render@0.8.22`, from
 <https://github.com/robertnisipeanu/idrive-apps> (`native/cluster-render`, GPL-3.0-or-later -
 see `LICENSE`).
 

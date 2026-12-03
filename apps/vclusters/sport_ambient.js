@@ -13,7 +13,8 @@ const RENEW_MS = 12000;
 const DISCOVERY_MS = 8000;
 const WRITE_MS = 2500;
 const APPLY_RETRY_MS = 1500;
-const CACHE_MS = 15000;
+const CACHE_MS = 45000;
+const WARM_REFRESH_MS = 30000;
 const RELEASE_RETRY_MS = 750;
 
 function foundLights(bus, response) {
@@ -62,6 +63,12 @@ class SportAmbient {
             return;
         }
         clearTimeout(this.timer);
+        if (this.want()) {
+            if (!this.requestedAt) this.requestedAt = Date.now();
+        } else {
+            this.requestedAt = null;
+            this.acknowledgements = null;
+        }
         this.pending = true;
         if (this.busy) return;
         this.busy = true;
@@ -75,8 +82,9 @@ class SportAmbient {
             else if (this.want() || this.applied.size) {
                 this.timer = setTimeout(() => this.sync(), this.want() ? this.applyRetry : RELEASE_RETRY_MS);
                 if (this.timer.unref) this.timer.unref();
-            } else if (this.factoryRecovery.canRetry()) {
-                this.timer = setTimeout(() => this.sync(), RECOVERY_RETRY_MS);
+            } else if (this.factoryRecovery.canRetry() || (this.enabled() && this.mode)) {
+                const delay = this.factoryRecovery.canRetry() ? RECOVERY_RETRY_MS : WARM_REFRESH_MS;
+                this.timer = setTimeout(() => this.sync(), delay);
                 if (this.timer.unref) this.timer.unref();
             }
         });
@@ -88,11 +96,16 @@ class SportAmbient {
                 r[0] === 0x7f && r[1] === service, { maxRetries: 1, pendingTimeoutMs: timeout });
     }
 
-    async discover(bus) {
+    cached(bus, maxAge = CACHE_MS) {
         const cached = this.buses.get(bus);
         // Keep the OEM brightness snapshot while our override may be active.
-        if (cached && (Date.now() - cached.at < CACHE_MS ||
-            Array.from(this.applied.values()).some(light => light.bus === bus))) return cached.modules;
+        return cached && (Date.now() - cached.at < maxAge ||
+            Array.from(this.applied.values()).some(light => light.bus === bus)) ? cached : null;
+    }
+
+    async discover(bus, maxAge) {
+        const cached = this.cached(bus, maxAge);
+        if (cached) return cached.modules;
         try {
             const reply = await this.request(0x22, bus.read, [], DISCOVERY_MS);
             if (reply && reply[0] === 0x62) {
@@ -106,17 +119,24 @@ class SportAmbient {
                 return [];
             }
         } catch (e) { this.ctx.log.warn('SPORT ambient discovery: ' + e); }
-        return cached ? cached.modules : [];
+        const recent = this.cached(bus);
+        return recent ? recent.modules : [];
     }
 
     async apply(light) {
         const key = BUSES.indexOf(light.bus) + '/' + light.nad;
         const previous = this.applied.get(key);
+        if (previous && previous.brightness === light.brightness && previous.confirmedAt != null &&
+            Date.now() - previous.confirmedAt < RENEW_MS) return true;
         // A missing reply does not rule out an applied override.
-        this.applied.set(key, Object.assign({ expires: Date.now() + LEASE_S * 1000 + 5000 }, light));
+        const attempt = Object.assign({ expires: Date.now() + LEASE_S * 1000 + 5000 }, light);
+        this.applied.set(key, attempt);
         try {
             const reply = await this.request(0x2e, light.bus.write, [light.nad, 1, light.brightness, 254, 0, 0, LEASE_S], WRITE_MS);
-            if (reply && reply[0] === 0x6e) return true;
+            if (reply && reply[0] === 0x6e) {
+                attempt.confirmedAt = Date.now();
+                return true;
+            }
             if (reply) {
                 if (previous) this.applied.set(key, previous);
                 else this.applied.delete(key);
@@ -129,6 +149,9 @@ class SportAmbient {
         for (const [key, light] of this.applied) {
             if (this.want()) return;
             if (Date.now() >= light.expires) { this.applied.delete(key); continue; }
+            // A release may take effect even if its acknowledgement is lost.
+            // Reapply this light if SPORT returns while the release is underway.
+            light.confirmedAt = null;
             try {
                 const reply = await this.request(0x2e, light.bus.write, [light.nad, 0, 0, 0, 0, 0, 0], WRITE_MS);
                 if (reply && reply[0] === 0x6e) this.applied.delete(key);
@@ -147,7 +170,7 @@ class SportAmbient {
             if (this.want()) return;
             this.setStatus(this.applied.size ? 'Restoring BMW lighting'
                 : this.enabled() ? 'Ready · BMW lighting' : 'Off · BMW lighting');
-            if (!this.enabled() || this.applied.size) return;
+            if (!this.enabled() || !this.mode || this.applied.size) return;
         }
 
         if (!this.diag || !this.diag.p) {
@@ -155,25 +178,32 @@ class SportAmbient {
             this.diag.quiet = true;
             if (!this.diag.p) throw new Error('Diagnostic link unavailable');
         }
-        let confirmed = 0, total = 0;
-        for (const bus of BUSES) {
+        let confirmed = 0, total = 0, firstAck = null;
+        const batchAt = Date.now();
+        const requestedAt = this.requestedAt || batchAt;
+        const buses = sport ? BUSES.slice().sort((a, b) => Number(!!this.cached(b)) - Number(!!this.cached(a))) : BUSES;
+        for (const bus of buses) {
             if (!this.enabled() || this.want() !== sport) return;
-            const modules = await this.discover(bus);
+            const modules = await this.discover(bus, sport ? CACHE_MS : WARM_REFRESH_MS);
             if (!sport) continue;
             total += modules.length;
             // A group write may be acknowledged without changing the LEDs.
             for (const light of modules) {
                 if (!this.want()) return;
-                if (await this.apply(light)) confirmed++;
+                if (await this.apply(light)) {
+                    if (firstAck === null) firstAck = Date.now() - requestedAt;
+                    confirmed++;
+                }
             }
         }
         if (!sport) return;
-        this.applyRetry = confirmed ? RENEW_MS : APPLY_RETRY_MS;
+        this.applyRetry = confirmed && confirmed === total ? RENEW_MS : APPLY_RETRY_MS;
         if (!this.want()) return;
         const acknowledgements = confirmed + '/' + total;
         if (acknowledgements !== this.acknowledgements) {
             this.acknowledgements = acknowledgements;
-            this.ctx.log.info('SPORT ambient: ' + acknowledgements + ' lights acknowledged');
+            this.ctx.log.info('SPORT ambient: ' + acknowledgements + ' lights acknowledged' +
+                (firstAck === null ? '' : ', first after ' + firstAck + ' ms, batch ' + (Date.now() - batchAt) + ' ms'));
         }
         this.setStatus(confirmed ? 'Red requested · ' + confirmed + ' / ' + total + ' lights acknowledged'
             : 'No active RGB lights confirmed');

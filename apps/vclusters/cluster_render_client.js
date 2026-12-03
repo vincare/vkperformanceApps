@@ -217,6 +217,7 @@ class ClusterRender extends EventEmitter {
             this.canPreload = ev.backend === 'id7' && (ev.preload === 1 || ev.preload === true);
             this.hostLayers = ev.host_layers === 1 || ev.host_layers === true;
             this.hostHide = ev.host_hide === 1 || ev.host_hide === true;
+            this.canCutout = ev.cutout === 1 || ev.cutout === true;
             this.ready = true;
             this.backoff = 0;
             this._pump();
@@ -263,6 +264,12 @@ class ClusterRender extends EventEmitter {
             this._send(msg);
         }
         return true;
+    }
+
+    cutout(id, rect) {
+        if (!this.ready || !this.canCutout) return;
+        const [x, y, w, h] = rect || [0, 0, 0, 0];
+        this._send({ op: 'cutout', target: 'panel', id, x, y, w, h });
     }
 
     _send(obj) { this._write(jsonMessage(obj)); }
