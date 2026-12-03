@@ -310,6 +310,9 @@ const TICK_MS = 50;              // 20 Hz: shift bar and gauges (the "fps60" set
 const FAST_TICK_MS = 1000 / 60;
 const MTRACK_DEFAULT_SAMPLE_MS = 100;
 const MTRACK_GAUGE_EPSILON = 1 / 32000;
+const MTRACK_SHIFT_WINDOW_MS = 520;
+const MTRACK_SHIFT_SAMPLE_MS = 150;
+const MTRACK_SHIFT_DIRECTION_RPM = 80;
 const LATEST_GAUGE_POSITION = { latest: true };
 const MTRACK_LOAD_TIMEOUT_MS = 12000;
 const MTRACK_UPLOAD_CHECK_MS = 100;
@@ -1459,7 +1462,7 @@ class HudApp {
             if (perf.lastSample) perf.maxSampleGap = Math.max(perf.maxSampleGap, at - perf.lastSample);
             perf.lastSample = at;
             perf.samples++;
-            this._guard('rpm sample gauges', () => this._tickGauges(Date.now()));
+            this._guard('rpm sample gauges', () => this._tickGauges(Date.now(), true));
         });
         this.car.onSample((d, t) => this._gSample(d, t), () => { this.gBuf = []; this.gSm = null; this.resetG(); });
         this.resetG();
@@ -3862,18 +3865,26 @@ class HudApp {
         this._status();
     }
 
-    _tickGauges(now) {
+    _gaugeLog(message) {
+        // The kit writes logs synchronously. Submit the gauge frame before that work.
+        if (this.activeName === 'm340') setImmediate(() => this.log.info(message));
+        else this.log.info(message);
+    }
+
+    _tickGauges(now, rpmOnly = false) {
         const perf = this.gaugePerf;
-        if (perf.lastTick) {
+        if (!rpmOnly && perf.lastTick) {
             const gap = now - perf.lastTick;
             perf.maxGap = Math.max(perf.maxGap, gap);
             if (gap > 34) perf.late++;
         }
-        perf.lastTick = now;
-        perf.ticks++;
-        if (this.clients.some(c => c.blocked)) perf.blocked++;
-        if (now - perf.since >= 10000) {
-            if (this.activeName === 'm340') this.log.info('gauge timing: ticks=' + perf.ticks +
+        if (!rpmOnly) {
+            perf.lastTick = now;
+            perf.ticks++;
+            if (this.clients.some(c => c.blocked)) perf.blocked++;
+        }
+        if (!rpmOnly && now - perf.since >= 10000) {
+            if (this.activeName === 'm340') this._gaugeLog('gauge timing: ticks=' + perf.ticks +
                 ' late=' + perf.late + ' maxTickGap=' + perf.maxGap + 'ms rpmSamples=' + perf.samples +
                 ' maxRpmGap=' + perf.maxSampleGap + 'ms blockedTicks=' + perf.blocked +
                 ' maxGaugeWork=' + Math.round(perf.maxWork || 0) + 'ms slowGaugeTicks=' + (perf.slowWork || 0) +
@@ -3886,14 +3897,16 @@ class HudApp {
         const workStart = process.uptime() * 1000;
         this._smoothRpm(now);
         if (!this.client.ready) return;
+        const widgets = rpmOnly ? this.movingWidgets.filter(x => x.w.type === 'mtach') : this.movingWidgets;
+        const clients = rpmOnly ? new Set(widgets.map(x => x.c)) : this.clients;
         // Keep the 60 Hz position updates independent of text rasterization,
         // map uploads and the other work in the slower UI tick.
-        this.clients.forEach(c => c.beginGaugeFrame());
+        clients.forEach(c => c.beginGaugeFrame());
         try {
-            this.movingWidgets.forEach(x => this._guard('widget ' + x.w.id, () => this._update(x, now, false)));
+            widgets.forEach(x => this._guard('widget ' + x.w.id, () => this._update(x, now, false)));
         } finally {
             const flushStart = process.uptime() * 1000;
-            this.clients.forEach(c => c.endGaugeFrame());
+            clients.forEach(c => c.endGaugeFrame());
             const flushEnd = process.uptime() * 1000;
             const spent = flushEnd - workStart;
             const current = this.gaugePerf;
@@ -3902,7 +3915,7 @@ class HudApp {
             current.maxFlush = Math.max(current.maxFlush || 0, flushEnd - flushStart);
             if (spent > 8) current.slowWork = (current.slowWork || 0) + 1;
         }
-        this._tickRightFade(process.uptime() * 1000);
+        if (!rpmOnly) this._tickRightFade(process.uptime() * 1000);
     }
 
     _tick() {
@@ -3970,9 +3983,11 @@ class HudApp {
     _liveGauge(x, name, target, now, ms, snap) {
         const g = x.gauge || (x.gauge = { position: target, speed: 0, at: now });
         const previous = g.position;
-        // Use the full elapsed time after a missed timer slot. A 50 ms cap made
-        // the needle fall behind and visibly catch up over several later frames.
-        const dt = Math.max(0, Math.min(150, now - g.at));
+        // A newly confirmed shift only became visible this tick. After a
+        // stall, start that sweep now instead of spending the whole gap on it.
+        // Ordinary tracking still makes up the full elapsed time.
+        const dt = snap && name === 'u_value' ? Math.max(6, Math.min(FAST_TICK_MS, now - g.at))
+            : Math.max(0, Math.min(150, now - g.at));
         g.at = now;
         const offset = previous - target;
         if (snap) g.snapUntil = now + 100;
@@ -4008,6 +4023,10 @@ class HudApp {
         if (!isNum(rpm)) return rpm;
         const sampleAt = this.car.rpmAt || 0;
         if (sampleAt <= (this.gaugeShiftAt || 0)) return rpm;
+        const shift = this.rpmShift;
+        if (shift && (shift.confirmedAt
+            ? now - shift.confirmedAt < MTRACK_SHIFT_SAMPLE_MS
+            : now - this.gaugeShiftAt <= MTRACK_SHIFT_WINDOW_MS)) return rpm;
         if (sampleAt && sampleAt !== this.rpmPredAt) {
             const h = this.rpmPredHist = this.rpmPredHist || [];
             h.push({ v: rpm, t: sampleAt });
@@ -4051,13 +4070,17 @@ class HudApp {
         const data = this.car.data();
         const raw = isNum(test) ? test : data.rpm;
         const gear = !data.gearGuessed && Number.isInteger(data.gear) && data.gear > 0 ? data.gear : null;
-        if (gear !== null && this.gaugeGear !== null && gear !== this.gaugeGear) {
+        const gearChanged = gear !== null && this.gaugeGear !== null && gear !== this.gaugeGear;
+        const photo = this.activeName === 'm340';
+        if (!photo) this.rpmShift = null;
+        if (gearChanged) {
             this.gaugeShiftAt = now;
+            if (photo) this.rpmShift = { direction: gear > this.gaugeGear ? -1 : 1, baseline: this.rpmSampleValue };
             this.rpmPredHist = [];
             this.rpmPredAt = 0;
             this.rpmRate = 0;
             this.rpmRisingFast = false;
-            this.log.info('gauge shift ' + this.gaugeGear + '->' + gear +
+            this._gaugeLog('gauge shift ' + this.gaugeGear + '->' + gear +
                 ' mode=' + this._program(data) + ' rpm=' + (isNum(raw) ? Math.round(raw) : '--') +
                 ' rpmAge=' + (isNum(this.car.rpmAt) ? Math.max(0, now - this.car.rpmAt) : '--') + 'ms');
         }
@@ -4065,8 +4088,28 @@ class HudApp {
         const sampleAt = isNum(test) ? now : this.car.rpmAt;
         const newSample = isNum(sampleAt) && (sampleAt !== this.rpmSampleAt || raw !== this.rpmSampleValue);
         const change = isNum(raw) && isNum(this.rpmSampleValue) ? raw - this.rpmSampleValue : 0;
-        const shiftSnap = newSample && now - this.gaugeShiftAt <= 700 &&
+        let shiftSnap = newSample && now - this.gaugeShiftAt <= 700 &&
             this.rpmShiftSnappedAt !== this.gaugeShiftAt && Math.abs(change) >= 80;
+        const shift = this.rpmShift;
+        if (photo) {
+            shiftSnap = false;
+            if (shift && !shift.confirmedAt && now - this.gaugeShiftAt <= MTRACK_SHIFT_WINDOW_MS && isNum(raw)) {
+                // A coast or throttle blip in the opposite direction can be
+                // the first sample around a shift. Wait for measured movement
+                // in the gear's direction, including a sample that led the gear.
+                const afterGear = newSample && isNum(shift.baseline) && shift.direction * change > 0 &&
+                    shift.direction * (raw - shift.baseline) >= MTRACK_SHIFT_DIRECTION_RPM;
+                const beforeGear = gearChanged && !newSample && now - sampleAt <= MTRACK_SHIFT_SAMPLE_MS &&
+                    isNum(this.rpmPreviousSampleAt) && isNum(this.rpmPreviousSampleValue) &&
+                    sampleAt - this.rpmPreviousSampleAt <= MTRACK_SHIFT_SAMPLE_MS &&
+                    shift.direction * (raw - this.rpmPreviousSampleValue) >= 250;
+                if (!isNum(shift.baseline)) shift.baseline = raw;
+                if (afterGear || beforeGear) {
+                    shift.confirmedAt = now;
+                    shiftSnap = !beforeGear || now - this.rpmDropSnapAt >= 120;
+                }
+            }
+        }
         // On some cars the RPM event precedes the gearbox event. Recognise a
         // fast, substantial drop in D/M so that the needle does not spend the
         // next 200 ms easing through an already completed upshift.
@@ -4074,13 +4117,13 @@ class HudApp {
             if (!this.rpmDropPeak || now - this.rpmDropPeak.at > 250 || raw > this.rpmDropPeak.rpm)
                 this.rpmDropPeak = { rpm: raw, at: now };
         }
-        const fastDrop = newSample && this.rpmDropPeak &&
+        const fastDrop = newSample && (!shift || now - this.gaugeShiftAt > 750) && this.rpmDropPeak &&
             this.rpmDropPeak.rpm - raw >= 400 && now - this.rpmDropPeak.at <= 250 &&
             now - this.rpmDropSnapAt > 450 && this.rpmDropPeak.rpm >= 2300 &&
             isNum(data.speed) && data.speed >= 5 && (data.stage === 'D' || (isNum(data.gear) && data.gear > 0));
         this.rpmSnapTick = shiftSnap || fastDrop;
         if (fastDrop) {
-            this.log.info('gauge fast RPM drop mode=' + this._program(data) + ' ' +
+            this._gaugeLog('gauge fast RPM drop mode=' + this._program(data) + ' ' +
                 Math.round(this.rpmDropPeak.rpm) + '->' + Math.round(raw) +
                 ' in ' + (now - this.rpmDropPeak.at) + 'ms, gear=' + (gear || '--'));
             this.rpmDropSnapAt = now;
@@ -4091,7 +4134,12 @@ class HudApp {
             this.rpmDropSnapAt = now;
             this.rpmDropPeak = { rpm: raw, at: now };
         }
-        if (newSample) { this.rpmSampleAt = sampleAt; this.rpmSampleValue = raw; }
+        if (newSample) {
+            this.rpmPreviousSampleAt = this.rpmSampleAt;
+            this.rpmPreviousSampleValue = this.rpmSampleValue;
+            this.rpmSampleAt = sampleAt;
+            this.rpmSampleValue = raw;
+        }
         this.rpmMeasured = raw;
         this._gaugeInterval('rpm', this.car.rpmAt);
         this._gaugeInterval('torque', this.car.torqueAt);

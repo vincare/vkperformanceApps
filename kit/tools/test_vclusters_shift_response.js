@@ -144,3 +144,70 @@ scan._smoothRpm = () => {};
 scan._update = x => updated.push(x.w.id);
 scan._tickGauges(1016);
 assert.deepStrictEqual(updated, ['4', '8', '12'], 'the gauge timer visits only moving widgets');
+
+scan.movingWidgets[0].w.type = 'mtach';
+scan.movingWidgets[0].c = scan.clients[0];
+updated.length = 0;
+scan._tickGauges(1022, true);
+assert.deepStrictEqual(updated, ['4'], 'an RPM sample does not redraw the other gauges');
+assert.strictEqual(scan.gaugePerf.ticks, 1, 'sample dispatch is separate from the 60 Hz timer measurements');
+
+function photoHud() {
+    const app = Object.create(HudApp.prototype);
+    let data;
+    Object.assign(app, {
+        activeName: 'm340',
+        car: { rpmAt: 0, data: () => data },
+        _testRpm: () => null,
+        _gaugeInterval: () => {},
+        _gaugeLog: () => {},
+        gaugeGear: null,
+        gaugeShiftAt: 0,
+        rpmDropSnapAt: 0,
+    });
+    return {
+        app,
+        feed(now, sampleAt, rpm, gear, program = 'M') {
+            data = { rpm, gear, speed: 50, stage: 'D', program };
+            app.car.rpmAt = sampleAt;
+            app._smoothRpm(now);
+        },
+    };
+}
+
+for (const [from, to, direction, program] of [[3, 4, -1, 'D'], [4, 3, 1, 'M']]) {
+    const { app, feed } = photoHud();
+    feed(6000, 6000, 3000, from, program);
+    feed(6030, 6000, 3000, to, program);
+    assert.strictEqual(app.rpmSnapTick, false, 'a gear event alone never changes the RPM value');
+    feed(6090, 6090, 3000 - direction * 100, to, program);
+    assert.strictEqual(app.rpmSnapTick, false, 'motion opposite the shift does not consume its fast response');
+    assert.strictEqual(app._rpmPredict(3000 - direction * 100, 6130), 3000 - direction * 100);
+    feed(6180, 6180, 3000 + direction * 40, to, program);
+    assert.strictEqual(app.rpmSnapTick, false, 'small motion does not confirm a shift');
+    feed(6270, 6270, 3000 + direction * 100, to, program);
+    assert.strictEqual(app.rpmSnapTick, true, 'cumulative motion in the confirmed gear direction triggers fast response');
+    assert.strictEqual(app._rpmPredict(3000 + direction * 100, 6350), 3000 + direction * 100);
+    feed(6360, 6360, 3000 + direction * 180, to, program);
+    assert.strictEqual(app.rpmSnapTick, false, 'later samples cannot restart the same shift');
+}
+
+const leading = photoHud();
+leading.feed(8000, 8000, 1850, 4);
+leading.feed(8100, 8100, 2270, 4);
+leading.feed(8150, 8100, 2270, 3);
+assert.strictEqual(leading.app.rpmSnapTick, true, 'a measured rev match can precede the downshift notification');
+
+for (const [previous, target] of [[0.62, 0.32], [0.24, 0.49]]) {
+    const values = [];
+    const gauge = { c: { uniform: (_ref, _name, sample) => values.push(sample[0]) }, ref: 4 };
+    hud._animGauge(gauge, 'u_value', previous, 9000, 110, false);
+    hud._animGauge(gauge, 'u_value', target, 9253, 110, true);
+    hud._animGauge(gauge, 'u_value', target, 9269, 110, false);
+    const remaining = index => Math.abs(values[index] - target);
+    assert(remaining(1) > 0.1 * remaining(0) && remaining(1) < remaining(0),
+        'the first confirmed value after a 253 ms stall starts a sweep instead of jumping to its end');
+    assert(remaining(2) < remaining(1), 'the next frame continues the shift sweep');
+}
+
+console.log('MView RPM: directional D/M shifts, early rev match, stale-sample hold and late-frame sweeps passed');
