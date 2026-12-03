@@ -280,11 +280,13 @@ void main() {
 }
 `;
 
-const { FUEL_WINDOW } = require('./panel_art');
+const { FUEL_WINDOW, FUEL_EDGE_INSET } = require('./panel_art');
 const fuelWindowEdges = FUEL_WINDOW.map((a, i) => {
     const vec = p => 'vec2(' + p.map(v => v.toFixed(2)).join(', ') + ')';
-    return '    d = max(d, gaugeEdge(p, ' + vec(a) + ', ' + vec(FUEL_WINDOW[(i + 1) % FUEL_WINDOW.length]) + '));';
+    const point = i === 2 || i === 3 ? 'p + vec2(inset, 0.0)' : 'p';
+    return '    d = max(d, gaugeEdge(' + point + ', ' + vec(a) + ', ' + vec(FUEL_WINDOW[(i + 1) % FUEL_WINDOW.length]) + '));';
 }).join('\n');
+const [fuelStart, fuelFull, fuelTaper, fuelEnd, fuelWidth] = FUEL_EDGE_INSET.map(value => value.toFixed(1));
 
 const FILL = `// Solid fill for a cluster-render "effect" layer (GLSL ES 1.00): u_color everywhere, except a
 // see-through rounded hole u_hole (x, y, w, h px from the layer's top left; w = 0: no hole), radius u_holeR.
@@ -306,6 +308,8 @@ float gaugeEdge(vec2 p, vec2 a, vec2 b) {
     return d.y * (p.x - a.x) - d.x * (p.y - a.y);
 }
 float fuelWindow(vec2 p) {
+    float inset = ${fuelWidth} * smoothstep(${fuelStart}, ${fuelFull}, p.y)
+        * (1.0 - smoothstep(${fuelTaper}, ${fuelEnd}, p.y));
     float d = -10000.0;
 ${fuelWindowEdges}
     return smoothstep(-1.5, 1.5, d);

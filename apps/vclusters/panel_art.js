@@ -4,10 +4,12 @@
 // The black shader cover and the photo artwork both use this aperture.
 const FUEL_WINDOW = [[-12, 624], [-12, 412], [95.75, 413],
     [208, 581], [242, 646], [140, 654]];
+// Pull the diagonal in between the top of the scale and its red bottom tip.
+const FUEL_EDGE_INSET = [409, 437, 584, 611, 18];
 const fuelEdges = FUEL_WINDOW.map(([x, y], i) => {
     const [ex, ey] = FUEL_WINDOW[(i + 1) % FUEL_WINDOW.length];
     const len = Math.hypot(ex - x, ey - y);
-    return [x, y, (ey - y) / len, (ex - x) / len];
+    return [x, y, (ey - y) / len, (ex - x) / len, i === 2 || i === 3];
 });
 
 // Reshape the original artwork itself. A separate layer leaves a second panel
@@ -20,6 +22,7 @@ function expandedPanels(source, width, height) {
         const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
         return t * t * (3 - 2 * t);
     };
+    const [start, full, taper, end, insetWidth] = FUEL_EDGE_INSET;
     for (let y = 0; y < height; y++) {
         for (let side = 0; side < 2; side++) {
             for (let x = 0; x < 500; x++) {
@@ -41,12 +44,13 @@ function expandedPanels(source, width, height) {
         }
         const py = y + 84 + 0.5; // the artwork is placed at y=84 on the cluster
         if (py < 407 || py > 660) continue;
+        const inset = insetWidth * blend(start, full, py) * (1 - blend(taper, end, py));
         for (let x = 0; x < 248; x++) {
             const alpha = (y * width + x) * 4 + 3;
             if (!result[alpha]) continue;
             let d = -Infinity;
-            for (const [ex, ey, dy, dx] of fuelEdges) {
-                d = Math.max(d, dy * (x + 0.5 - ex) - dx * (py - ey));
+            for (const [ex, ey, dy, dx, diagonal] of fuelEdges) {
+                d = Math.max(d, dy * (x + 0.5 - ex + (diagonal ? inset : 0)) - dx * (py - ey));
                 if (d >= 5) break;
             }
             if (d < 5) result[alpha] = Math.round(result[alpha] * blend(1.5, 5, d));
@@ -55,4 +59,4 @@ function expandedPanels(source, width, height) {
     return result;
 }
 
-module.exports = { expandedPanels, FUEL_WINDOW };
+module.exports = { expandedPanels, FUEL_WINDOW, FUEL_EDGE_INSET };
