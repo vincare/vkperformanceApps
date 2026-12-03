@@ -969,6 +969,7 @@ class Page {
         const all = this.get('clusterModePolicy') === 'all';
         const ambient = this.hud.sportAmbient;
         const follow = this.get('sportAmbient');
+        const factorySlot = ambient.factorySlot();
         const row = (key, label, y, h, { action, checked, note }) => {
             const id = 'modes:' + key;
             const focused = this.ctx.display && this.ctx.display.focusKey === 'tgt:' + id;
@@ -1016,9 +1017,16 @@ class Page {
                     note: follow ? 'Sport Ambient is Enabled' : 'Sport Ambient is Disabled',
                     action: () => this.set('sportAmbient', !follow),
                 }],
-                ['red', MODES_PAGES.red, { action: () => this.openModesSection('red', 'guide') }],
+                ['capture-ambient', 'Use current BMW colour', {
+                    note: factorySlot ? 'BMW colour #' + factorySlot + ' saved for SPORT' : 'Save your iDrive colour in COMFORT',
+                    action: () => ambient.captureFactoryColour(),
+                }],
             ];
-            description = 'Temporary red cabin lighting in SPORT.';
+            if (factorySlot) rows.push(['clear-ambient', 'Use custom red', {
+                action: () => this.set('sportAmbientFactorySlot', 0),
+            }]);
+            rows.push(['red', MODES_PAGES.red, { action: () => this.openModesSection('red', 'guide') }]);
+            description = factorySlot ? 'BMW factory colour in SPORT.' : 'Custom red cabin lighting in SPORT.';
         } else {
             rows = [['guide', MODES_PAGES.red, { note: 'Operation and test steps' }]];
             description = 'How to test Sport mode ambient';
@@ -1029,21 +1037,20 @@ class Page {
         cv.text(description, previewX, top + 34, 28, menuStyle.secondary, menuStyle.font);
         if (section === 'ambient' || section === 'red') {
             const details = section === 'ambient' ? [
-                'SPORT, SPORT PLUS and SPORT INDIVIDUAL use red.',
-                'COMFORT, ECO or turning this option off returns',
-                'control to the original BMW cabin lighting.',
-                'The BMW palette and saved colour are kept.',
+                'Applies in SPORT, SPORT PLUS and SPORT INDIVIDUAL.',
+                factorySlot ? 'COMFORT, ECO or turning this option off restores'
+                    : 'COMFORT, ECO or turning this option off returns',
+                factorySlot ? 'the BMW colour active before SPORT.' : 'control to the original BMW cabin lighting.',
                 '',
                 ambient.status,
             ] : [
-                '1. Park and turn on BMW ambient lighting.',
-                '2. Leave your usual BMW colour selected.',
-                '3. Choose Enable Sport Ambient Lighting, then SPORT.',
-                '4. Switch to COMFORT or ECO and check the colour.',
-                '5. Try switching the option off while in SPORT.',
+                '1. Park in COMFORT and select a colour in BMW iDrive.',
+                '2. Tap Use current BMW colour to save it for SPORT.',
+                '3. Set your usual colour again in BMW iDrive.',
+                '4. Enable Sport Ambient Lighting and switch to SPORT.',
+                '5. Return to COMFORT to check both colours.',
                 '',
                 'Use one ambient lighting app at a time.',
-                'If the link drops, the temporary red expires.',
             ];
             details.forEach((line, i) => {
                 if (line) cv.text(line, previewX, previewTop + 12 + i * 35, 24, menuStyle.secondary, menuStyle.font);

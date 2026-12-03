@@ -4,7 +4,7 @@
   "sideTitle": false,
   "title": "MView",
   "description": "MView: a BMW M3/M4 G80/G82-inspired digital instrument cluster with twin 0–8 rev blades, central gear and speed, M setup rows, side gauges, and live vehicle data.",
-  "version": "1.1.97",
+  "version": "1.1.98",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "loggingId": "VCL1",
   "autostart": true,
@@ -20,6 +20,11 @@
     "cluster-render": "0.8.14"
   },
   "signals": {
+    "de.bmw.infotainment.misc.ComfortFunctionIuK": {
+      "_optional": "BMW factory colour for Sport Mode Ambient",
+      "ambientLightInteriorColour": "w",
+      "statusAmbientLightInteriorColour": "rs"
+    },
     "de.bmw.infotainment.controlelements.FrontCCU": {
       "statusPushButtonsState": "s",
       "_optional": "physical BACK for MViews navigation"
@@ -270,6 +275,13 @@
       "label": "Sport Mode Ambient",
       "type": "bool",
       "default": false,
+      "hidden": true
+    },
+    {
+      "key": "sportAmbientFactorySlot",
+      "label": "BMW colour for SPORT",
+      "type": "number",
+      "default": 0,
       "hidden": true
     },
     {
