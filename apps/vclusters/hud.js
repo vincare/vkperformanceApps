@@ -310,6 +310,7 @@ const TICK_MS = 50;              // 20 Hz: shift bar and gauges (the "fps60" set
 const FAST_TICK_MS = 1000 / 60;
 const MTRACK_DEFAULT_SAMPLE_MS = 100;
 const MTRACK_GAUGE_EPSILON = 1 / 32000;
+const MTRACK_RPM_RECOVERY_MS = 300;
 const MTRACK_SHIFT_WINDOW_MS = 520;
 const MTRACK_SHIFT_SAMPLE_MS = 150;
 const MTRACK_SHIFT_DIRECTION_RPM = 80;
@@ -1399,7 +1400,8 @@ class HudApp {
                     this._diag('FES dynamics', [chassis, steering, brake]);
                 },
                 statusSwitchDriveDynamicSport2: (v) => {
-                    this._diag('Sport2', v, ['displayBoostPressure', 'displayMaximumValueBoostPressure']);
+                    this._diag('Sport2', v, ['displayBoostPressure', 'displayMaximumValueBoostPressure',
+                        'displayLateralAcceleration', 'displayLongitudinalAcceleration']);
                     const raw = v && v.displayBoostPressure;
                     if (typeof raw !== 'number' || raw === BOOST_SCALE.invalid) return;
                     this.boostFes = raw * BOOST_SCALE.factor + BOOST_SCALE.offset;
@@ -1440,6 +1442,7 @@ class HudApp {
         // (app.json): not every unit may have it, and whether CarPlay fills it is not known yet. Added last, so the
         // one-at-a-time SOME/IP setup (signals.js) reaches every vehicle signal before it, whatever this one does
         extra[MEDIA_IF] = {
+            $instance: 'HMI_CID',
             playerMetadata: (v) => this._mediaFeed('meta', v),
             trackProgress: (v) => this._mediaFeed('progress', v),
         };
@@ -1462,7 +1465,10 @@ class HudApp {
             if (perf.lastSample) perf.maxSampleGap = Math.max(perf.maxSampleGap, at - perf.lastSample);
             perf.lastSample = at;
             perf.samples++;
-            this._guard('rpm sample gauges', () => this._tickGauges(Date.now(), true));
+            const now = Date.now();
+            // A timer tick just painted. Use the next refresh rather than adding a second
+            // batch in the same display interval.
+            if (now - perf.lastTick >= 5) this._guard('rpm sample gauges', () => this._tickGauges(now, true));
         });
         this.car.onSample((d, t) => this._gSample(d, t), () => { this.gBuf = []; this.gSm = null; this.resetG(); });
         this.resetG();
@@ -3167,6 +3173,7 @@ class HudApp {
     _tickRightSide(now) {
         const menu = this.sideMenus.rightSide, requested = this.setting('rightSide');
         if (requested !== menu.requested) {
+            if (this.clients.some(c => c.blocked)) return;
             if (menu.pending) {
                 this._removeSideWidgets(menu.pending.refs);
                 menu.pending = null;
@@ -3889,7 +3896,8 @@ class HudApp {
                 ' maxRpmGap=' + perf.maxSampleGap + 'ms blockedTicks=' + perf.blocked +
                 ' maxGaugeWork=' + Math.round(perf.maxWork || 0) + 'ms slowGaugeTicks=' + (perf.slowWork || 0) +
                 ' maxGaugeCompute=' + Math.round(perf.maxCompute || 0) + 'ms' +
-                ' maxGaugeFlush=' + Math.round(perf.maxFlush || 0) + 'ms');
+                ' maxGaugeFlush=' + Math.round(perf.maxFlush || 0) + 'ms' +
+                ' rpmRecoveries=' + (perf.recoveries || 0) + ' map=' + (this.mapShown ? 'shown' : 'hidden'));
             this.gaugePerf = { since: now, ticks: 0, late: 0, maxGap: 0, lastTick: now,
                 samples: 0, maxSampleGap: 0, lastSample: perf.lastSample, blocked: 0,
                 maxWork: 0, slowWork: 0, maxCompute: 0, maxFlush: 0 };
@@ -4022,6 +4030,11 @@ class HudApp {
     _rpmPredict(rpm, now) {
         if (!isNum(rpm)) return rpm;
         const sampleAt = this.car.rpmAt || 0;
+        if (sampleAt && this.rpmPredAt && sampleAt - this.rpmPredAt >= MTRACK_RPM_RECOVERY_MS) {
+            this.rpmPredHist = [];
+            this.rpmRate = 0;
+            this.rpmRisingFast = false;
+        }
         if (sampleAt <= (this.gaugeShiftAt || 0)) return rpm;
         const shift = this.rpmShift;
         if (shift && (shift.confirmedAt
@@ -4087,6 +4100,9 @@ class HudApp {
         if (gear !== null) this.gaugeGear = gear;
         const sampleAt = isNum(test) ? now : this.car.rpmAt;
         const newSample = isNum(sampleAt) && (sampleAt !== this.rpmSampleAt || raw !== this.rpmSampleValue);
+        this.rpmRecoveryTick = photo && newSample && isNum(raw) && isNum(this.rpmSampleAt) &&
+            sampleAt - this.rpmSampleAt >= MTRACK_RPM_RECOVERY_MS;
+        if (this.rpmRecoveryTick && this.gaugePerf) this.gaugePerf.recoveries = (this.gaugePerf.recoveries || 0) + 1;
         const change = isNum(raw) && isNum(this.rpmSampleValue) ? raw - this.rpmSampleValue : 0;
         let shiftSnap = newSample && now - this.gaugeShiftAt <= 700 &&
             this.rpmShiftSnappedAt !== this.gaugeShiftAt && Math.abs(change) >= 80;
@@ -4487,7 +4503,7 @@ class HudApp {
             const v = isNum(rp) ? Math.min(1, Math.max(0, rp / (w.max || 8000))) : 0;
             if (photo) {
                 const ms = (this.gaugeCadence.rpm || {}).ms || MTRACK_DEFAULT_SAMPLE_MS;
-                this._animGauge(x, 'u_value', v, now, ms, force || !!this.layoutActivation || this.rpmSnapTick);
+                this._animGauge(x, 'u_value', v, now, ms, force || !!this.layoutActivation || this.rpmSnapTick || this.rpmRecoveryTick);
                 return;
             }
             const shift = this._shift().now;

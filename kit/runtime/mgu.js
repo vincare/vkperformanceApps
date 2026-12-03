@@ -348,7 +348,12 @@ class Ui {
             // names reused from an earlier run of the app get rejected
             let file = path.join(RHMI_RES, 'dyn_' + RUN_TAG + '_' + name.toLowerCase() + '_' + (st.n++ % 4) + '.png');
             const t0 = Date.now(), first = !st.shown;
-            const png = Buffer.isBuffer(frame) ? frame : frame.png();
+            const screen = this.display && this.display.screen;
+            const asyncPng = px && screen && screen.asyncSoftwarePng;
+            const lastPx = asyncPng ? Buffer.from(px) : px;
+            const png = asyncPng ? await new Promise((resolve, reject) => {
+                frame.png(null, (err, bytes) => { if (err) reject(err); else resolve(bytes); });
+            }) : Buffer.isBuffer(frame) ? frame : frame.png();
             const t1 = Date.now();
             file = writeFrame(file, png);
             if (first) log.info('image ' + name + ': png written ' + (Date.now() - t0) + ' ms');
@@ -357,7 +362,7 @@ class Ui {
             if (first) log.info('image ' + name + ': handle ' + JSON.stringify(handle));
             await c.setValue(0, cell || 'Graphic', handle, 'Asset');
             this.timing.png += t1 - t0; this.timing.push += Date.now() - t1;       // for the loop's log line
-            if (px) { st.lastPx = Buffer.from(px); st.lastPush = Date.now(); }       // a copy: the canvas may be drawn on again
+            if (lastPx) { st.lastPx = asyncPng ? lastPx : Buffer.from(lastPx); st.lastPush = Date.now(); }
             if (first) { st.shown = true; log.info('image ' + name + ': shown after ' + (Date.now() - t0) + ' ms'); }
             // keep the image on screen and the one before it (the HMI may still show it while it
             // loads this one); release anything older

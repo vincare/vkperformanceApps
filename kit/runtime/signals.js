@@ -139,13 +139,13 @@ async function watch(iface, instance, handlers, log, opts) {
         const fetchAll = () => fields.forEach((f) => {
             if (!stopped && res.available && cfg.fields && cfg.fields[f] && cfg.fields[f].getter) {
                 const eventFirst = preferEvents.has(f);
-                if (eventFirst && (deliveredEvents.has(f) || pendingGetters.has(f))) return;
+                if (pendingGetters.has(f) || (eventFirst && deliveredEvents.has(f))) return;
                 const epoch = availabilityEpoch;
-                if (eventFirst) pendingGetters.set(f, epoch);
+                pendingGetters.set(f, epoch);
                 diagnostic('getter_started', { field: f });
                 p.getValue(f, 3000).then((v) => {
                     if (!stopped && res.available && handlers[f]) {
-                        if (eventFirst && (epoch !== availabilityEpoch || deliveredEvents.has(f))) return;
+                        if (epoch !== availabilityEpoch || (eventFirst && deliveredEvents.has(f))) return;
                         diagnostic('payload_received', { field: f, source: 'getter' });
                         handlers[f](v, 'getter');
                     }
@@ -163,8 +163,14 @@ async function watch(iface, instance, handlers, log, opts) {
         // rest of the fields or the availability check below. The lane timeout in
         // pump() is the outer safety net; this shorter one keeps startup snappy.
         const CALL_TIMEOUT = 6000;
-        const callWithTimeout = (fn, what) => Promise.race([nativeTick(fn),
-            new Promise((_, rej) => setTimeout(() => rej(new Error(what + ' timeout')), CALL_TIMEOUT))]);
+        const callWithTimeout = async (fn, what) => {
+            let timer;
+            try {
+                return await Promise.race([nativeTick(fn), new Promise((_, reject) => {
+                    timer = setTimeout(() => reject(new Error(what + ' timeout')), CALL_TIMEOUT);
+                })]);
+            } finally { clearTimeout(timer); }
+        };
         diagnostic('availability_subscribe_started');
         await callWithTimeout(() => {
             try {

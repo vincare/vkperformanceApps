@@ -563,7 +563,7 @@ class Canvas {
      * Encode as PNG (RGBA, 8 bit). Level 1 (default) is the fastest zlib setting: about
      * half the encode time of level 4 for a slightly larger file.
      */
-    png(level) {
+    png(level, callback) {
         const w = this.w, h = this.h, d = this.d;
         // RGBA rows as they are, copied natively. Packing opaque frames to RGB in a JS loop
         // (832k pixels) took longer on the head unit than the extra quarter of data costs deflate:
@@ -580,12 +580,21 @@ class Canvas {
         const ihdr = Buffer.alloc(13);
         ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
         ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;             // 8 bit RGBA
-        return Buffer.concat([
+        const encode = (compressed) => Buffer.concat([
             Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
             chunk('IHDR', ihdr),
-            chunk('IDAT', zlib.deflateSync(raw, { level: level == null ? 1 : level })),
+            chunk('IDAT', compressed),
             chunk('IEND', Buffer.alloc(0)),
         ]);
+        const options = { level: level == null ? 1 : level };
+        if (callback) {
+            zlib.deflate(raw, options, (err, compressed) => {
+                if (err) callback(err);
+                else callback(null, encode(compressed));
+            });
+            return;
+        }
+        return encode(zlib.deflateSync(raw, options));
     }
 }
 

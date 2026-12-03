@@ -180,7 +180,9 @@ class Page {
             const first = previews.get('home-cluster-detail', 'big');
             if (first) this.homePreviewImages['instrument-cluster'] = first;
         }
-        this.loop = ctx.loop('MAIN', 10, () => this.render(), { onDemand: staticMenu });
+        // The on-demand GPU path is paced by the renderer. Limit the HMI software fallback
+        // so animated previews leave time for the instrument cluster.
+        this.loop = ctx.loop('MAIN', staticMenu ? 5 : 10, () => this.render(), { onDemand: staticMenu });
         if (staticMenu) {
             if (ctx.display) {
                 ctx.display.onPageFocus = () => this.kick();
@@ -214,13 +216,17 @@ class Page {
         });
         this.render();
         if (staticMenu) {
-            this.homePreviewWarmTimer = setTimeout(() => {
-                MAIN_MENU.slice(1).forEach(([id]) => {
+            const cards = MAIN_MENU.slice(1);
+            const warmNext = () => {
+                const [id] = cards.shift();
+                if (!this.homePreviewImages[id]) {
                     const image = previews.get('home-' + id, 'big');
                     if (image) this.homePreviewImages[id] = image;
-                });
-                this.kick();
-            }, 650);
+                }
+                if (cards.length) setTimeout(warmNext, 50);
+                else this.kick();
+            };
+            if (cards.length) setTimeout(warmNext, 650);
         }
     }
     kick() { if (this.loop && this.loop.kick) this.loop.kick(); }

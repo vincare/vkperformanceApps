@@ -13,10 +13,11 @@ const os = require('os');
 const path = require('path');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-rt-'));
-process.env.MGU_RENDERD_SOCKET = path.join(dir, 'render.sock');
+const socket = path.join(dir, 'render.sock');
 ['MGU_RENDERER', 'MGU_RENDERD_FILE', 'MGU_RENDERD_PROTO', 'MGU_NO_GRAB'].forEach((k) => delete process.env[k]);
-const { Display } = require('../runtime/display');
-const { RenderClient } = require('../runtime/renderd');
+let Display, RenderClient;
+const { Canvas } = require('../runtime/canvas');
+const Car = require('../runtime/car');
 const themes = require('../runtime/themes');
 
 const FRAME = 7, READY = 101, TICK = 102, TOUCH = 105, X_READY = 0x4d520101, X_STATE = 0x4d520102, X_CCU = 0x4d520103;
@@ -37,6 +38,7 @@ async function waitFor(fn, ms) {
 // the renderer's side: the app's FRAMEs (time of each, a TICK back for each), READY on connect (onConn)
 let onConn = null;
 const server = net.createServer((s) => {
+    if (process.platform === 'win32') s.setNoDelay(true);
     const c = { s, frames: [], buf: Buffer.alloc(0), send: (t, p) => s.write(msg(t, p)) };
     s.on('data', (d) => {
         c.buf = Buffer.concat([c.buf, d]);
@@ -72,12 +74,57 @@ async function setup() {
 /** The app draws its page (v: what changes) and hands it over, as ui.image does. */
 function page(d, v) {
     const r = d.canvas(1600, 520);
+    if (r.chrome) r.chrome.tabs = { tabs: ['Home', 'Status'], sel: 0, badges: [] };
     r.fillRect(100, 100, 400, 200, '#ff0000'); r.fillRect(0, 300, v, 10, '#00ff00');
     d.present('MAIN', r, () => Promise.resolve());
 }
 
 const cases = [];
 const test = (name, fn) => cases.push([name, fn]);
+
+test('software PNG compression captures the pixels before returning', async () => {
+    const canvas = new Canvas(240, 100).clear('#123456');
+    const expected = canvas.png();
+    const pending = new Promise((resolve, reject) => {
+        canvas.png(null, (err, output) => { if (err) reject(err); else resolve(output); });
+    });
+    canvas.clear('#654321');
+    assert.deepStrictEqual(await pending, expected);
+});
+
+test('car watch metadata configures polling and instances without creating extra fields', async () => {
+    const calls = [];
+    const log = { info() {}, warn() {} };
+    const signals = { watch: (...args) => { calls.push(args); return Promise.resolve({}); } };
+    new Car({ log, signals, spec: {} }, ['rpm'], {
+        tyres: { $pollMs: 10000, pressure() {}, temperature() {} },
+        media: { $instance: 'HMI_CID', track() {} },
+    }, false);
+    assert.deepStrictEqual(calls[0][4].preferEvents, ['statusEngineSpeed2']);
+    assert.deepStrictEqual(Object.keys(calls[1][2]), ['pressure', 'temperature']);
+    assert.strictEqual(calls[1][4].pollMs, 10000);
+    assert.strictEqual(calls[2][1], 'HMI_CID');
+    assert.deepStrictEqual(Object.keys(calls[2][2]), ['track']);
+});
+
+test('an atomic focus change keeps the already drawn background', async () => {
+    const d = Object.create(Display.prototype);
+    let invalidations = 0, uploads = 0;
+    Object.assign(d, {
+        last: { w: 1, h: 1, softImage() { uploads++; } },
+        ui: { _invalidate() { invalidations++; }, isVisible: () => true },
+        screen: { name: 'MAIN' }, tickHandlers: [],
+        active: () => false, ownable: () => true, _waitForFirstFrame: () => false,
+        theme: () => ({ bg: '#101010' }), _hmiBar() {}, _layoutChanged() {},
+        bgShown: '#101010',
+    });
+    d._lost(true);
+    assert.strictEqual(invalidations, 0);
+    assert.strictEqual(uploads, 0);
+    d._lost();
+    assert.strictEqual(invalidations, 1);
+    assert.strictEqual(uploads, 1, 'a real renderer loss still redraws the fallback');
+});
 
 test('unchanged frames: not sent again, but one a second (the renderer hides an app quiet for 3 s)', async () => {
     const t = await setup(), c = t.c;
@@ -95,7 +142,7 @@ test('unchanged frames: not sent again, but one a second (the renderer hides an 
         // the header changed (the knob turned onto a tab), the page did not: at once, and only once
         n = c.frames.length;
         c.send(X_CCU, ccu(0, 0, 0)); c.send(X_CCU, ccu(1, 0, 0)); await sleep(50);
-        assert.strictEqual(t.d.focusTab, 0);
+        assert.strictEqual(t.d.focusTab, 0, 'the controller reached the first tab');
         assert.strictEqual(c.frames.length, n + 1, 'the header changed');
         page(t.d, 20); await sleep(50);
         assert.strictEqual(c.frames.length, n + 1, 'the same page with the same header');
@@ -426,7 +473,14 @@ test('signals: watch() set-ups still go while method calls keep the urgent lane 
 });
 
 (async () => {
-    await new Promise((r) => server.listen(process.env.MGU_RENDERD_SOCKET, r));
+    await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        if (process.platform === 'win32') server.listen(0, '127.0.0.1', resolve);
+        else server.listen(socket, resolve);
+    });
+    process.env.MGU_RENDERD_SOCKET = process.platform === 'win32' ? 'tcp://127.0.0.1:' + server.address().port : socket;
+    Display = require('../runtime/display').Display;
+    RenderClient = require('../runtime/renderd').RenderClient;
     let failed = 0;
     for (const [name, fn] of cases) {
         try { await fn(); console.log('ok    ' + name); } catch (e) { failed++; console.log('FAIL  ' + name + '\n      ' + e.message.split('\n')[0]); }

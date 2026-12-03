@@ -126,6 +126,12 @@ assert(hud._rpmPredict(3600, 4400) <= 4800, 'a stalled RPM signal cannot extrapo
 hud.car.rpmAt = 4200;
 assert(hud._rpmPredict(3300, 4250) < 3300, 'a throttle lift reverses the estimate promptly');
 
+hud.car.rpmAt = 4790;
+assert.strictEqual(hud._rpmPredict(5100, 4790), 5100, 'a resumed signal establishes a fresh RPM baseline');
+assert.strictEqual(hud._rpmPredict(5100, 4860), 5100, 'the pre-dropout slope is not reused');
+hud.car.rpmAt = 4900;
+assert(hud._rpmPredict(5390, 4930) > 5390, 'fresh samples restore prediction');
+
 const delayed = [];
 const delayedGauge = { c: { uniform: (_ref, _name, values) => delayed.push(values[0]) }, ref: 3 };
 hud._animGauge(delayedGauge, 'u_value', 0.2, 4000, 110, false);
@@ -197,6 +203,15 @@ leading.feed(8000, 8000, 1850, 4);
 leading.feed(8100, 8100, 2270, 4);
 leading.feed(8150, 8100, 2270, 3);
 assert.strictEqual(leading.app.rpmSnapTick, true, 'a measured rev match can precede the downshift notification');
+
+const interrupted = photoHud();
+interrupted.feed(8000, 8000, 4000, 3);
+interrupted.feed(8080, 8000, 4000, 3);
+assert.strictEqual(interrupted.app.rpmRecoveryTick, false, 'a timer tick cannot manufacture a new sample');
+interrupted.feed(8550, 8550, 6330, 3);
+assert.strictEqual(interrupted.app.rpmRecoveryTick, true, 'a long RPM signal gap starts a fresh, short sweep');
+interrupted.feed(8567, 8550, 6330, 3);
+assert.strictEqual(interrupted.app.rpmRecoveryTick, false, 'the sweep does not restart before another sample');
 
 for (const [previous, target] of [[0.62, 0.32], [0.24, 0.49]]) {
     const values = [];

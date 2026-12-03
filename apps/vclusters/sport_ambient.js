@@ -152,6 +152,7 @@ class SportAmbient {
 
         if (!this.diag || !this.diag.p) {
             this.diag = await new Diag(this.ctx.signals, this.ctx.log).init();
+            this.diag.quiet = true;
             if (!this.diag.p) throw new Error('Diagnostic link unavailable');
         }
         let confirmed = 0, total = 0;
@@ -169,6 +170,11 @@ class SportAmbient {
         if (!sport) return;
         this.applyRetry = confirmed ? RENEW_MS : APPLY_RETRY_MS;
         if (!this.want()) return;
+        const acknowledgements = confirmed + '/' + total;
+        if (acknowledgements !== this.acknowledgements) {
+            this.acknowledgements = acknowledgements;
+            this.ctx.log.info('SPORT ambient: ' + acknowledgements + ' lights acknowledged');
+        }
         this.setStatus(confirmed ? 'Red requested · ' + confirmed + ' / ' + total + ' lights acknowledged'
             : 'No active RGB lights confirmed');
     }

@@ -141,7 +141,12 @@ class Display {
             }
             this._syncVisible();
         });
-        if (this.ui.onFocus) this.ui.onFocus((name) => { if (name === this.screen.name) { this._syncVisible(); this._lost(); } });
+        if (this.ui.onFocus) this.ui.onFocus((name) => {
+            if (name === this.screen.name) {
+                this._syncVisible();
+                this._lost(this.atomicFirstFrame && this.ownable() && !this.blocked);
+            }
+        });
         settings.onChange((k) => {
             if (k === 'layout' || k === 'renderer') this.closeSheet();
             if (k === 'layout') { this._place(); this.lastWords = null; }
@@ -646,9 +651,12 @@ class Display {
     }
 
     /** GPU path gone (or off): the HMI's own image shows again - push a frame now. */
-    _lost() {
-        this.lastWords = null; this.bgShown = null;
-        this.ui._invalidate && this.ui._invalidate();
+    _lost(keepBackground = false) {
+        this.lastWords = null;
+        if (!keepBackground) {
+            this.bgShown = null;
+            this.ui._invalidate && this.ui._invalidate();
+        }
         // the HMI's image still shows the plain background: draw the last frame there at once
         // (apps that draw only on changes would otherwise leave it blank)
         // Where the kit runs the screen and only an HMI popup (Option, a call) covers it, the HMI's image
@@ -656,9 +664,13 @@ class Display {
         const L = this.last;
         if (L && !this.active() && !this._waitForFirstFrame() && this.ui.isVisible(this.screen.name)) {
             const plain = this.ownable() && !this.blocked;
-            const cv = new Canvas(L.w, L.h);
-            if (plain) cv.clear(this.theme().bg); else play(L.frame.words(), cv);
-            Promise.resolve(L.softImage(L.name, cv)).catch(() => {});
+            const bg = plain ? this.theme().bg : null;
+            if (!plain || !keepBackground || this.bgShown !== bg) {
+                const cv = new Canvas(L.w, L.h);
+                if (plain) cv.clear(bg); else play(L.frame.words(), cv);
+                if (plain && keepBackground) this.bgShown = bg;
+                Promise.resolve(L.softImage(L.name, cv)).catch(() => {});
+            }
         }
         this._hmiBar();
         this.tickHandlers.forEach((fn) => fn());

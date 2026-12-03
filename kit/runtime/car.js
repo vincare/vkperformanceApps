@@ -161,15 +161,22 @@ class Car {
             this.torqueAt = Number.isFinite(tq) ? Date.now() : null;
             put('torque', tq === null ? null : Math.max(0, tq));
         });
-        Object.keys(extra || {}).forEach((iface) => Object.keys(extra[iface]).forEach((f) => add(iface, f, extra[iface][f])));
+        Object.keys(extra || {}).forEach((iface) => Object.keys(extra[iface]).forEach((f) => {
+            if (typeof extra[iface][f] === 'function') add(iface, f, extra[iface][f]);
+        }));
         // a parked car sends nothing new for minutes (fields are notified on change), so "no data for
         // a while" doesn't mean "no car": once a signal's provider is there, stay on live data
         this.subs = [];
         this.t0 = Date.now();
         const [rpmIface, rpmField] = SIGNALS.rpm;
-        Object.keys(watches).forEach((iface) => ctx.signals.watch(iface, '1', watches[iface], this.log,
-            iface === rpmIface && groups.includes('rpm') ? { preferEvents: [rpmField] } : undefined)
-            .then((s) => { this.subs.push(s); this.log.info('signal ' + iface.split('.').pop() + (s.error ? ' error: ' + s.error : ' subscribed')); }));
+        Object.keys(watches).forEach((iface) => {
+            const config = (extra && extra[iface]) || {};
+            const opts = {};
+            if (iface === rpmIface && groups.includes('rpm')) opts.preferEvents = [rpmField];
+            if (Number.isFinite(config.$pollMs) && config.$pollMs > 0) opts.pollMs = config.$pollMs;
+            ctx.signals.watch(iface, config.$instance || '1', watches[iface], this.log, opts)
+                .then((s) => { this.subs.push(s); this.log.info('signal ' + iface.split('.').pop() + (s.error ? ' error: ' + s.error : ' subscribed')); });
+        });
 
         // demo feed (20 Hz) - also keeps the sim warm so switching is seamless. On a busy or
         // slow CPU the timer fires late; replay every missed 50 ms step (up to 3 s) with its own

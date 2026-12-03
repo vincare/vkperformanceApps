@@ -52,6 +52,11 @@ const imageStatus = (writes) => [
 ].join('\n');
 
 selected = 'engine';
+client.blocked = true;
+hud._tickRightSide(95);
+assert.strictEqual(right.pending, undefined, 'a congested socket does not start a new panel upload');
+assert.strictEqual(right.requested, 'setup', 'the requested change remains pending until drainage');
+client.blocked = false;
 hud._tickRightSide(100);
 assert.deepStrictEqual(events.slice(-2), [['create', 3, 0], ['create', 4, 0]]);
 hud.layerStates.set('0:4', { state: 'shown' });
