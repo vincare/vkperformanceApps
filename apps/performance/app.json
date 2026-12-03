@@ -4,8 +4,9 @@
   "backBtnX": 21,
   "sideTitle": false,
   "description": "Live engine monitor, ENGINE CONFIG with exhaust and ROM-gated BM3 burble controls, DYNO RUN estimates, and DRAG RUN timers",
-  "version": "0.6.95",
+  "version": "0.6.96",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
+  "assetSource": "artwork/performance",
   "storePacks": [
     {
       "file": "assets.pack",

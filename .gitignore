@@ -30,6 +30,10 @@ apps/live_data/catalog/
 
 # Doom: Freedoom data is downloaded by the build (app.json "assets")
 apps/doom/*.wad
+# PERFORMANCE artwork restored by a local build from a Store source archive.
+/apps/performance/assets/
+/apps/performance/designs/
+/apps/performance/*.pack
 kit/tools/.font-cache/
 
 # Local vehicle diagnostics and build packages (packages contain the owner's SDK)

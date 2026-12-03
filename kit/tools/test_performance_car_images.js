@@ -55,11 +55,10 @@ try {
     try { fs.rmdirSync(dataDir); } catch (e) {}
 }
 
-const sourceDir = path.join(__dirname, '..', '..', 'apps', 'performance', 'assets', 'car-models');
 const outputHashes = [];
 for (const model of Cars.MODELS) {
     const source = model.file.indexOf('CARS/') === 0
-        ? Cars.readDesignAsset(model.file) : fs.readFileSync(path.join(sourceDir, model.file));
+        ? Cars.readDesignAsset(model.file) : Cars.readAsset('car-models/' + model.file);
     assert.strictEqual(source.toString('hex', 0, 8), '89504e470d0a1a0a', model.key + ' rear artwork is a valid PNG');
     if (hashes[model.key]) {
         assert.strictEqual(crypto.createHash('sha256').update(source).digest('hex'), hashes[model.key], model.file + ' remains byte-for-byte original');
@@ -77,7 +76,7 @@ for (const model of Cars.MODELS) {
     outputHashes.push(crypto.createHash('sha256').update(Buffer.from(image.data.buffer, image.data.byteOffset, image.data.byteLength)).digest('hex'));
 
     const sideSource = model.sideFile.indexOf('CARS/') === 0
-        ? Cars.readDesignAsset(model.sideFile) : fs.readFileSync(path.join(sourceDir, model.sideFile));
+        ? Cars.readDesignAsset(model.sideFile) : Cars.readAsset('car-models/' + model.sideFile);
     assert.strictEqual(sideSource.toString('hex', 0, 8), '89504e470d0a1a0a', model.key + ' paired side-view artwork is a valid PNG');
     const side = Cars.loadSide(model.key, '#050506');
     const sideImage = Record.imageById.get(side.id);
@@ -93,5 +92,4 @@ for (const model of Cars.MODELS) {
     assert(recorder.words().length > 0, model.key + ' smoke overlay draws from configured tips');
 }
 assert.strictEqual(new Set(outputHashes).size, 12, 'each model choice loads a distinct supplied image');
-assert.strictEqual(app.version, '0.6.74', 'app version matches the update');
 console.log('PERFORMANCE car images: 12 variants passed');

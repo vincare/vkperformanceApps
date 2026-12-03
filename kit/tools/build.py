@@ -680,28 +680,36 @@ def build(app_id, language='en', preview_only=False, store_package=False, previe
     json.dump({'rhmiLoadingEnabled': True, 'entryPointLoadingEnabled': True, 'settings': {app_id: spec.get('config', {})}},
               open(os.path.join(src, 'config', 'base.json'), 'w', encoding='utf-8', newline='\n'), indent=2)
     # app code
+    asset_source = os.path.join(ROOT, spec['assetSource']) if spec.get('assetSource') else adir
+    if not os.path.isdir(asset_source):
+        asset_source = adir
     store_packs = spec.get('storePacks', []) if store_package else []
     packed_folders = {item['file'][:-5] for item in store_packs}
-    fetched_assets = [] if store_packs else fetch_assets(adir, spec.get('assets', []))
-    for f in os.listdir(adir):
+    fetched_assets = [] if store_packs else fetch_assets(asset_source, spec.get('assets', []))
+    app_files = {f: os.path.join(adir, f) for f in os.listdir(adir)}
+    if asset_source != adir and not store_packs:
+        # A full developer checkout can repack the editable originals.
+        app_files.update((f, os.path.join(asset_source, f)) for f in os.listdir(asset_source)
+                         if os.path.isdir(os.path.join(asset_source, f)))
+    for f, source in app_files.items():
         if f.endswith('.js'):
-            shutil.copy(os.path.join(adir, f), os.path.join(src, 'javascript', 'app.js' if f == 'main.js' else f))
+            shutil.copy(source, os.path.join(src, 'javascript', 'app.js' if f == 'main.js' else f))
         elif f.endswith(('.wasm', '.wad')) or f in ('LICENSE', 'NOTICE'):
             # files the app reads as they are (doom: the game as WebAssembly, its data, its licences)
-            shutil.copy(os.path.join(adir, f), os.path.join(src, 'javascript', f))
-        elif os.path.isdir(os.path.join(adir, f)):
+            shutil.copy(source, os.path.join(src, 'javascript', f))
+        elif os.path.isdir(source):
             if f in packed_folders:
                 continue
             # data folders go along as one compressed file, read with kit/runtime/pack.js
             # (e.g. dtc_scanner/dtc_db, the fault text database -> dtc_db.pack)
-            raw, size, _ = pack_data.pack(os.path.join(adir, f), os.path.join(src, 'javascript', f + '.pack'))
+            raw, size, _ = pack_data.pack(source, os.path.join(src, 'javascript', f + '.pack'))
             print('  %s/: %.1f MB packed to %.2f MB' % (f, raw / 1e6, size / 1e6))
-        elif f.endswith('.pack') and not os.path.isdir(os.path.join(adir, f[:-5])):
+        elif f.endswith('.pack') and f[:-5] not in packed_folders and not os.path.isdir(app_files.get(f[:-5], '')):
             # a committed pack (e.g. dtc_scanner/dtc_db.pack); a local folder of the same name replaces it
-            shutil.copy(os.path.join(adir, f), os.path.join(src, 'javascript', f))
+            shutil.copy(source, os.path.join(src, 'javascript', f))
             print('  %s (committed)' % f)
     if store_packs:
-        fetch_store_packs(adir, src, store_packs)
+        fetch_store_packs(asset_source, src, store_packs)
     if store_package and fetched_assets:
         # All folders have been embedded in source/*.pack. MGU Store builds
         # run in a throwaway checkout, so drop only files fetched by this build
@@ -709,7 +717,7 @@ def build(app_id, language='en', preview_only=False, store_package=False, previe
         for path in fetched_assets:
             os.remove(path)
         for folder in sorted({os.path.dirname(p) for p in fetched_assets}, key=len, reverse=True):
-            while folder != adir and folder.startswith(adir + os.sep):
+            while folder != asset_source and folder.startswith(asset_source + os.sep):
                 try:
                     os.rmdir(folder)
                 except OSError:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """carpreview_assets.py - bakes the emulator's car-preview artwork (kit/emu/web/car/) out of the
-   performance app's painted rear view (apps/performance/assets/car-models/, transparent cutout).
+   performance app's painted rear view (artwork/performance/assets/car-models/, transparent cutout).
 
    The painted car has its tail lamps drawn lit. The preview needs them dark, plus the light itself
    as a separate layer the page can fade in when the app's UDS writes light a lamp:
@@ -16,7 +16,7 @@ import os
 from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SRC = os.path.join(ROOT, 'apps', 'performance', 'assets', 'car-models', 'M340i_Blue.png')
+SRC = os.path.join(ROOT, 'artwork', 'performance', 'assets', 'car-models', 'M340i_Blue.png')
 OUT = os.path.join(ROOT, 'kit', 'emu', 'web', 'car')
 
 # the horizontal bands the lamps live in (painted rows): the clusters' strips and the bumper reflectors.

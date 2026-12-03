@@ -57,6 +57,10 @@ function readPackedFile(folder, rel) {
     if (fs.existsSync(direct)) return fs.readFileSync(direct);
 
     const packed = path.join(__dirname, folder + '.pack');
+    if (!fs.existsSync(packed)) {
+        const source = path.join(__dirname, '..', '..', 'artwork', 'performance', folder, rel);
+        if (fs.existsSync(source)) return fs.readFileSync(source);
+    }
     const fd = fs.openSync(packed, 'r');
     try {
         const header = readExact(fd, 12, 0);
