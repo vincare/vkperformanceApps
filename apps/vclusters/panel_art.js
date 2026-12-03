@@ -24,7 +24,9 @@ function safeLeftMapWindow([left, top, width, height]) {
 
 function fuelMapCutouts([left, top, width, height]) {
     const [ex, ey] = FUEL_WINDOW[2], [bx, by] = FUEL_WINDOW[3];
-    const first = Math.max(top, ey - 2), last = Math.min(top + height, by);
+    // The renderer cuts through every app layer here, including the black
+    // cover. Stay inside the fuel opening for the full height of each band.
+    const first = Math.max(top, ey + 2), last = Math.min(top + height, by);
     if (first >= last) return [];
     const [start, full, taper, end, insetWidth] = FUEL_EDGE_INSET;
     const bands = [];
@@ -32,13 +34,14 @@ function fuelMapCutouts([left, top, width, height]) {
         const y = Math.floor(first + (last - first) * i / 8);
         const bottom = Math.floor(first + (last - first) * (i + 1) / 8);
         if (bottom === y) continue;
-        let edge = left;
+        let edge = left + width;
         for (let row = y; row <= bottom; row++) {
             const inset = insetWidth * smooth(start, full, row) * (1 - smooth(taper, end, row));
-            edge = Math.max(edge, ex + (bx - ex) * (row - ey) / (by - ey) - inset + 3);
+            const fuelRight = ex + (bx - ex) * (row - ey) / (by - ey) - inset;
+            edge = Math.min(edge, fuelRight - 3); // Allow for the feather on the diagonal.
         }
-        const w = Math.min(width, Math.ceil(edge - left));
-        if (w) bands.push([left, y, w, bottom - y]);
+        const w = Math.floor(edge - left);
+        if (w > 0) bands.push([left, y, w, bottom - y]);
     }
     return bands;
 }

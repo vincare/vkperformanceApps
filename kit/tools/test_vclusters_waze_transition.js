@@ -19,8 +19,8 @@ const smooth = (a, b, x) => {
     return t * t * (3 - 2 * t);
 };
 const [start, full, taper, end, width] = FUEL_EDGE_INSET;
-// This edge opens the OEM fuel dial. A host under the app's layers also
-// shows through there, before the Waze producer's first complete frame.
+// The cut-outs reveal the OEM dial through every compositor layer, so their
+// corners must stay inside the opening even while Waze fills the left panel.
 const base = Buffer.alloc(photo.w * photo.h * 4, 255);
 const wide = mask(base, photo, rect, 'left');
 const alphaAt = (pixels, x, y) => pixels[((y - photo.y) * photo.w + x - photo.x) * 4 + 3];
@@ -28,14 +28,20 @@ const cutouts = fuelMapCutouts(rect);
 assert(cutouts.length > 0 && cutouts.length <= 8);
 for (let y = top; y < top + height; y++) {
     const [ex, ey] = FUEL_WINDOW[2], [bx, by] = FUEL_WINDOW[3];
-    if (y < ey) continue;
+    const cut = cutouts.find(band => y >= band[1] && y < band[1] + band[3]);
+    if (y < ey + 2) {
+        assert(!cut, 'do not expose the original dial above the fuel opening at y=' + y);
+        continue;
+    }
     const inset = width * smooth(start, full, y) * (1 - smooth(taper, end, y));
     const far = ex + (bx - ex) * (y - ey) / (by - ey) - inset;
     const distance = (left - far) * (by - ey) / Math.hypot(by - ey, bx - ex);
     assert(distance >= 5, 'the hosted rectangle stays clear of the fuel opening at y=' + y);
-    const cut = cutouts.find(band => y >= band[1] && y < band[1] + band[3]);
-    assert(cut && cut[0] === rect[0] && cut[0] + cut[2] >= far + 2, 'the wide host clips the fuel opening at y=' + y);
-    assert.strictEqual(alphaAt(wide, cut[0] + cut[2] - 1, y), 255, 'the fuel clip stays outside the visible map');
+    assert(cut && cut[0] === rect[0], 'the wide host leaves a window for the OEM fuel gauge at y=' + y);
+    const right = cut[0] + cut[2];
+    assert(right <= far - 3, 'a rectangular cut-out must never expose the OEM line beside the fuel gauge at y=' + y);
+    assert(far - right < 16, 'preserve as much of the fuel opening as each rectangular band permits at y=' + y);
+    assert.strictEqual(alphaAt(wide, right - 1, y), 255, 'the fuel clip stays outside the visible map');
 }
 assert.strictEqual(alphaAt(wide, 105, 350), 0, 'the full map follows the outside panel arc');
 const backdrop = mask(Buffer.alloc(photo.w * photo.h * 4, 255), photo, safe, 'left');
