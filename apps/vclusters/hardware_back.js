@@ -7,6 +7,7 @@ const SETUP_TIMEOUT_MS = 12000;
 const REOPEN_RETRY_MS = 60;
 const REOPEN_CONFIRM_MS = 160;
 const REOPEN_DEADLINE_MS = 900;
+const ROOT_EXIT_MS = 150;
 const MAX_QUEUED_PRESSES = 4;
 
 function pressed(value) {
@@ -15,12 +16,13 @@ function pressed(value) {
 }
 
 class HardwareBack {
-    constructor(ctx, back, onExit, refresh, repaint = refresh) {
+    constructor(ctx, back, onExit, refresh, repaint = refresh, canNavigate = () => true) {
         this.ctx = ctx;
         this.back = back;
         this.onExit = onExit;
         this.refresh = refresh;
         this.repaint = repaint;
+        this.canNavigate = canNavigate;
         this.down = new Set();
     }
 
@@ -31,6 +33,7 @@ class HardwareBack {
             if (visible) {
                 if (this.reopening) { this.completeReopen(); return; }
                 if (this.hideAt) this.finishExit();
+                clearTimeout(this.rootExitTimer);
                 this.press = null;
                 this.sheetClosedOnHide = false;
                 return;
@@ -89,6 +92,7 @@ class HardwareBack {
             }
             return;
         }
+        clearTimeout(this.rootExitTimer);
         this.press = null;
         if (edges.length !== 1) return;
         const id = edges[0], at = Date.now();
@@ -110,6 +114,7 @@ class HardwareBack {
             // native hide can reopen it, but must not navigate a second time.
             press.handled = true;
             press.changed = this.navigate();
+            if (!press.changed) this.leaveRoot(press);
         }
         this.match();
     }
@@ -121,10 +126,14 @@ class HardwareBack {
         this.press = null;
         this.hideAt = 0;
         clearTimeout(this.exitTimer);
-        const request = this.reopening = { queued: 0 };
         const navigated = !setup && (handled ? changed : this.sheetClosedOnHide || this.navigate());
         this.sheetClosedOnHide = false;
-        this.ctx.log.info('Physical BACK: restore MView ' + (setup ? 'after setup' : navigated ? 'one page back' : 'at the main menu'));
+        if (!setup && !navigated) {
+            this.finishExit();
+            return true;
+        }
+        const request = this.reopening = { queued: 0 };
+        this.ctx.log.info('Physical BACK: restore MView ' + (setup ? 'after setup' : 'one page back'));
         // Let iDrive finish dispatching its visibility event, then ask for the
         // existing screen immediately. Only real HMI visibility ends recovery.
         this.reopenTimer = setTimeout(() => this.reopen(request, false), 0);
@@ -143,8 +152,24 @@ class HardwareBack {
 
     noteClosedSheet() { this.sheetClosedOnHide = true; }
 
+    mayKeepFrame() {
+        return !!this.setupTimer || (!!this.ctx.settings.get('hardwareBackButton') &&
+            (this.sheetClosedOnHide || this.canNavigate()));
+    }
+
     keepsFrame() {
-        return !!this.reopening || !!(this.press && Date.now() - this.press.at < BEFORE_HIDE_MS);
+        const press = this.press;
+        return !!this.reopening || !!(press && Date.now() - press.at < BEFORE_HIDE_MS &&
+            (press.setup || (press.handled ? press.changed : this.mayKeepFrame())));
+    }
+
+    leaveRoot(press, delay = ROOT_EXIT_MS) {
+        if (!this.ctx.ui.close) return;
+        this.rootExitTimer = setTimeout(() => {
+            if (this.press !== press || !this.ctx.ui.isVisible('MAIN') || this.ctx.ui.isVisible('SETTINGS')) return;
+            Promise.resolve().then(() => this.ctx.ui.close('MAIN'))
+                .catch(error => this.ctx.log.warn('Physical BACK close: ' + error));
+        }, delay);
     }
 
     reopen(request, retry) {
@@ -172,8 +197,13 @@ class HardwareBack {
     completeReopen() {
         const { queued, lastQueuedAt } = this.reopening;
         this.cancelReopen();
-        let changed = false;
-        for (let i = 0; i < queued; i++) changed = this.navigate() || changed;
+        let changed = true;
+        for (let i = 0; i < queued && changed; i++) changed = this.navigate();
+        if (!changed) {
+            this.press = { at: Date.now(), handled: true, changed: false };
+            this.leaveRoot(this.press, 0);
+            return;
+        }
         // The last queued BACK may send one more hide after the first reopen.
         if (queued && Date.now() - lastQueuedAt < REOPEN_CONFIRM_MS) {
             this.press = { at: lastQueuedAt, handled: true, changed };
@@ -191,6 +221,7 @@ class HardwareBack {
 
     finishExit() {
         clearTimeout(this.exitTimer);
+        clearTimeout(this.rootExitTimer);
         this.cancelReopen();
         this.hideAt = 0;
         this.press = null;

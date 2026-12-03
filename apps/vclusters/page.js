@@ -30,6 +30,7 @@ const shiftLights = require('./mtrack_shift_lights');
 const menuStyle = require('./menu_style');
 const sidebar = require('./sidebar');
 const HardwareBack = require('./hardware_back');
+const intro = require('./startup_intro');
 const { qrLogSheet } = require('./kit/qrlog');
 const { DiagnosticsLog, rows: logRows } = require('./diagnostics_log');
 const { CODE_LENGTH } = require('./diagnostics_upload');
@@ -160,15 +161,16 @@ class Page {
                 ctx.display.closeSheet();
                 return true;
             };
-            ctx.display.onBack = () => { back(); return true; };
+            ctx.display.onBack = back;
             this.hardwareBack = new HardwareBack(ctx, back, () => {
                 this.closeDiagnostics();
                 if (ctx.display.sheet && ctx.display.sheet.title === 'QR log') ctx.display.closeSheet();
             }, () => this.kick(), () => {
                 if (ctx.display.active('MAIN')) return this.render();
                 this.kick();
-            });
+            }, () => !!ctx.display.sheet || this.canGoBack());
             ctx.display.keepFrameOnBack = () => this.hardwareBack.keepsFrame();
+            ctx.display.mayKeepFrameOnBack = () => this.hardwareBack.mayKeepFrame();
             ctx.display.onHiddenSheet = () => this.hardwareBack.noteClosedSheet();
             this.hardwareBack.start();
             if (this.hud && this.hud.probeVehicleModel) this.hud.probeVehicleModel(() => this.kick());
@@ -176,10 +178,10 @@ class Page {
         const staticMenu = this.cfg.instrumentMenu;
         if (staticMenu) {
             this.homePreviewImages = {};
-            // Only the visible card blocks the first frame. Decode the other
-            // cards after that frame has been sent to the renderer.
-            const first = previews.get('home-cluster-detail', 'big');
-            if (first) this.homePreviewImages['instrument-cluster'] = first;
+            if (ctx.display) {
+                ctx.ui.onVisible((name, visible) => { if (name === 'MAIN') this.introVisibility(visible); });
+                if (ctx.ui.isVisible('MAIN')) this.introVisibility(true);
+            }
         }
         // The on-demand GPU path is paced by the renderer. Limit the HMI software fallback
         // so animated previews leave time for the instrument cluster.
@@ -217,11 +219,11 @@ class Page {
         });
         if (!staticMenu || ctx.ui.isVisible('MAIN')) this.render();
         if (staticMenu) {
-            const cards = MAIN_MENU.slice(1);
+            const cards = MAIN_MENU.slice();
             const warmNext = () => {
                 const [id] = cards.shift();
                 if (!this.homePreviewImages[id]) {
-                    const image = previews.get('home-' + id, 'big');
+                    const image = previews.get(id === 'instrument-cluster' ? 'home-cluster-detail' : 'home-' + id, 'big');
                     if (image) this.homePreviewImages[id] = image;
                 }
                 if (cards.length) setTimeout(warmNext, 50);
@@ -231,6 +233,16 @@ class Page {
         }
     }
     kick() { if (this.loop && this.loop.kick) this.loop.kick(); }
+
+    introVisibility(visible) {
+        if (!visible) {
+            clearTimeout(this.introTimer);
+            this.introAt = null;
+        } else if (!this.introSeen) {
+            this.introSeen = true;
+            this.introAt = process.uptime() * 1000;
+        }
+    }
 
     /* ---------- settings ---------- */
     get(k) { return this.hud.setting(k); }
@@ -327,6 +339,16 @@ class Page {
     }
 
     render() {
+        if (this.introAt != null) {
+            const elapsed = process.uptime() * 1000 - this.introAt;
+            clearTimeout(this.introTimer);
+            if (elapsed < intro.DURATION) {
+                this.ctx.display.presentIntro('MAIN_GFX', canvas => intro.draw(canvas, elapsed));
+                this.introTimer = setTimeout(() => this.kick(), Math.ceil(intro.nextFrame(elapsed) - elapsed));
+                return Promise.resolve();
+            }
+            this.introAt = null;
+        }
         const cv = this.ctx.canvas(W, H);
         this.activeMenuList = null;
         if (this.cfg.instrumentMenu) cv.hideTargetMark = true;
@@ -1284,6 +1306,11 @@ class Page {
             }, testingLights ? 75 : 250);
         }
         cv.fillRect(split, top, 1, panelHeight, '#30343c');
+    }
+
+    canGoBack() {
+        return !!(this.confirm || this.placeholderPage || this.instrumentOpen ||
+            this.uploadCode != null || this.settingsLogOpen || this.diagnosticsPin != null);
     }
 
     backFromMenu() {

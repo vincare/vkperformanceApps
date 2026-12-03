@@ -10,7 +10,7 @@ const Page = require(path.join(stage, 'page'));
 const { Display } = require(path.join(stage, 'kit/display'));
 
 function fixture() {
-    const state = { visible: true, focus: true, settings: false, button: 2, opens: 0, exits: 0, painted: [] };
+    const state = { visible: true, focus: true, settings: false, button: 2, opens: 0, closes: 0, exits: 0, painted: [] };
     const ctx = {
         display: {},
         log: { info: () => {}, warn: () => {} },
@@ -19,6 +19,7 @@ function fixture() {
             isVisible: name => name === 'MAIN' ? state.visible : state.settings,
             hasFocus: () => state.focus,
             onVisible: callback => { state.visibility = callback; },
+            close: name => { assert.strictEqual(name, 'MAIN'); state.closes++; state.hide(); },
         },
         signals: {
             watch(_iface, _instance, handlers) {
@@ -42,7 +43,8 @@ function fixture() {
         },
         () => { state.exits++; },
         () => {},
-        () => state.painted.push(page.instrumentOpen ? page.viewMenu : 'home'));
+        () => state.painted.push(page.instrumentOpen ? page.viewMenu : 'home'),
+        () => !!ctx.display.sheet || page.canGoBack());
     hardware.start();
 
     state.hide = () => {
@@ -106,6 +108,21 @@ async function main() {
     retained._syncVisible();
     assert.deepStrictEqual(calls, [false, false, false], 'an ordinary exit still hides the app immediately');
 
+    retained.mayKeepFrameOnBack = () => true;
+    calls.length = 0;
+    retained._syncVisible();
+    assert.deepStrictEqual(calls, [], 'an HMI event in a submenu can precede the physical button event');
+    recovering = true;
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.deepStrictEqual(calls, [], 'a confirmed late press extends retention until MView is shown again');
+    mainVisible = true;
+    retained._syncVisible();
+    assert.strictEqual(retained.backFrameTimer, null);
+    recovering = false;
+    mainVisible = false;
+    retained._syncVisible();
+    await until(() => calls.length === 1, 'a submenu visibility loss without BACK only gets a short grace');
+
     const early = fixture();
     early.state.signal(2, 1, 'getter');
     assert.strictEqual(early.page.viewMenu, 'profile', 'a getter snapshot is not a physical press');
@@ -153,6 +170,40 @@ async function main() {
     queued.state.show();
     assert.deepStrictEqual(queued.state.painted, [null, null], 'a late hide does not consume a third page');
 
+    const root = fixture();
+    root.page.instrumentOpen = false;
+    root.page.viewMenu = null;
+    root.state.tap();
+    assert.strictEqual(root.hardware.keepsFrame(), false, 'root BACK does not retain the app overlay');
+    root.state.hide();
+    assert.strictEqual(root.state.exits, 1, 'root BACK lets the native exit finish');
+    assert.strictEqual(root.state.opens, 0, 'root BACK never reopens MView');
+    assert.strictEqual(root.state.closes, 0, 'do not close a state the HMI has already left');
+
+    const lateRoot = fixture();
+    lateRoot.page.instrumentOpen = false;
+    lateRoot.page.viewMenu = null;
+    lateRoot.state.hide();
+    lateRoot.state.tap();
+    assert.strictEqual(lateRoot.state.exits, 1);
+    assert.strictEqual(lateRoot.state.opens, 0, 'root BACK still exits when the visibility event arrives first');
+
+    const quietRoot = fixture();
+    quietRoot.page.instrumentOpen = false;
+    quietRoot.page.viewMenu = null;
+    quietRoot.state.tap();
+    await until(() => quietRoot.state.closes === 1, 'close if the HMI did not process root BACK');
+    assert.strictEqual(quietRoot.state.opens, 0);
+
+    const lastPage = fixture();
+    lastPage.page.viewMenu = null;
+    lastPage.state.tap();
+    lastPage.state.hide();
+    lastPage.state.tap();
+    lastPage.state.show();
+    await until(() => lastPage.state.closes === 1, 'a queued BACK after reaching the main menu exits');
+    assert.deepStrictEqual(lastPage.state.painted, [], 'do not repaint a root page that is already exiting');
+
     const nativeSettings = fixture();
     nativeSettings.state.focus = false;
     nativeSettings.state.settings = true;
@@ -190,7 +241,7 @@ async function main() {
     await until(() => hung.state.exits === 1, 'an unresolved OEM request cannot leave BACK locked');
     assert.strictEqual(hung.state.opens, 1, 'do not overlap an unresolved HMI open');
     assert.deepStrictEqual(hung.state.painted, []);
-    console.log('MView BACK: early and late events, modal sheets, rapid presses, setup, native exit and reopen timeout passed');
+    console.log('MView BACK: root exit, early and late submenu transitions, sheets, queued presses and timeout passed');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

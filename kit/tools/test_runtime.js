@@ -126,7 +126,7 @@ test('an atomic focus change keeps the already drawn background', async () => {
     assert.strictEqual(uploads, 1, 'a real renderer loss still redraws the fallback');
 });
 
-test('startup label keeps native controls hidden until the software page is written', async () => {
+test('intro keeps native controls hidden until the actual software page is written', async () => {
     let visibility, finishPage;
     let mainVisible = true;
     const buttons = [], images = [];
@@ -137,16 +137,16 @@ test('startup label keeps native controls hidden until the software page is writ
         _image: (name, image) => images.push([name, image]),
     }, { info() {} }, {
         screens: [{ name: 'MAIN', kind: 'canvas', atomicFirstFrame: true,
-            startupLabel: 'MView', nativeFallbackButtons: true, buttons: [['BTN_SETTINGS', 'All settings']] }],
+            nativeFallbackButtons: true, buttons: [['BTN_SETTINGS', 'All settings']] }],
     }, { get: () => 'software', onChange() {} }, () => themes.theme());
     try {
         visibility('MAIN', true);
         assert.deepStrictEqual(buttons, [['BTN_SETTINGS', false]]);
-        assert(await waitFor(() => images.length === 1), 'the loading graphic appears when the page is delayed');
+        d.presentIntro('MAIN_GFX', cv => cv.clear('#000000'));
+        assert.strictEqual(images.length, 1, 'the intro can paint before the first normal page');
         const [name, splash] = images[0];
         assert.strictEqual(name, 'MAIN_GFX');
         assert.deepStrictEqual(Array.from(splash.d.slice(0, 4)), [0, 0, 0, 255]);
-        assert(splash.d.some((value, i) => i % 4 === 0 && value > 200), 'the black graphic contains the white label');
         const frame = d.present('MAIN_GFX', d.canvas(1600, 520), () => new Promise(resolve => { finishPage = resolve; }));
         assert.deepStrictEqual(buttons, [['BTN_SETTINGS', false]], 'the loading graphic cannot reveal the controls');
         finishPage();
@@ -158,9 +158,24 @@ test('startup label keeps native controls hidden until the software page is writ
         mainVisible = true;
         visibility('MAIN', true);
         await d.present('MAIN_GFX', d.canvas(1600, 520), () => Promise.resolve());
-        await sleep(220);
-        assert.strictEqual(images.length, 1, 'a page ready immediately skips the loading label');
-    } finally { clearInterval(d.keepTimer); clearTimeout(d.startupLabelTimer); }
+        assert.strictEqual(images.length, 1, 'the normal page does not regenerate the intro graphic');
+    } finally { clearInterval(d.keepTimer); }
+});
+
+test('a native intro uses the full surface without rendering menu chrome', async () => {
+    const t = await setup();
+    try {
+        const n = t.c.frames.length;
+        const size = [];
+        t.d.ui._image = () => Promise.resolve();
+        t.d.presentIntro('MAIN_GFX', cv => { size.push([cv.w, cv.h]); cv.clear('#000000'); });
+        assert(await waitFor(() => t.c.frames.length > n), 'the intro reached the native renderer');
+        assert.deepStrictEqual(size[0], [t.d.place.w, t.d.place.h]);
+        assert.strictEqual(t.d.app, null, 'the intro does not install a composited menu');
+        assert.deepStrictEqual(t.d.pageTargets, [], 'no invisible controls are active during the intro');
+        page(t.d, 20);
+        assert(t.d.app, 'the menu takes over the same renderer after the intro');
+    } finally { t.end(); }
 });
 
 test('unchanged frames: not sent again, but one a second (the renderer hides an app quiet for 3 s)', async () => {

@@ -51,7 +51,8 @@ const PAGE = { w: 1600, h: 520 };
 const PAGER = ['BTN_PAGE', 'BTN_PREV'];
 // px between the header (and the screen's bottom) and a page with no bar under it
 const PAGE_GAP = 6;
-const STARTUP_LABEL_DELAY_MS = 180;
+const BACK_PRESS_GRACE_MS = 60;
+const BACK_FRAME_HOLD_MS = 550;
 
 /* HMI geometry on the 1920 x 720 centre display (measured on the unit's HMI) */
 const HMI7 = {
@@ -149,10 +150,6 @@ class Display {
                 this.closeSheet();
             }
             this._syncVisible();
-            clearTimeout(this.startupLabelTimer);
-            if (v && !retained && this.screen.startupLabel && this.ui._image) {
-                this.startupLabelTimer = setTimeout(() => this._startupLabel(), STARTUP_LABEL_DELAY_MS);
-            }
         });
         if (this.ui.onFocus) this.ui.onFocus((name) => {
             if (name === this.screen.name) {
@@ -785,11 +782,12 @@ class Display {
         return this.ui.isVisible(this.screen.name) && !this.ui.isVisible('SETTINGS') && (!this.ui.hasFocus || this.ui.hasFocus(this.screen.name));
     }
 
-    _keepFrameOnBack() {
+    _keepFrameOnBack(allowGrace = false) {
         const gpu = this.gpu;
         return !!(this.atomicFirstFrame && this.keepFrameOnBack && gpu && gpu.ready && gpu.visible &&
             gpu.native && gpu.info && gpu.info.frontGate && !this.blocked &&
-            !this.ui.isVisible('SETTINGS') && this.keepFrameOnBack());
+            !this.ui.isVisible('SETTINGS') &&
+            (this.keepFrameOnBack() || (allowGrace && this.mayKeepFrameOnBack && this.mayKeepFrameOnBack())));
     }
 
     _syncVisible() {
@@ -797,15 +795,23 @@ class Display {
         const on = this._shown();
         if (!on && this.showTimer) { clearTimeout(this.showTimer); this.showTimer = null; }
         if (this.atomicFirstFrame) {
-            if (!on && this._keepFrameOnBack()) {
+            if (!on && this._keepFrameOnBack(true)) {
                 // The native foreground gate still decides whether the surface is visible.
-                // Avoid a redundant hide/show while RHMI briefly leaves this same page.
+                // Allow the button event to follow the HMI event, but retain the
+                // frame for the full reopen window only after a matched BACK.
                 if (!this.backFrameTimer) {
                     const gpu = this.gpu;
-                    this.backFrameTimer = setTimeout(() => {
+                    const hide = () => {
                         this.backFrameTimer = null;
                         if (this.gpu === gpu && !this._shown()) gpu.show(false);
-                    }, 120);
+                    };
+                    this.backFrameTimer = this._keepFrameOnBack()
+                        ? setTimeout(hide, BACK_FRAME_HOLD_MS)
+                        : setTimeout(() => {
+                            if (this.gpu === gpu && !this._shown() && this._keepFrameOnBack()) {
+                                this.backFrameTimer = setTimeout(hide, BACK_FRAME_HOLD_MS - BACK_PRESS_GRACE_MS);
+                            } else hide();
+                        }, BACK_PRESS_GRACE_MS);
                 }
                 return;
             }
@@ -835,12 +841,33 @@ class Display {
         return this.atomicFirstFrame && this.gpu && !this.blocked && (!this.gpu.ready || !this._shown());
     }
 
-    _startupLabel() {
-        if (!this._shown() || (this.gpu && this.gpu.onScreen)) return;
-        const canvas = new Canvas(PAGE.w, PAGE.h).clear('#000000');
-        canvas.text(this.screen.startupLabel, PAGE.w / 2, PAGE.h / 2 + 19, 52, '#ffffff',
-            { align: 'center', font: 'bold' });
-        this.ui._image(this.screen.graphic || this.screen.name + '_GFX', canvas);
+    /** A cold-start frame occupies the surface without page chrome or interactive targets. */
+    presentIntro(name, draw) {
+        if (!this._shown()) return;
+        const softImage = (id, canvas) => this.ui._image(id, canvas);
+        const gpu = this.active();
+        if (gpu) {
+            const full = this.place.full;
+            const { w, h } = full ? this.place : PAGE;
+            const cv = this.introRec && this.introRec.w === w && this.introRec.h === h
+                ? this.introRec : (this.introRec = new Recorder(w, h));
+            cv.reset();
+            if (full) cv.xf(1, 0, 0).noclip();
+            draw(cv);
+            this.app = null;
+            this.pageTargets = [];
+            this.pageScroll = false;
+            this._send(name, cv, softImage, false);
+        }
+        // A slow native renderer can leave the HMI's placeholder exposed. Put
+        // a real frame underneath, with fewer updates on the software path.
+        const now = Date.now();
+        if ((!gpu && now - (this.introImageAt || 0) >= 100) || (gpu && !this.gpu.onScreen && !this.introImageAt)) {
+            this.introImageAt = now;
+            const canvas = new Canvas(PAGE.w, PAGE.h);
+            draw(canvas);
+            Promise.resolve(softImage(name, canvas)).catch(e => this.log.warn('intro: ' + e));
+        }
     }
 
     /** GPU path usable for this screen right now? */
@@ -874,7 +901,7 @@ class Display {
      */
     present(name, r, softImage) {
         if (this._waitForFirstFrame()) return Promise.resolve();
-        clearTimeout(this.startupLabelTimer);
+        this.introRec = null;
         if (!(r instanceof Recorder)) return softImage(name, r);
         if (r.chrome && r.chrome.tabs) this.tabInfo = r.chrome.tabs;
         else if (r.tabInfo) this.tabInfo = r.tabInfo;

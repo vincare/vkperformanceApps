@@ -4,7 +4,7 @@
   "sideTitle": false,
   "title": "MView",
   "description": "MView: a BMW M3/M4 G80/G82-inspired digital instrument cluster with twin 0–8 rev blades, central gear and speed, M setup rows, side gauges, and live vehicle data.",
-  "version": "1.1.105",
+  "version": "1.1.106",
   "vendor": "VKPERFORMANCE & VKDIGITALS",
   "loggingId": "VCL1",
   "autostart": true,
@@ -147,7 +147,6 @@
       "title": "MView",
       "atomicFirstFrame": true,
       "asyncSoftwarePng": true,
-      "startupLabel": "MView",
       "nativeFallbackButtons": true,
       "buttons": [
         [
