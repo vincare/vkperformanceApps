@@ -122,6 +122,7 @@ class ClusterRender extends EventEmitter {
         this.pendingUniforms = new Map(); /* animated layer ref -> latest value per uniform */
         this.blocked = false;
         this.inbuf = Buffer.alloc(0);
+        this.statusRequests = [];   /* Local context for status replies, in socket order. */
         this.backend = '';
         this.targets = '';
     }
@@ -139,6 +140,7 @@ class ClusterRender extends EventEmitter {
         this.sock = null;
         this.ready = false;
         this.pendingUniforms.clear();
+        this.statusRequests.length = 0;
     }
 
     _open() {
@@ -147,6 +149,7 @@ class ClusterRender extends EventEmitter {
         this.sock = sock;
         this.blocked = false;
         this.connected = false;
+        this.statusRequests.length = 0;
         this.inbuf = Buffer.alloc(0);
         sock.on('connect', () => {
             /* Everything made before now goes in the replay below. */
@@ -231,7 +234,7 @@ class ClusterRender extends EventEmitter {
         } else if (ev.ev === 'hosting') {
             this.emit('hosting', ev.target, ev.into, ev.state);
         } else if (ev.ev === 'status') {
-            this.emit('status', ev.text);
+            this.emit('status', ev.text, this.statusRequests.shift());
         }
     }
 
@@ -406,8 +409,9 @@ class ClusterRender extends EventEmitter {
 
     // Before showing a preloaded scene, make sure the first pixel buffers
     // have left the client. The renderer's layer events confirm readiness.
-    hasPendingInitialPixels() {
+    hasPendingInitialPixels(ref) {
         if (this.blocked) return true;
+        if (ref !== undefined) return !!(this.layers.get(ref) || {}).whole;
         for (const layer of this.layers.values()) {
             if (layer.whole) return true;
         }
@@ -606,7 +610,11 @@ class ClusterRender extends EventEmitter {
         return true;
     }
 
-    status() { this._send({ op: 'status' }); }
+    status(request = null) {
+        if (!this.connected) return;
+        this.statusRequests.push(request);
+        this._send({ op: 'status' });
+    }
 }
 
 module.exports = { ClusterRender, DEFAULT_PATH };

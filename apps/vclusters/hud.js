@@ -315,6 +315,9 @@ const MTRACK_LOAD_TIMEOUT_MS = 12000;
 const MTRACK_UPLOAD_CHECK_MS = 100;
 const MTRACK_RETRY_DELAY_MS = 1500;
 const MTRACK_MAX_RETRIES = 2;
+const RIGHT_PANEL_FADE_MS = 1000;
+const RIGHT_PANEL_LOAD_MS = 2500;
+const RIGHT_PANEL_STATUS_MS = 100;
 const TEXT_MS = 200;             // text re-draws at most 5 times a second (what BMW's own readouts do)
 const TARGET_SIZES = { hud: [800, 480], panel: [1920, 720] };
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
@@ -691,7 +694,7 @@ class HudApp {
             else if (LIVE_KEYS.indexOf(key) >= 0) this.widgets.forEach((x) => { x.last = null; });
             else if (this.sideMenus && this.sideMenus[key]) {
                 if (key === 'rightSide' && this.client.ready && !this.layoutActivation) {
-                    this._guard('right panel', () => this._tickSideMenus(Date.now()));
+                    this._guard('right panel', () => this._tickRightSide(process.uptime() * 1000));
                 }
                 this._status();
             }
@@ -1512,6 +1515,12 @@ class HudApp {
             if (this.mapLive && this.mapShown) this._mapLive();
         });
         c.on('disconnected', () => {
+            const right = this.sideMenus && this.sideMenus.rightSide;
+            const pending = right && right.pending;
+            if (pending && (ci === 0 || Array.from(pending.refs.values()).some(x => x.c === c))) {
+                pending.uploadsReady = false;
+                pending.uploadCheck = null;
+            }
             if (this.layoutActivation) {
                 this.layoutActivation.imageCounts = null;
                 this.layoutActivation.uploadsReady = false;
@@ -1584,11 +1593,25 @@ class HudApp {
             }
             const w = this._widgetOf(ci, ref);
             this.log.warn('refused ' + op + ' on ' + ref + tag + (w ? ' (' + w + ')' : '') + ': ' + reason);
+            const right = this.sideMenus && this.sideMenus.rightSide;
+            const pending = right && right.pending;
+            if (pending && pending.refs.has(ci + ':' + ref)) {
+                pending.incomplete = true;
+                return;
+            }
             if (!this.refused) this.refused = (w || op) + ': ' + reason;   // the first one, until the next rebuild
             this._statusSoon();
         });
         c.on('budget', (capKb, maxKb, reason) => this.log.info('budget' + tag + ' ' + capKb + '/' + maxKb + ' kb/s (' + reason + ')'));
-        c.on('status', (text) => {
+        c.on('status', (text, request) => {
+            if (request) {
+                const right = this.sideMenus && this.sideMenus.rightSide;
+                if (right && right.pending === request.stage && right.pending.uploadCheck === request) {
+                    right.pending.uploadsReady = this._activationImagesWritten(text, request.counts);
+                    right.pending.uploadCheck = null;
+                }
+                return;
+            }
             const activation = this.layoutActivation;
             if (ci === 0 && activation && activation.imageCounts) {
                 activation.uploadsReady = this._activationImagesWritten(text, activation.imageCounts);
@@ -1620,8 +1643,9 @@ class HudApp {
             const mine = this._layerRefs().filter((r) => r.ci === ci).length;
             if (!mine || shown < mine) return;
             if (this.layoutActivation) return; // activation waits for the new layers' individual acknowledgements
+            const pending = this.sideMenus && this.sideMenus.rightSide.pending;
             this.layerStates.forEach((st, key) => {
-                if (key.indexOf(ci + ':') !== 0 || st.state !== 'stalled') return;
+                if (key.indexOf(ci + ':') !== 0 || st.state !== 'stalled' || (pending && pending.refs.has(key))) return;
                 clearTimeout(this.stallTimers.get(key)); this.stallTimers.delete(key);
                 if (st.long) this.log.info('layer ' + key.slice(key.indexOf(':') + 1) + (ci ? ' [connection ' + (ci + 1) + ']' : '') + ' shown (cluster-render status)');
                 this.layerStates.set(key, { state: 'shown', reason: null, since: Date.now(), long: false });
@@ -2859,7 +2883,8 @@ class HudApp {
         if (layout.sideTransitions) {
             this.sideMenus = {};
             ['leftSide', 'rightSide'].forEach((key) => {
-                this.sideMenus[key] = { widgets: themed.filter((w) => w.menuSide === key), current: this.setting(key), alpha: 1, at: Date.now() };
+                const current = this.setting(key);
+                this.sideMenus[key] = { widgets: themed.filter(w => w.menuSide === key), current, requested: current, alpha: 1, at: Date.now() };
             });
         }
         const shown = themed.filter((w) => !w.toggle || this._toggleOn(w.toggle))
@@ -3072,80 +3097,175 @@ class HudApp {
         return x.mapBackdrops.get(rect);
     }
 
-    /** Replace the right panel immediately. The left panel keeps its own fade. */
-    _tickSideMenus(now) {
-        for (const [key, menu] of Object.entries(this.sideMenus)) {
-            const target = this.setting(key);
-            const changing = target !== menu.current;
-            const dt = Math.max(0, now - menu.at);
-            menu.at = now;
-            if (!changing && menu.alpha === 1) continue;
-            const right = key === 'rightSide';
-            const alpha = right ? 1 : changing ? Math.max(0, menu.alpha - dt / 100) : Math.min(1, menu.alpha + dt / 140);
-            menu.alpha = alpha;
-            const refs = new Map();
-            this.widgets.forEach((x) => { if (x.w.menuSide === key) refs.set(x.ci + ':' + x.ref, x); });
-            if (changing && (right || alpha === 0)) {
-                if (this._swapSideMenu(key, menu, refs, alpha)) {
-                    menu.current = target;
-                    if (key === 'rightSide') this.log.info('BC: right panel layers switched to ' + target);
-                }
-                else {
-                    if (key === 'rightSide') this.log.info('BC: rebuilding layers for right panel ' + target);
-                    this._rebuild();
-                    return;
-                }
-                continue;
+    _sideRefs(key, value) {
+        const refs = new Map(), toggle = key + '=' + value;
+        this.widgets.forEach(x => {
+            if (x.w.menuSide === key && x.w.toggle === toggle) refs.set(x.ci + ':' + x.ref, x);
+        });
+        return refs;
+    }
+
+    _sideOpacity(refs, opacity) {
+        refs.forEach(x => {
+            if (IMAGE_TYPES[x.w.type]) x.c.set(x.ref, { opacity });
+            else x.c.uniform(x.ref, 'u_sideOpacity', [opacity]);
+        });
+    }
+
+    _tickLeftSide(now) {
+        const key = 'leftSide', menu = this.sideMenus[key], target = this.setting(key);
+        const changing = target !== menu.current;
+        const dt = Math.max(0, now - menu.at);
+        menu.at = now;
+        if (!changing && menu.alpha === 1) return;
+        menu.alpha = changing ? Math.max(0, menu.alpha - dt / 100) : Math.min(1, menu.alpha + dt / 140);
+        const refs = this._sideRefs(key, menu.current);
+        if (!changing || menu.alpha > 0) {
+            this._sideOpacity(refs, menu.alpha);
+            return;
+        }
+        const next = menu.widgets.filter(w => this._toggleOn(w.toggle));
+        const plan = this._sideMenuPlan(next, refs);
+        if (!plan) { this._rebuild(); return; }
+        this._removeSideWidgets(refs);
+        const backdrop = this.widgets.get('m340_photo'), cover = this.widgets.get('m340_cover');
+        if (backdrop && backdrop.w.bmwAsset) this._blitDiff(backdrop, this._sideBackdrop(backdrop));
+        if (cover) cover.c.uniform(cover.ref, 'u_hole3', this._hole(cover.w, 'hole3'));
+        this._createSideWidgets(plan, 0);
+        if (next.every(w => this.widgets.has(w.id))) menu.current = target;
+        else this._rebuild();
+    }
+
+    /** Keep the active menu visible while preparing its replacement if the layer budget permits. */
+    _stageRightSide(menu, target, now) {
+        const previous = this._sideRefs('rightSide', menu.current);
+        const next = menu.widgets.filter(w => w.toggle === 'rightSide=' + target);
+        let plan = this._sideMenuPlan(next);
+        if (!plan && previous.size) {
+            plan = this._sideMenuPlan(next, previous);
+            if (plan) {
+                this._removeSideWidgets(previous);
+                menu.fade = null;
             }
-            refs.forEach((x) => {
-                if (IMAGE_TYPES[x.w.type]) x.c.set(x.ref, { opacity: alpha });
-                else x.c.uniform(x.ref, 'u_sideOpacity', [alpha]);
-            });
+        }
+        if (!plan) {
+            this.log.warn('BC: right panel ' + target + ' needs more renderer layers');
+            return;
+        }
+        const stage = menu.pending = { target, started: now, nextCheck: now };
+        try {
+            this._createSideWidgets(plan, 0);
+        } finally {
+            stage.refs = this._sideRefs('rightSide', target);
+            stage.incomplete = !next.every(w => this.widgets.has(w.id));
         }
     }
 
-    _swapSideMenu(key, menu, refs, opacity) {
-        const next = menu.widgets.filter((w) => this._toggleOn(w.toggle));
+    _tickRightSide(now) {
+        const menu = this.sideMenus.rightSide, requested = this.setting('rightSide');
+        if (requested !== menu.requested) {
+            if (menu.pending) {
+                this._removeSideWidgets(menu.pending.refs);
+                menu.pending = null;
+                this._syncSideNeeds();
+            }
+            menu.requested = requested;
+            if (requested === menu.current && this._sideRefs('rightSide', menu.current).size) return;
+            this._stageRightSide(menu, requested, now);
+        }
+        const stage = menu.pending;
+        if (!stage) return;
+        const state = key => (this.layerStates.get(key) || {}).state;
+        const failed = stage.incomplete || Array.from(stage.refs.keys()).some(key => state(key) === 'error');
+        if (failed || now - stage.started >= RIGHT_PANEL_LOAD_MS) {
+            this._removeSideWidgets(stage.refs);
+            menu.pending = null;
+            this._syncSideNeeds();
+            this.log.warn('BC: right panel ' + stage.target + (failed ? ' was refused' : ' did not finish loading'));
+            if (stage.target !== menu.current && !this._sideRefs('rightSide', menu.current).size) {
+                this._stageRightSide(menu, menu.current, now);
+            }
+            return;
+        }
+        const ready = Array.from(stage.refs).every(([key, x]) => x.c.ready && !x.c.blocked &&
+            state(key) === 'shown' && (!IMAGE_TYPES[x.w.type] || !x.c.hasPendingInitialPixels(x.ref)));
+        if (!ready) return;
+        if (this.client.backend === 'id7' && !stage.uploadsReady) {
+            if (stage.uploadCheck || now < stage.nextCheck || this.client.blocked) return;
+            const imageApps = new Set(Array.from(stage.refs.values()).filter(x => IMAGE_TYPES[x.w.type]).map(x => x.c.app));
+            if (imageApps.size) {
+                // A layer can report shown before its first pixels have reached the GPU.
+                const counts = new Map();
+                this._layerRefs().forEach(r => {
+                    if (!r.effect && imageApps.has(r.c.app) && state(r.key) === 'shown') counts.set(r.c.app, (counts.get(r.c.app) || 0) + 1);
+                });
+                stage.nextCheck = now + RIGHT_PANEL_STATUS_MS;
+                stage.uploadCheck = { stage, counts };
+                this.client.status(stage.uploadCheck);
+                return;
+            }
+        }
+        if (menu.current !== stage.target) this._removeSideWidgets(this._sideRefs('rightSide', menu.current));
+        menu.current = stage.target;
+        menu.pending = null;
+        menu.fade = { layers: Array.from(stage.refs.values()), started: now };
+        this._syncSideNeeds();
+        this.log.info('BC: right panel ' + menu.current + ' ready together in ' + Math.round(now - stage.started) + ' ms');
+    }
+
+    _tickRightFade(now) {
+        const menu = this.sideMenus && this.sideMenus.rightSide, fade = menu && menu.fade;
+        if (!fade || fade.layers.some(x => !x.c.ready || x.c.blocked)) return;
+        const opacity = Math.min(1, (now - fade.started) / RIGHT_PANEL_FADE_MS);
+        this._sideOpacity(fade.layers, opacity);
+        if (opacity === 1) menu.fade = null;
+    }
+
+    _sideMenuPlan(next, replacing) {
         const counts = Array(MAX_CONN).fill(0);
-        this._layerRefs().forEach((r) => { if (!refs.has(r.key)) counts[r.ci]++; });
+        this._layerRefs().forEach(r => { if (!replacing || !replacing.has(r.key)) counts[r.ci]++; });
         const area = this.size[0] * this.size[1] / SHEET_AREA_FRAC;
         let plan = this._plan(next, area, 4);
         const spare = counts.reduce((sum, n) => sum + Math.max(0, LAYER_BUDGET - n), 0);
-        if (plan.length > spare) plan = this._plan(next.map((w) => Object.assign({}, w, { conn: 0 })), Infinity, Infinity);
-        if (plan.length > spare) return false;
+        if (plan.length > spare) plan = this._plan(next.map(w => Object.assign({}, w, { conn: 0 })), Infinity, Infinity);
+        if (plan.length > spare) return null;
         for (const e of plan) {
-            const conn = counts[e.conn] < LAYER_BUDGET ? e.conn : counts.findIndex((n) => n < LAYER_BUDGET);
+            const conn = counts[e.conn] < LAYER_BUDGET ? e.conn : counts.findIndex(n => n < LAYER_BUDGET);
             counts[conn]++;
             e.conn = conn;
             if (e.kind === 'layer') e.w = Object.assign({}, e.w, { conn });
         }
+        return plan;
+    }
+
+    _removeSideWidgets(refs) {
         refs.forEach((x, id) => {
             x.c.drop(x.ref);
             clearTimeout(this.stallTimers.get(id));
             this.stallTimers.delete(id);
             this.layerStates.delete(id);
         });
-        const remove = (x) => refs.has((x.ci === undefined ? this.clients.indexOf(x.c) : x.ci) + ':' + x.ref);
-        this.placed = this.placed.filter((x) => !remove(x));
-        this.sheets = this.sheets.filter((x) => !remove(x));
-        this.widgets.forEach((x, id) => { if (x.w.menuSide === key) this.widgets.delete(id); });
-        this.movingWidgets = this.movingWidgets.filter(x => x.w.menuSide !== key);
-        this.otherWidgets = this.otherWidgets.filter(x => x.w.menuSide !== key);
-        if (key === 'leftSide') {
-            const backdrop = this.widgets.get('m340_photo'), cover = this.widgets.get('m340_cover');
-            if (backdrop && backdrop.w.bmwAsset) this._blitDiff(backdrop, this._sideBackdrop(backdrop));
-            if (cover) cover.c.uniform(cover.ref, 'u_hole3', this._hole(cover.w, 'hole3'));
-        }
-        plan.forEach((e) => {
+        const remove = x => refs.has((x.ci === undefined ? this.clients.indexOf(x.c) : x.ci) + ':' + x.ref);
+        this.placed = this.placed.filter(x => !remove(x));
+        this.sheets = this.sheets.filter(x => !remove(x));
+        this.widgets.forEach((x, id) => { if (remove(x)) this.widgets.delete(id); });
+        this.movingWidgets = this.movingWidgets.filter(x => !remove(x));
+        this.otherWidgets = this.otherWidgets.filter(x => !remove(x));
+    }
+
+    _createSideWidgets(plan, opacity) {
+        plan.forEach(e => {
             if (e.kind === 'sheet') this._createSheet(e, opacity);
             else this._create(e.w, null, opacity);
         });
-        if (!next.every((w) => this.widgets.has(w.id))) return false;
         if (this._offset().x || this._offset().y || this._scale() !== 1) this._place();
-        this.shown = Array.from(this.widgets.values(), (x) => x.w);
+        this._syncSideNeeds();
+    }
+
+    _syncSideNeeds() {
+        this.shown = Array.from(this.widgets.values(), x => x.w);
         this._setNeeds(this.shown);
         this._status();
-        return true;
     }
 
     /**
@@ -3782,6 +3902,7 @@ class HudApp {
             current.maxFlush = Math.max(current.maxFlush || 0, flushEnd - flushStart);
             if (spent > 8) current.slowWork = (current.slowWork || 0) + 1;
         }
+        this._tickRightFade(process.uptime() * 1000);
     }
 
     _tick() {
@@ -3796,13 +3917,16 @@ class HudApp {
         const b = this._boost();
         if (isNum(b) && (!isNum(this.boostPeak) || b > this.boostPeak)) this.boostPeak = b;
         if (!this.client.ready) return;
+        if (!this.layoutActivation && this.sideMenus) {
+            this._guard('right panel', () => this._tickRightSide(process.uptime() * 1000));
+        }
         // A configurable SPORT layout can upload map and side-panel pixels on the
         // same socket. Do not queue another batch of ordinary widget updates while
         // that socket is backed up: the gauge timer retains only its latest values
         // and flushes those first when the renderer drains.
         const busy = this.activeName === 'm340' && !this.layoutActivation && this.clients.some(c => c.blocked);
         if (busy) return;
-        if (!this.layoutActivation && this.sideMenus) this._guard('side menus', () => this._tickSideMenus(now));
+        if (!this.layoutActivation && this.sideMenus) this._guard('left panel', () => this._tickLeftSide(now));
         // shift light: blink the whole bar at 8 Hz once the rpm reaches the redline
         const rpm = this._raw('rpm');
         const flashing = isNum(rpm) && rpm >= this.setting('redline') - 150;
