@@ -8,7 +8,7 @@ const stage = path.resolve(process.argv[2], 'source/javascript');
 const HudApp = require(path.join(stage, 'hud'));
 const { ClusterRender } = require(path.join(stage, 'cluster_render_client'));
 const { FUEL_WINDOW, FUEL_EDGE_INSET, fuelMapCutouts, safeLeftMapWindow } = require(path.join(stage, 'panel_art'));
-const { mask } = require(path.join(stage, 'waze_mask'));
+const { mask, fadePatch } = require(path.join(stage, 'waze_mask'));
 const layout = require('../../apps/vclusters/hud/layouts/m340.json');
 const rect = layout.widgets.find(w => w.id === 'm340_cover').hole2;
 const photo = layout.widgets.find(w => w.id === 'm340_photo');
@@ -21,7 +21,8 @@ const smooth = (a, b, x) => {
 const [start, full, taper, end, width] = FUEL_EDGE_INSET;
 // This edge opens the OEM fuel dial. A host under the app's layers also
 // shows through there, before the Waze producer's first complete frame.
-const wide = mask(Buffer.alloc(photo.w * photo.h * 4, 255), photo, rect, 'left');
+const base = Buffer.alloc(photo.w * photo.h * 4, 255);
+const wide = mask(base, photo, rect, 'left');
 const alphaAt = (pixels, x, y) => pixels[((y - photo.y) * photo.w + x - photo.x) * 4 + 3];
 const cutouts = fuelMapCutouts(rect);
 assert(cutouts.length > 0 && cutouts.length <= 8);
@@ -46,24 +47,95 @@ assert(Array.from({ length: 14 }, (_, i) => alpha(left + i, 350)).some(a => a > 
 assert.strictEqual(alpha(left + 20, 350), 0);
 assert.strictEqual(alpha(left + 14, 250), 255, 'the new edge curves inward before meeting the upper panel');
 
-let ready = false;
+const overlay = fadePatch(base, wide, photo, rect);
+for (let y = rect[1]; y < rect[1] + rect[3]; y++) {
+    for (let x = rect[0]; x < rect[0] + rect[2]; x++) {
+        const hidden = alphaAt(wide, x, y);
+        const restored = overlay[((y - rect[1]) * rect[2] + x - rect[0]) * 4 + 3];
+        assert.strictEqual(restored, hidden === 255 ? 0 : 255,
+            'the temporary layer covers just the opening, including its feather');
+    }
+}
+
+let ready = false, picked = 'waze';
 const events = [];
-const menu = { current: 'trip', alpha: 1, at: 100 };
+const put = (ref, opacity) => events.push(['opacity', ref, opacity]);
+const mapClient = {
+    ready: true, blocked: false,
+    set: (ref, opts) => put(ref, opts.opacity),
+    uniform: (ref, name, values) => events.push([name, ref, values]),
+    drop: ref => events.push(['drop', ref]),
+    hasPendingInitialPixels: () => false,
+};
+const engine = { id: 'engine', type: 'text', menuSide: 'leftSide', toggle: 'leftSide=engine' };
+const tyre = { id: 'tyre', type: 'text', menuSide: 'leftSide', toggle: 'leftSide=tyre' };
+const tyreEffect = { id: 'tyre-bar', type: 'fill', menuSide: 'leftSide', toggle: 'leftSide=tyre' };
+const widgets = [engine, tyre, tyreEffect];
+const menu = { current: 'engine', requested: 'engine', widgets };
 const hud = Object.assign(Object.create(HudApp.prototype), {
     sideMenus: { leftSide: menu },
-    setting: key => key === 'leftSide' ? 'waze' : ready,
-    widgets: new Map(),
-    _sideRefs: () => new Map(),
-    _sideOpacity: (_refs, value) => events.push(value),
+    setting: key => key === 'leftSide' ? picked : (key === 'mapLeftUp' || key === 'mapUp') && ready,
+    client: mapClient, clients: [mapClient], mapHostRect: rect, mapLive: true, mapShown: false,
+    widgets: new Map([
+        ['m340_photo', { w: photo, normalBackdrop: base }],
+        ['m340_cover', { w: layout.widgets.find(w => w.id === 'm340_cover'), c: mapClient, ref: 1 }],
+        ['engine', { w: engine, c: mapClient, ci: 0, ref: 2 }],
+    ]),
+    placed: [], sheets: [], movingWidgets: [], otherWidgets: [], layerStates: new Map(), stallTimers: new Map(),
+    log: { info() {}, warn() {} },
+    _syncSideNeeds() {},
+    _sideMenuPlan: next => next,
+    _createSideWidgets(next, opacity) {
+        next.forEach(w => {
+            const ref = w.id === 'm340_waze_reveal' ? 3 : w.id === 'tyre' ? 4 : 5;
+            this.widgets.set(w.id, { w, c: mapClient, ci: 0, ref });
+            put(ref, opacity);
+        });
+    },
+    _blitDiff: (_x, pixels) => events.push(['backdrop', alphaAt(pixels, 105, 350)]),
     _status() {},
 });
-hud._tickLeftSide(300);
-assert.strictEqual(menu.alpha, 1, 'keep the readouts while the Waze host is loading');
+const tick = now => hud._tickSideMenu('leftSide', now);
+const fade = now => hud._tickSideFade('leftSide', now);
+tick(300);
+assert.strictEqual(menu.current, 'engine', 'keep the readouts while the Waze host is loading');
 assert.deepStrictEqual(events, []);
 ready = true;
+tick(350);
+assert.strictEqual(hud.mapShown, false, 'the host cannot open before the fade image is uploaded');
+assert.deepStrictEqual(events, [['opacity', 3, 0]]);
+hud.layerStates.set('0:3', { state: 'shown' });
+tick(400);
+assert.strictEqual(hud.mapShown, true);
+assert.deepStrictEqual(events.slice(1).map(event => event[0]), ['opacity', 'drop', 'u_hole3', 'backdrop', 'u_hole', 'u_hole2']);
+assert.deepStrictEqual(events[1], ['opacity', 3, 1], 'put the opaque cover in place before showing Waze');
+fade(900);
+assert.deepStrictEqual(events.pop(), ['opacity', 3, 0.5]);
+fade(1400);
+assert.deepStrictEqual(events.slice(-2), [['opacity', 3, 0], ['drop', 3]]);
+assert.strictEqual(hud.mapShown, true, 'the map remains after the temporary image is removed');
+assert.strictEqual(hud.widgets.has('m340_waze_reveal'), false);
+
+ready = false;
 hud._mapLive();
-assert.strictEqual(menu.alpha, 0, 'hide the previous readouts as the map window opens');
-assert.deepStrictEqual(events, [0]);
+assert.strictEqual(hud.mapShown, false);
+assert.strictEqual(menu.mapWindow, null, 'a paused host can fade in again when it returns');
+picked = 'tyre';
+tick(1700);
+hud.layerStates.set('0:4', { state: 'shown' });
+tick(1750);
+assert.strictEqual(menu.current, 'waze', 'wait for the entire left menu, including effects');
+hud.layerStates.set('0:5', { state: 'shown' });
+tick(1800);
+assert.strictEqual(menu.current, 'tyre');
+fade(2300);
+assert.deepStrictEqual(events.slice(-2), [['opacity', 4, 0.5], ['u_sideOpacity', 5, [0.5]]]);
+fade(2800);
+assert.deepStrictEqual(events.slice(-2), [['opacity', 4, 1], ['u_sideOpacity', 5, [1]]]);
+picked = 'none';
+tick(2900);
+assert.strictEqual(menu.current, 'none');
+assert.strictEqual(menu.fade, null);
 
 const connection = new ClusterRender('vclusters');
 const messages = [];

@@ -120,4 +120,24 @@ function mask(base, widget, rect, position) {
     return output;
 }
 
-module.exports = { contours, mask };
+function fadePatch(base, masked, widget, rect) {
+    const [left, top, width, height] = rect;
+    const patch = Buffer.alloc(width * height * 4);
+    for (let row = 0; row < height; row++) {
+        const offset = ((top + row - widget.y) * widget.w + left - widget.x) * 4;
+        for (let col = 0; col < width; col++) {
+            const source = offset + col * 4;
+            const from = base[source + 3], to = masked[source + 3];
+            if (from <= to) continue;
+            const dest = (row * width + col) * 4;
+            patch[dest] = base[source];
+            patch[dest + 1] = base[source + 1];
+            patch[dest + 2] = base[source + 2];
+            // Composited over the masked image, full opacity restores the original panel.
+            patch[dest + 3] = Math.round(255 * (from - to) / (255 - to));
+        }
+    }
+    return patch;
+}
+
+module.exports = { contours, mask, fadePatch };

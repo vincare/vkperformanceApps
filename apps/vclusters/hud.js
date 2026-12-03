@@ -320,9 +320,10 @@ const MTRACK_LOAD_TIMEOUT_MS = 12000;
 const MTRACK_UPLOAD_CHECK_MS = 100;
 const MTRACK_RETRY_DELAY_MS = 1500;
 const MTRACK_MAX_RETRIES = 2;
-const RIGHT_PANEL_FADE_MS = 1000;
-const RIGHT_PANEL_LOAD_MS = 2500;
-const RIGHT_PANEL_STATUS_MS = 100;
+const SIDE_PANEL_FADE_MS = 1000;
+const SIDE_PANEL_LOAD_MS = 2500;
+const SIDE_PANEL_STATUS_MS = 100;
+const SIDE_PANELS = ['leftSide', 'rightSide'];
 const TEXT_MS = 200;             // text re-draws at most 5 times a second (what BMW's own readouts do)
 const TARGET_SIZES = { hud: [800, 480], panel: [1920, 720] };
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
@@ -649,9 +650,9 @@ class HudApp {
         this.mapLayout = false;          // the active layout has a map window (a widget with holeWhen "mapUp")
         // the Waze map inside the theme (Cluster Themes, config.waze; waze.js): "mapUp" is on while it shows
         this.waze = this.config.waze ? new Waze(Object.assign({ dataDir: ctx.dataDir }, this.config.waze), this.log, () => this._guard('waze', () => {
-            if (this.mapLayout && this.setting('mapUp') !== this.mapShown) { if (this.mapLive) this._mapLive(); else this._rebuild(); } else this._status();
+            if (this.mapLayout && this._mapVisible() !== this.mapShown) { if (this.mapLive) this._mapLive(); else this._rebuild(); } else this._status();
         })) : null;
-        this.mapShown = false;           // "mapUp" when the layout was built (or last opened / closed, mapLive)
+        this.mapShown = false;           // whether the cover is open at the hosted map
         this.mapLive = false;            // the active layout opens and closes its map window without a rebuild
         // the screen shared with the other app (screen.js): stepping aside while the driver gave it to the other one
         this.screen = new Screen(this.target === 'panel' ? 'cluster' : 'hud', ctx.dataDir, this.log,
@@ -699,7 +700,7 @@ class HudApp {
             else if (LIVE_KEYS.indexOf(key) >= 0) this.widgets.forEach((x) => { x.last = null; });
             else if (this.sideMenus && this.sideMenus[key]) {
                 if (key === 'rightSide' && this.client.ready && !this.layoutActivation) {
-                    this._guard('right panel', () => this._tickRightSide(process.uptime() * 1000));
+                    this._guard('right panel', () => this._tickSideMenu(key, process.uptime() * 1000));
                 }
                 this._status();
             }
@@ -1516,7 +1517,7 @@ class HudApp {
             }
             if (op !== 'host') return;
             this.mapHostLive = false;
-            if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
+            if (this.mapLive && this.mapShown !== this._mapVisible()) this._mapLive();
         });
         if (ci === 0) c.on('host', (ev) => {
             if (ev.target !== 'map') return;
@@ -1530,7 +1531,7 @@ class HudApp {
             }
             this.mapHostLive = !!rect && !this.mapHostHidden && ev.into === 'panel' && !!ev.shown &&
                 rect[0] === ev.x && rect[1] === ev.y && rect[2] === ev.w && rect[3] === ev.h;
-            if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
+            if (this.mapLive && this.mapShown !== this._mapVisible()) this._mapLive();
         });
         if (ci === 0) c.on('hosting', (target, into, state) => {
             if (target !== 'map' || into !== 'panel' || state === 'live') return;
@@ -1539,11 +1540,14 @@ class HudApp {
             if (this.mapLive && this.mapShown) this._mapLive();
         });
         c.on('disconnected', () => {
-            const right = this.sideMenus && this.sideMenus.rightSide;
-            const pending = right && right.pending;
-            if (pending && (ci === 0 || Array.from(pending.refs.values()).some(x => x.c === c))) {
-                pending.uploadsReady = false;
-                pending.uploadCheck = null;
+            if (this.sideMenus) {
+                SIDE_PANELS.forEach(key => {
+                    const menu = this.sideMenus[key], pending = menu && menu.pending;
+                    if (pending && (ci === 0 || Array.from(pending.refs.values()).some(x => x.c === c))) {
+                        pending.uploadsReady = false;
+                        pending.uploadCheck = null;
+                    }
+                });
             }
             if (this.layoutActivation) {
                 this.layoutActivation.imageCounts = null;
@@ -1620,11 +1624,14 @@ class HudApp {
             }
             const w = this._widgetOf(ci, ref);
             this.log.warn('refused ' + op + ' on ' + ref + tag + (w ? ' (' + w + ')' : '') + ': ' + reason);
-            const right = this.sideMenus && this.sideMenus.rightSide;
-            const pending = right && right.pending;
-            if (pending && pending.refs.has(ci + ':' + ref)) {
-                pending.incomplete = true;
-                return;
+            if (this.sideMenus) {
+                for (const key of SIDE_PANELS) {
+                    const menu = this.sideMenus[key], pending = menu && menu.pending;
+                    if (pending && pending.refs.has(ci + ':' + ref)) {
+                        pending.incomplete = true;
+                        return;
+                    }
+                }
             }
             if (!this.refused) this.refused = (w || op) + ': ' + reason;   // the first one, until the next rebuild
             this._statusSoon();
@@ -1632,10 +1639,10 @@ class HudApp {
         c.on('budget', (capKb, maxKb, reason) => this.log.info('budget' + tag + ' ' + capKb + '/' + maxKb + ' kb/s (' + reason + ')'));
         c.on('status', (text, request) => {
             if (request) {
-                const right = this.sideMenus && this.sideMenus.rightSide;
-                if (right && right.pending === request.stage && right.pending.uploadCheck === request) {
-                    right.pending.uploadsReady = this._activationImagesWritten(text, request.counts);
-                    right.pending.uploadCheck = null;
+                const menu = this.sideMenus && request.stage && this.sideMenus[request.stage.key];
+                if (menu && menu.pending === request.stage && menu.pending.uploadCheck === request) {
+                    menu.pending.uploadsReady = this._activationImagesWritten(text, request.counts);
+                    menu.pending.uploadCheck = null;
                 }
                 return;
             }
@@ -1751,7 +1758,7 @@ class HudApp {
         this.waze.want(!available || hidden || (sport && (selected === 'waze' || this.setting('viewLeftsport') === 'waze') && !hosting) ? null
             : this._oemMapPicked() ? 'off'
                 : hosting ? 'panel' : selected === 'waze' ? 'map' : 'off');
-        if (this.mapLive && this.mapShown !== this.setting('mapUp')) this._mapLive();
+        if (this.mapLive && this.mapShown !== this._mapVisible()) this._mapLive();
     }
 
     /** Boost, intake, fuel % and hybrid battery from the car's units (config.dme), over the read-only link. */
@@ -2903,6 +2910,7 @@ class HudApp {
         // "mapLive" holds only while nothing else changes with the map (a widget toggled on mapUp needs the rebuild)
         this.mapLive = layout.mapLive === true && !layout.widgets.some((w) => typeof w.toggle === 'string' && w.toggle.indexOf('mapUp') >= 0);
         this._wazeWant();
+        if (layout.sideTransitions && this.setting('mapLeftUp')) this.mapShown = false;
         this.layoutSlots = layout.slots || [];
         this.layoutTheme = layout.theme && THEMES[layout.theme] ? layout.theme : null;
         this.themeName = this._themeName();
@@ -2923,9 +2931,9 @@ class HudApp {
         });
         if (layout.sideTransitions) {
             this.sideMenus = {};
-            ['leftSide', 'rightSide'].forEach((key) => {
+            SIDE_PANELS.forEach((key) => {
                 const current = this.setting(key);
-                this.sideMenus[key] = { widgets: themed.filter(w => w.menuSide === key), current, requested: current, alpha: 1, at: Date.now() };
+                this.sideMenus[key] = { widgets: themed.filter(w => w.menuSide === key), current, requested: current };
             });
         }
         const shown = themed.filter((w) => !w.toggle || this._toggleOn(w.toggle))
@@ -3116,7 +3124,7 @@ class HudApp {
         return name === 'm340' || name === 'm340_bmw' ? panelArt.expandedPanels(pixels, w.w, w.h) : pixels;
     }
 
-    _sideBackdrop(x) {
+    _sideBackdrop(x, rect = this.mapShown ? this.mapHostRect : null) {
         const oem = this.setting('oemLeftWindow');
         if (oem && !x.bmwBackdrop) {
             const { w } = x;
@@ -3126,12 +3134,11 @@ class HudApp {
             for (let y = 0; y < w.h; y++) bmw.copy(x.bmwBackdrop, y * stride, y * stride, y * stride + halfRow);
         }
         const base = oem ? x.bmwBackdrop : x.normalBackdrop;
-        if (!this.setting('mapUp') || !this.mapHostRect) return base;
+        if (!rect) return base;
         if (x.mapBase !== base) {
             x.mapBase = base;
             x.mapBackdrops = new Map();
         }
-        const rect = this.mapHostRect;
         if (!x.mapBackdrops.has(rect)) {
             x.mapBackdrops.set(rect, wazeMask.mask(base, x.w, rect, rect === this.mapWindow ? 'center' : 'left'));
         }
@@ -3153,38 +3160,29 @@ class HudApp {
         });
     }
 
-    _tickLeftSide(now) {
-        const key = 'leftSide', menu = this.sideMenus[key], target = this.setting(key);
-        const dt = Math.max(0, now - menu.at);
-        menu.at = now;
-        // Keep the previous readouts up until both the video producer and the
-        // host at the left destination are ready.
-        if (target === 'waze' && !this.mapShown) return;
-        const changing = target !== menu.current;
-        if (!changing && menu.alpha === 1) return;
-        menu.alpha = changing ? Math.max(0, menu.alpha - dt / 100) : Math.min(1, menu.alpha + dt / 140);
-        const refs = this._sideRefs(key, menu.current);
-        if (!changing || menu.alpha > 0) {
-            this._sideOpacity(refs, menu.alpha);
-            return;
-        }
-        const next = menu.widgets.filter(w => this._toggleOn(w.toggle));
-        const plan = this._sideMenuPlan(next, refs);
-        if (!plan) { this._rebuild(); return; }
-        this._removeSideWidgets(refs);
-        const backdrop = this.widgets.get('m340_photo'), cover = this.widgets.get('m340_cover');
-        if (backdrop && backdrop.w.bmwAsset) this._blitDiff(backdrop, this._sideBackdrop(backdrop));
-        if (cover) cover.c.uniform(cover.ref, 'u_hole3', this._hole(cover.w, 'hole3'));
-        this._createSideWidgets(plan, 0);
-        if (next.every(w => this.widgets.has(w.id))) menu.current = target;
-        else this._rebuild();
+    _leftMapFadeWidget(rect) {
+        const backdrop = this.widgets.get('m340_photo');
+        if (!backdrop || !backdrop.normalBackdrop) return null;
+        const [x, y, w, h] = rect;
+        // The texture restores just the part of the panel opened by Waze.
+        // Once it is uploaded, the map can fade in using opacity alone.
+        const pixels = wazeMask.fadePatch(backdrop.normalBackdrop, this._sideBackdrop(backdrop, rect), backdrop.w, rect);
+        return { id: 'm340_waze_reveal', type: 'artwork', x, y, w, h, z: backdrop.w.z, own: true,
+            menuSide: 'leftSide', toggle: 'leftSide=waze', mapFadePixels: pixels };
     }
 
     /** Keep the active menu visible while preparing its replacement if the layer budget permits. */
-    _stageRightSide(menu, target, now) {
-        const previous = this._sideRefs('rightSide', menu.current);
-        const next = menu.widgets.filter(w => w.toggle === 'rightSide=' + target);
+    _stageSideMenu(key, menu, target, now, mapRect) {
+        const previous = this._sideRefs(key, menu.current);
+        const next = menu.widgets.filter(w => w.toggle === key + '=' + target);
+        const mapFade = mapRect && this._leftMapFadeWidget(mapRect);
+        if (mapFade) next.push(mapFade);
         let plan = this._sideMenuPlan(next);
+        if (!plan && mapRect) {
+            this.log.warn('left panel: Waze fade needs more renderer layers');
+            this._finishSideMenu(menu, { key, target, mapRect, started: now, refs: new Map() }, now);
+            return;
+        }
         if (!plan && previous.size) {
             plan = this._sideMenuPlan(next, previous);
             if (plan) {
@@ -3193,42 +3191,49 @@ class HudApp {
             }
         }
         if (!plan) {
-            this.log.warn('BC: right panel ' + target + ' needs more renderer layers');
+            this.log.warn((key === 'rightSide' ? 'BC: right' : 'left') + ' panel ' + target + ' needs more renderer layers');
             return;
         }
-        const stage = menu.pending = { target, started: now, nextCheck: now };
+        const stage = menu.pending = { key, target, mapRect, started: now, nextCheck: now };
         try {
             this._createSideWidgets(plan, 0);
         } finally {
-            stage.refs = this._sideRefs('rightSide', target);
+            stage.refs = this._sideRefs(key, target);
             stage.incomplete = !next.every(w => this.widgets.has(w.id));
         }
     }
 
-    _tickRightSide(now) {
-        const menu = this.sideMenus.rightSide, requested = this.setting('rightSide');
-        if (requested !== menu.requested) {
-            if (this.clients.some(c => c.blocked)) return;
-            if (menu.pending) {
-                this._removeSideWidgets(menu.pending.refs);
-                menu.pending = null;
-                this._syncSideNeeds();
-            }
+    _tickSideMenu(key, now) {
+        const menu = this.sideMenus[key], requested = this.setting(key);
+        const wantsMap = key === 'leftSide' && requested === 'waze';
+        const mapRect = wantsMap && this.setting('mapLeftUp') ? this.mapHostRect : null;
+        if (this.clients.some(c => c.blocked)) return;
+        if (menu.pending && (requested !== menu.requested || menu.pending.mapRect !== mapRect)) {
+            this._removeSideWidgets(menu.pending.refs);
+            menu.pending = null;
+            this._syncSideNeeds();
+        }
+        if (wantsMap && !mapRect) return;
+        if (requested !== menu.requested || (mapRect && !menu.pending && menu.mapWindow !== mapRect)) {
             menu.requested = requested;
-            if (requested === menu.current && this._sideRefs('rightSide', menu.current).size) return;
-            this._stageRightSide(menu, requested, now);
+            if (!mapRect && requested === menu.current && this._sideRefs(key, menu.current).size) return;
+            this._stageSideMenu(key, menu, requested, now, mapRect);
         }
         const stage = menu.pending;
         if (!stage) return;
         const state = key => (this.layerStates.get(key) || {}).state;
         const failed = stage.incomplete || Array.from(stage.refs.keys()).some(key => state(key) === 'error');
-        if (failed || now - stage.started >= RIGHT_PANEL_LOAD_MS) {
+        if (failed || now - stage.started >= SIDE_PANEL_LOAD_MS) {
             this._removeSideWidgets(stage.refs);
             menu.pending = null;
             this._syncSideNeeds();
-            this.log.warn('BC: right panel ' + stage.target + (failed ? ' was refused' : ' did not finish loading'));
-            if (stage.target !== menu.current && !this._sideRefs('rightSide', menu.current).size) {
-                this._stageRightSide(menu, menu.current, now);
+            this.log.warn((key === 'rightSide' ? 'BC: right' : 'left') + ' panel ' + stage.target +
+                (failed ? ' was refused' : ' did not finish loading'));
+            if (stage.mapRect) {
+                stage.refs.clear();
+                this._finishSideMenu(menu, stage, now);
+            } else if (stage.target !== menu.current && menu.current !== 'waze' && !this._sideRefs(key, menu.current).size) {
+                this._stageSideMenu(key, menu, menu.current, now, null);
             }
             return;
         }
@@ -3244,26 +3249,42 @@ class HudApp {
                 this._layerRefs().forEach(r => {
                     if (!r.effect && imageApps.has(r.c.app) && state(r.key) === 'shown') counts.set(r.c.app, (counts.get(r.c.app) || 0) + 1);
                 });
-                stage.nextCheck = now + RIGHT_PANEL_STATUS_MS;
+                stage.nextCheck = now + SIDE_PANEL_STATUS_MS;
                 stage.uploadCheck = { stage, counts };
                 this.client.status(stage.uploadCheck);
                 return;
             }
         }
-        if (menu.current !== stage.target) this._removeSideWidgets(this._sideRefs('rightSide', menu.current));
-        menu.current = stage.target;
-        menu.pending = null;
-        menu.fade = { layers: Array.from(stage.refs.values()), started: now };
-        this._syncSideNeeds();
-        this.log.info('BC: right panel ' + menu.current + ' ready together in ' + Math.round(now - stage.started) + ' ms');
+        this._finishSideMenu(menu, stage, now);
     }
 
-    _tickRightFade(now) {
-        const menu = this.sideMenus && this.sideMenus.rightSide, fade = menu && menu.fade;
+    _finishSideMenu(menu, stage, now) {
+        const layers = Array.from(stage.refs.values());
+        if (stage.mapRect) this._sideOpacity(layers, 1);
+        if (menu.current !== stage.target) this._removeSideWidgets(this._sideRefs(stage.key, menu.current));
+        menu.current = stage.target;
+        menu.pending = null;
+        menu.fade = layers.length ? { layers, started: now, mapRect: stage.mapRect } : null;
+        if (stage.key === 'leftSide') {
+            menu.mapWindow = stage.mapRect;
+            const cover = this.widgets.get('m340_cover');
+            if (cover) cover.c.uniform(cover.ref, 'u_hole3', this._hole(cover.w, 'hole3'));
+            this._mapLive();
+        }
+        this._syncSideNeeds();
+        this.log.info((stage.key === 'rightSide' ? 'BC: right' : 'left') + ' panel ' + menu.current +
+            ' ready together in ' + Math.round(now - stage.started) + ' ms');
+    }
+
+    _tickSideFade(key, now) {
+        const menu = this.sideMenus && this.sideMenus[key], fade = menu && menu.fade;
         if (!fade || fade.layers.some(x => !x.c.ready || x.c.blocked)) return;
-        const opacity = Math.min(1, (now - fade.started) / RIGHT_PANEL_FADE_MS);
-        this._sideOpacity(fade.layers, opacity);
-        if (opacity === 1) menu.fade = null;
+        const progress = Math.min(1, Math.max(0, (now - fade.started) / SIDE_PANEL_FADE_MS));
+        this._sideOpacity(fade.layers, fade.mapRect ? 1 - progress : progress);
+        if (progress === 1) {
+            if (fade.mapRect) this._removeSideWidgets(this._sideRefs(key, 'waze'));
+            menu.fade = null;
+        }
     }
 
     _sideMenuPlan(next, replacing) {
@@ -3462,7 +3483,7 @@ class HudApp {
         else if (w.type === 'nav') this._navCreate(x);
         else if (w.type === 'garland') { x.tw = new Garland.Twinkle(w); this._blit(x, null, Garland.paint(w, x.tw.lvl, null)); }
         else if (w.type === 'artwork') {
-            const pixels = this._artworkPixels(w, w.asset);
+            const pixels = w.mapFadePixels || this._artworkPixels(w, w.asset);
             x.base = w.tint ? pixels : null;   // the untinted copy: x.px is _blitDiff's last-sent frame
             if (w.bmwAsset) {
                 x.normalBackdrop = pixels;
@@ -3822,7 +3843,7 @@ class HudApp {
         key = key || 'hole';
         const when = w[key === 'hole' ? 'holeWhen' : key + 'When'] !== undefined
             ? w[key === 'hole' ? 'holeWhen' : key + 'When'] : w.holeWhen;
-        const on = when === true || (when && this._toggleOn(when));
+        const on = when === true || (when && this._toggleOn(when) && (when !== 'mapLeftUp' || this.mapShown));
         const h = w[key] && on ? (when === 'mapLeftUp' ? this.mapHostRect : w[key]) : null;
         if (!h) return [0, 0, 0, 0];
         const inset = isNum(w.holeInset) ? w.holeInset : 6;
@@ -3891,12 +3912,21 @@ class HudApp {
      * A "mapLive" layout's map window, opened or closed as the Waze map comes or goes: only its own layers' u_hole changes
      * (no widget of it toggles on mapUp), so the theme stays up instead of being built again (seconds on the car).
      */
-    _mapLive() {
-        this.mapShown = this.setting('mapUp');
+    _mapVisible() {
         const left = this.sideMenus && this.sideMenus.leftSide;
-        if (left && left.current !== 'waze' && this.setting('mapLeftUp') && this.setting('leftSide') === 'waze') {
-            this._sideOpacity(this._sideRefs('leftSide', left.current), 0);
-            left.alpha = 0;
+        return !!this.setting('mapUp') &&
+            (!this.mapLive || !this.setting('mapLeftUp') || !!left && left.mapWindow === this.mapHostRect);
+    }
+
+    _mapLive() {
+        this.mapShown = this._mapVisible();
+        const left = this.sideMenus && this.sideMenus.leftSide;
+        if (left && left.mapWindow && (!this.setting('mapLeftUp') || left.mapWindow !== this.mapHostRect)) {
+            left.mapWindow = null;
+            if (left.fade && left.fade.mapRect) {
+                this._removeSideWidgets(this._sideRefs('leftSide', 'waze'));
+                left.fade = null;
+            }
         }
         const setHole = () => this.widgets.forEach((x) => {
             if (x.sheet || !x.c) return;
@@ -3963,7 +3993,10 @@ class HudApp {
             current.maxFlush = Math.max(current.maxFlush || 0, flushEnd - flushStart);
             if (spent > 8) current.slowWork = (current.slowWork || 0) + 1;
         }
-        if (!rpmOnly) this._tickRightFade(process.uptime() * 1000);
+        if (!rpmOnly && this.sideMenus) {
+            const now = process.uptime() * 1000;
+            SIDE_PANELS.forEach(key => this._tickSideFade(key, now));
+        }
     }
 
     _tick() {
@@ -3979,7 +4012,9 @@ class HudApp {
         if (isNum(b) && (!isNum(this.boostPeak) || b > this.boostPeak)) this.boostPeak = b;
         if (!this.client.ready) return;
         if (!this.layoutActivation && this.sideMenus) {
-            this._guard('right panel', () => this._tickRightSide(process.uptime() * 1000));
+            const animationNow = process.uptime() * 1000;
+            this._guard('right panel', () => this._tickSideMenu('rightSide', animationNow));
+            this._guard('left panel', () => this._tickSideMenu('leftSide', animationNow));
         }
         // A configurable SPORT layout can upload map and side-panel pixels on the
         // same socket. Do not queue another batch of ordinary widget updates while
@@ -3987,7 +4022,6 @@ class HudApp {
         // and flushes those first when the renderer drains.
         const busy = this.activeName === 'm340' && !this.layoutActivation && this.clients.some(c => c.blocked);
         if (busy) return;
-        if (!this.layoutActivation && this.sideMenus) this._guard('left panel', () => this._tickLeftSide(now));
         // shift light: blink the whole bar at 8 Hz once the rpm reaches the redline
         const rpm = this._raw('rpm');
         const flashing = isNum(rpm) && rpm >= this.setting('redline') - 150;
