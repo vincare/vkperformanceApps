@@ -280,6 +280,12 @@ void main() {
 }
 `;
 
+const { FUEL_WINDOW } = require('./panel_art');
+const fuelWindowEdges = FUEL_WINDOW.map((a, i) => {
+    const vec = p => 'vec2(' + p.map(v => v.toFixed(2)).join(', ') + ')';
+    return '    d = max(d, gaugeEdge(p, ' + vec(a) + ', ' + vec(FUEL_WINDOW[(i + 1) % FUEL_WINDOW.length]) + '));';
+}).join('\n');
+
 const FILL = `// Solid fill for a cluster-render "effect" layer (GLSL ES 1.00): u_color everywhere, except a
 // see-through rounded hole u_hole (x, y, w, h px from the layer's top left; w = 0: no hole), radius u_holeR.
 // On the cluster, an opaque fill hides BMW's own gauges under it; the hole lets the map window show.
@@ -301,13 +307,7 @@ float gaugeEdge(vec2 p, vec2 a, vec2 b) {
 }
 float fuelWindow(vec2 p) {
     float d = -10000.0;
-    d = max(d, gaugeEdge(p, vec2(-12.0, 624.0), vec2(-12.0, 412.0)));
-    d = max(d, gaugeEdge(p, vec2(-12.0, 412.0), vec2(95.75, 413.0)));
-    d = max(d, gaugeEdge(p, vec2(95.75, 413.0), vec2(100.0, 421.0)));
-    d = max(d, gaugeEdge(p, vec2(100.0, 421.0), vec2(185.0, 581.0)));
-    d = max(d, gaugeEdge(p, vec2(185.0, 581.0), vec2(216.0, 646.0)));
-    d = max(d, gaugeEdge(p, vec2(216.0, 646.0), vec2(140.0, 654.0)));
-    d = max(d, gaugeEdge(p, vec2(140.0, 654.0), vec2(-12.0, 624.0)));
+${fuelWindowEdges}
     return smoothstep(-1.5, 1.5, d);
 }
 float tempWindow(vec2 p) {

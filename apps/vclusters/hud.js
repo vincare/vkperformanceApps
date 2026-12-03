@@ -313,6 +313,8 @@ const MTRACK_GAUGE_EPSILON = 1 / 32000;
 const LATEST_GAUGE_POSITION = { latest: true };
 const MTRACK_LOAD_TIMEOUT_MS = 12000;
 const MTRACK_UPLOAD_CHECK_MS = 100;
+const MTRACK_RETRY_DELAY_MS = 1500;
+const MTRACK_MAX_RETRIES = 2;
 const TEXT_MS = 200;             // text re-draws at most 5 times a second (what BMW's own readouts do)
 const TARGET_SIZES = { hud: [800, 480], panel: [1920, 720] };
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
@@ -2771,6 +2773,11 @@ class HudApp {
             this.layoutActivation.rebuildAfter = true;
             return;
         }
+        if (name === 'm340') this.layoutRetryAt = 0;
+        if (!forceOff && this._chosenName() !== 'm340') {
+            this.layoutRetryAt = 0;
+            this.layoutRetries = 0;
+        }
         const standby = name === 'off' && !forceOff && this.target === 'panel' &&
             this.viewProfile === 'road' && !this.vstate.hold() && !this.claimBy && !this.screen.yielded;
         if (standby) this._preloadPanel();
@@ -2961,8 +2968,18 @@ class HudApp {
         const connected = activation.expected > 0 && refs.length === activation.expected && refs.every(r => r.c.ready);
         const failed = this.refused || refs.some(r => (this.layerStates.get(r.key) || {}).state === 'error');
         if (failed || now >= activation.deadline) {
-            this.log.warn('M-TRACK activation: layout not ready; returning to BMW cluster');
+            const reason = failed ? String(this.refused || 'renderer layer error')
+                : !connected ? 'renderer connections'
+                : !isNum(this.car.data().speed) ? 'first speed sample'
+                : refs.some(r => r.c.hasPendingInitialPixels()) ? 'initial pixels'
+                : activation.preloading ? 'scene preload'
+                : !refs.every(r => (this.layerStates.get(r.key) || {}).state === 'shown') ? 'layer visibility'
+                : 'image upload confirmation';
+            this.log.warn('M-TRACK activation: ' + reason + '; returning to BMW cluster');
             this._rebuild(true);
+            if (!failed && (this.layoutRetries || 0) < MTRACK_MAX_RETRIES) {
+                this.layoutRetryAt = now + MTRACK_RETRY_DELAY_MS;
+            }
             return;
         }
         if (!connected || !isNum(this.car.data().speed) || refs.some(r => r.c.hasPendingInitialPixels())) return;
@@ -2999,10 +3016,30 @@ class HudApp {
             else r.c.set(r.ref, { opacity: 1 });
         }
         this.layoutActivation = null;
+        this.layoutRetries = 0;
+        this.layoutRetryAt = 0;
         this.log.info('M-TRACK activation: layout revealed in one step after ' + Math.round(now - activation.startedAt) +
             ' ms (scene ' + (activation.sceneReady ? 'already loaded' : 'loaded on demand') + ')');
         this._wazeWant();
         this._status();
+    }
+
+    /** A slow cold start can recover without a mode change or closing the app. */
+    _retryLayout(now) {
+        if (!this.layoutRetryAt || now < this.layoutRetryAt || this.layoutActivation ||
+            this.activeName !== 'off' || !this.client.ready || this._layoutName() !== 'm340' ||
+            !isNum(this.car.data().speed)) return;
+        this.layoutRetryAt = 0;
+        this.layoutRetries = (this.layoutRetries || 0) + 1;
+        this.log.info('M-TRACK activation: retry ' + this.layoutRetries + ' after the renderer or vehicle data became ready');
+        this._rebuild();
+    }
+
+    resumeOnOpen() {
+        if (this.activeName !== 'off' || this.layoutActivation || this._layoutName() !== 'm340') return;
+        this.layoutRetries = 0;
+        this.layoutRetryAt = process.uptime() * 1000;
+        this._retryLayout(this.layoutRetryAt);
     }
 
     _artworkPixels(w, name) {
@@ -3775,6 +3812,7 @@ class HudApp {
         const widgets = this.activeName === 'm340' ? this.otherWidgets : this.widgets;
         widgets.forEach(x => this._guard('widget ' + x.w.id, () => this._update(x, now, false)));
         if (this.layoutActivation) this._guard('layout activation', () => this._tickLayoutActivation(process.uptime() * 1000));
+        else if (this.layoutRetryAt) this._guard('layout retry', () => this._retryLayout(process.uptime() * 1000));
     }
 
     /** This drive's distance and moving time (the car's own data only; standing still doesn't count). */

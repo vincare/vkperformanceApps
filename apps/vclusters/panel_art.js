@@ -1,5 +1,15 @@
 'use strict';
 
+// Cluster pixels. Leave room for the zero, red tip and needle on the OEM fuel dial.
+// The black shader cover and the photo artwork both use this aperture.
+const FUEL_WINDOW = [[-12, 624], [-12, 412], [95.75, 413],
+    [208, 581], [242, 646], [140, 654]];
+const fuelEdges = FUEL_WINDOW.map(([x, y], i) => {
+    const [ex, ey] = FUEL_WINDOW[(i + 1) % FUEL_WINDOW.length];
+    const len = Math.hypot(ex - x, ey - y);
+    return [x, y, (ey - y) / len, (ex - x) / len];
+});
+
 // Reshape the original artwork itself. A separate layer leaves a second panel
 // outline visible on the real cluster, so both renderers use this same bitmap.
 function expandedPanels(source, width, height) {
@@ -29,8 +39,20 @@ function expandedPanels(source, width, height) {
                 }
             }
         }
+        const py = y + 84 + 0.5; // the artwork is placed at y=84 on the cluster
+        if (py < 407 || py > 660) continue;
+        for (let x = 0; x < 248; x++) {
+            const alpha = (y * width + x) * 4 + 3;
+            if (!result[alpha]) continue;
+            let d = -Infinity;
+            for (const [ex, ey, dy, dx] of fuelEdges) {
+                d = Math.max(d, dy * (x + 0.5 - ex) - dx * (py - ey));
+                if (d >= 5) break;
+            }
+            if (d < 5) result[alpha] = Math.round(result[alpha] * blend(1.5, 5, d));
+        }
     }
     return result;
 }
 
-module.exports = { expandedPanels };
+module.exports = { expandedPanels, FUEL_WINDOW };

@@ -60,6 +60,12 @@ mgu.run({
     },
     start(ctx) {
         const hud = ctx.background || startHud(ctx);
+        if (hud) {
+            ctx.ui.onVisible((name, visible) => {
+                if (name === 'MAIN' && visible) hud.resumeOnOpen();
+            });
+            if (ctx.ui.isVisible('MAIN')) hud.resumeOnOpen();
+        }
         oemMapProbe.logSnapshot(ctx.log, 'app opened', hud);
         const probeTimer = setTimeout(() => oemMapProbe.logSnapshot(ctx.log, 'renderer ready check', hud), 2000);
         if (probeTimer.unref) probeTimer.unref();
