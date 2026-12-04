@@ -44,6 +44,14 @@ function panel(cv, x, y, w, h) {
     cv.gradientRect(x, y, w, h, [[0, '#151619'], [0.57, '#121317'], [1, '#101014']]);
 }
 
+function section(cv, x, y, w, h, label) {
+    cv.fillRect(x, y, w, h, '#25272d');
+    cv.fillRect(x, y, w, 1, '#41434a');
+    cv.fillRect(x, y + h - 1, w, 1, '#36383e');
+    cv.fillRect(x + 21, y + 8, 3, h - 16, '#db1738');
+    cv.text(label, x + 34, y + h / 2 + 7, 23, text, font);
+}
+
 function row(cv, x, y, w, h, selected, arrow = false) {
     prepare();
     if (selected) {
@@ -107,4 +115,4 @@ function radio(cv, x, y, selected) {
     if (selected) cv.circle(x, y, 6, ink);
 }
 
-module.exports = { font, italic, text, secondary, panel, header, row, profileValue, checkbox, radio };
+module.exports = { font, italic, text, secondary, panel, section, header, row, profileValue, checkbox, radio };

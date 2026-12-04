@@ -24,6 +24,7 @@ const previews = require('./previews');
 const sensors = require('./sensors');
 const visible = require('./visible');
 const badges = require('./badges');
+const bmwBadges = require('./bmw_badges');
 const tz = require('./tz');
 const instrumentArt = require('./instrument_preview');
 const shiftLights = require('./mtrack_shift_lights');
@@ -47,6 +48,7 @@ const MENU_BOTTOM_INSET = 10;
 const VISIBLE_MENU_ROWS = 6;
 const HOME_PREVIEW_FADE_MS = 225;
 const VIEW_TITLES = {
+    badges: 'BMW Badges',
     configure: 'View in instrument cluster',
     profile: 'Configuration for',
     left: 'Widget Selection Left',
@@ -934,30 +936,54 @@ class Page {
         return actions;
     }
 
-    menuRows(cv, key, ids, x, top, width, height, draw) {
+    menuRows(cv, key, ids, x, top, width, height, draw, groupAt) {
         const visible = VISIBLE_MENU_ROWS;
-        const max = Math.max(0, ids.length - visible);
-        const rowHeight = max ? height / visible
-            : Math.min(SETTINGS_OPTION_ROW + 11, Math.floor(height / Math.max(1, ids.length)));
+        const headerHeight = 34;
+        const rowHeight = groupAt ? Math.floor((height - headerHeight * 2) / visible)
+            : ids.length > visible ? height / visible
+                : Math.min(SETTINGS_OPTION_ROW + 11, Math.floor(height / Math.max(1, ids.length)));
+        const groupHeader = groupAt ? (i, start) =>
+            (i === start || groupAt(i - 1) !== groupAt(i)) && groupAt(i) : () => null;
+        const endAt = groupAt ? (start) => {
+            let used = 0, end = start;
+            while (end < ids.length && end - start < visible) {
+                used += rowHeight + (groupHeader(end, start) ? headerHeight : 0);
+                if (used > height) break;
+                end++;
+            }
+            return end;
+        } : (start) => Math.min(start + visible, ids.length);
+        let max = Math.max(0, ids.length - visible);
+        while (endAt(max) < ids.length) max++;
         let start = 0;
         if (max) {
-            if (!this.menuList || this.menuList.key !== key) this.menuList = { key, start: 0, drag: 0 };
+            const display = this.ctx.display;
+            if (!this.menuList || this.menuList.key !== key) {
+                const focus = groupAt && display ? ids.indexOf(display.focusKey) : 0;
+                while (endAt(start) <= focus) start++;
+                this.menuList = { key, start, drag: 0 };
+            }
             const list = this.activeMenuList = this.menuList;
             start = list.start = Math.min(list.start, max);
-            Object.assign(list, { ids, max, rowHeight });
-            const display = this.ctx.display;
-            if (display && !ids.slice(start, start + visible).includes(display.focusKey)) display.focusKey = ids[start];
+            Object.assign(list, { ids, max, rowHeight, endAt });
+            if (display && !ids.slice(start, endAt(start)).includes(display.focusKey)) display.focusKey = ids[start];
             cv.scroll = { y: top, managed: true };
         } else this.menuList = null;
-        const end = Math.min(start + visible, ids.length);
+        const end = endAt(start);
+        let y = top;
         for (let i = start; i < end; i++) {
-            const y = top + (i - start) * rowHeight;
-            const bottom = max && i === end - 1 ? top + height : y + rowHeight;
+            const group = groupHeader(i, start);
+            if (group) {
+                menuStyle.section(cv, x, y, width, headerHeight, group);
+                y += headerHeight;
+            }
+            const bottom = !groupAt && max && i === end - 1 ? top + height : y + rowHeight;
             draw(i, y, bottom - y);
+            y = bottom;
         }
         if (max) {
             const trackHeight = height;
-            const thumbHeight = trackHeight * visible / ids.length;
+            const thumbHeight = trackHeight * (ids.length - max) / ids.length;
             cv.fillRect(x + width + 5, top, 5, trackHeight, '#2c2226');
             cv.fillRect(x + width + 5, top + (trackHeight - thumbHeight) * start / max, 5, thumbHeight, '#db1738');
         }
@@ -969,7 +995,9 @@ class Page {
         const current = list.ids.indexOf(display.focusKey);
         const next = Math.max(0, Math.min(list.ids.length - 1, current < 0 ? list.start : current + delta));
         if (next === current) return true;
-        list.start = Math.max(next - VISIBLE_MENU_ROWS + 1, Math.min(list.start, next));
+        let start = Math.min(list.start, next);
+        while (list.endAt(start) <= next) start++;
+        list.start = Math.min(start, list.max);
         list.drag = 0;
         display.focusKey = list.ids[next];
         this.kick();
@@ -1119,10 +1147,49 @@ class Page {
         this.kick();
     }
 
+    badgeSettings(cv, x, top, width, height, split, right) {
+        const selected = bmwBadges.entry(this.get(bmwBadges.KEY));
+        const entries = bmwBadges.entries;
+        const ids = entries.map(({ rowKey }) => 'tgt:view:badge:' + rowKey);
+        const display = this.ctx.display;
+        menuStyle.panel(cv, x, top, width, height);
+        this.menuRows(cv, 'view:badges', ids, x, top, width, height, (i, y, h) => {
+            const badge = entries[i], checked = badge.id === selected.id;
+            const focused = display && display.focusKey === ids[i];
+            menuStyle.row(cv, x, y, width, h, display ? focused : checked);
+            const mid = y + h / 2;
+            menuStyle.radio(cv, x + 33, mid, checked);
+            cv.text(badge.label, x + 59, mid + 9, 27, menuStyle.text, menuStyle.font);
+            bmwBadges.drawThumbnail(cv, badge.id, x + width - 260, mid);
+            cv.target(x, y, width, h, () => {
+                if (display) display.focusKey = ids[i];
+                this.set(bmwBadges.KEY, bmwBadges.entry(badge.id).id);
+            }, 'view:badge:' + badge.rowKey, 0, true);
+        }, i => entries[i].group);
+        const focus = display ? ids.indexOf(display.focusKey) : -1;
+        const badge = focus >= 0 ? bmwBadges.entry(entries[focus].id) : selected;
+        const previewX = split + 37;
+        cv.text('PREVIEW', previewX, top + 32, 24, menuStyle.secondary, menuStyle.font);
+        cv.text(badge.label, previewX, top + 67, 29, menuStyle.text, menuStyle.font);
+        const previewTop = top + 77;
+        const fixed = this.get('viewProfile') === 'mtrack';
+        const side = fixed ? 'engine' : this.get('viewLeftsport');
+        const map = side === 'waze' ? 'left' : this.get('viewCentersport') === 'waze' && !fixed ? 'center' : null;
+        instrumentArt.draw(cv, this.hud, previewX, previewTop, right - previewX, top + height - previewTop,
+            this.get(fixed ? 'viewSpeedmtrack' : 'viewSpeedsport'), side, true, map, undefined,
+            { badge: badge.id, rightSide: fixed ? 'powerTorque' : this.get('rightSide') });
+        cv.fillRect(split, top, 1, height, '#30343c');
+        this.drawMenuBack(cv);
+    }
+
     instrumentSettings(cv, top, panelBottom) {
         const left = INNER_LEFT, split = SETTINGS_SPLIT, right = W - 48;
         const x = left - 10, width = split - x - 27;
         const menu = this.viewMenu;
+        if (menu === 'badges') {
+            this.badgeSettings(cv, x, top, width, panelBottom - top, split, right);
+            return;
+        }
         const shiftPage = menu === 'shiftLights' || menu === 'mTrackShiftStart' || menu === 'mTrackShiftEnd';
         const lights = shiftPage ? this.hud.mTrackLights : null;
         const profile = this.get('viewProfile');
@@ -1137,7 +1204,7 @@ class Page {
         const names = VIEW_TITLES;
         const row = (id, y, height, label, opts, run) => {
             const selected = this.ctx.display && this.ctx.display.focusKey === 'tgt:view:' + id;
-            const highlighted = selected || (!menu && id === 'configure' && focus !== 'shiftLights');
+            const highlighted = selected || (!menu && id === 'configure' && !['shiftLights', 'badges'].includes(focus));
             menuStyle.row(cv, x, y, width, height, highlighted && !opts.disabled, !opts.disabled);
             let tx = x + 21;
             const mid = y + height / 2;
@@ -1167,6 +1234,10 @@ class Page {
             row('configure', top, SETTINGS_ROW, 'Configure View', {}, () => this.openViewMenu('configure', 'profile'));
             if (!fixedTrack) row('shiftLights', top + SETTINGS_ROW, SETTINGS_ROW, names.shiftLights, {},
                 () => this.openViewMenu('shiftLights', 'shift-enabled'));
+            row('badges', top + SETTINGS_ROW * (fixedTrack ? 1 : 2), SETTINGS_ROW, names.badges, {}, () => {
+                    bmwBadges.warm();
+                    this.openViewMenu('badges', 'badge:' + bmwBadges.entry(this.get(bmwBadges.KEY)).rowKey);
+                });
         } else if (menu === 'shiftLights') {
             row('shift-enabled', top, SETTINGS_ROW, 'Shift Lights', { check: lights.enabled }, () => {
                 this.shiftLightsTestAt = null;
@@ -1362,8 +1433,8 @@ class Page {
         else if (this.viewMenu === 'mTrackShiftStart' || this.viewMenu === 'mTrackShiftEnd') {
             this.openViewMenu('shiftLights', this.viewMenu);
             return true;
-        } else if (this.viewMenu === 'shiftLights') {
-            this.openViewMenu(null, 'shiftLights');
+        } else if (this.viewMenu === 'shiftLights' || this.viewMenu === 'badges') {
+            this.openViewMenu(null, this.viewMenu);
             return true;
         }
         else if (this.viewMenu && this.viewMenu !== 'configure') {

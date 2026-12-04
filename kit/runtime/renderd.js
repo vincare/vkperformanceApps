@@ -37,6 +37,7 @@ const CLAIM = 9, TOUCH = 105, CLOSED = 106;
 // mgu-render/1 (mgu-store native/mgu-render/PROTOCOL.md)
 const X = { MODE: 0x4d520001, GRAB: 0x4d520002, PIXMAP: 0x4d520003, PIXELS: 0x4d520004, READY: 0x4d520101, STATE: 0x4d520102, CCU: 0x4d520103 };
 const X_MODE_LAYER = 1;
+const DROP_IMAGE = 11, NATIVE_IMAGE_LIMIT = 64;
 
 function msg(type, payload) {
     const len = payload ? payload.length : 0;
@@ -133,6 +134,7 @@ class RenderClient extends EventEmitter {
         this.visible = false;
         this.inbuf = Buffer.alloc(0);
         this.sent = { atlas: new Set(), ramp: new Set(), layer: new Set(), image: new Map() };
+        this.frameImages = new Set();
         this.stats = null;
         this.waiting = false;        // a frame was sent, no tick back yet
         this.retry = null;
@@ -252,7 +254,10 @@ class RenderClient extends EventEmitter {
         if (this.sock) this.sock.destroy();
         if (this.fd !== null) { fs.closeSync(this.fd); this.fd = null; }
     }
-    _reset() { this.sent.atlas.clear(); this.sent.ramp.clear(); this.sent.layer.clear(); this.sent.image.clear(); this.waiting = false; }
+    _reset() {
+        this.sent.atlas.clear(); this.sent.ramp.clear(); this.sent.layer.clear(); this.sent.image.clear();
+        this.frameImages.clear(); this.waiting = false;
+    }
     _write(b) {
         if (this.fd !== null) { fs.writeSync(this.fd, b); return true; }
         return this.sock && this.connected ? this.sock.write(b) : false;
@@ -385,14 +390,31 @@ class RenderClient extends EventEmitter {
         this._write(msg(M.RAMP, words(u)));
         this.sent.ramp.add(id);
     }
-    _ensureRes(r) {
+    _ensureRes(r, keep = r.images) {
         if (r.atlases) r.atlases.forEach((id) => this._ensureAtlas(id));
         if (r.ramps) r.ramps.forEach((id) => this._ensureRamp(id));
-        if (r.layersUsed || r.sublayers) (r.layersUsed || r.sublayers).forEach((id) => this._ensureLayer(id));
-        if (r.images) r.images.forEach((id) => this._ensureImage(id));
+        if (r.layersUsed || r.sublayers) (r.layersUsed || r.sublayers).forEach((id) => this._ensureLayer(id, keep));
+        if (r.images) r.images.forEach((id) => this._ensureImage(id, keep));
+    }
+    _makeImageRoom(keep) {
+        const images = this.sent.image;
+        if (images.size < NATIVE_IMAGE_LIMIT) return true;
+        // Map order follows use. Prefer an image absent from both frames, so the
+        // previous frame can still be drawn while the new resources arrive.
+        let oldest, unused;
+        for (const id of images.keys()) {
+            if (keep && keep.has(id)) continue;
+            if (oldest === undefined) oldest = id;
+            if (!this.frameImages.has(id)) { unused = id; break; }
+        }
+        const id = unused === undefined ? oldest : unused;
+        if (id === undefined) return false;
+        this._write(this._u32msg(DROP_IMAGE, [id]));
+        images.delete(id);
+        return true;
     }
     /** upload a pixel image when this connection hasn't got its current version */
-    _ensureImage(id) {
+    _ensureImage(id, keep) {
         const im = rec.imageById.get(id);
         if (!im || !im.data) return;
         if (this.native) {
@@ -406,8 +428,12 @@ class RenderClient extends EventEmitter {
             // Transparent RGBA overlays (for example the ambient-light colour
             // masks) must use PIX_RGBA_PREMUL. Sending them as opaque pixmaps
             // turns every transparent pixel black and covers the image below.
-              const sent = this.sent.image.get(id);
-              if (sent && sent.ver === im.ver) return;
+            const sent = this.sent.image.get(id);
+            if (sent) {
+                this.sent.image.delete(id);
+                this.sent.image.set(id, sent);
+                if (sent.ver === im.ver) return;
+            } else if (!this._makeImageRoom(keep)) return;
             let transparent = false;
             for (let i = 3; i < im.data.length; i += 4) {
                 if (im.data[i] !== 255) { transparent = true; break; }
@@ -445,11 +471,11 @@ class RenderClient extends EventEmitter {
         this._write(b);
         this.sent.image.set(id, im.ver);
     }
-    _ensureLayer(id) {
+    _ensureLayer(id, keep) {
         if (this.sent.layer.has(id)) return;
         const L = rec.layerById.get(id);
         if (!L) return;
-        this._ensureRes(L);
+        this._ensureRes(L, keep);
         const head = Buffer.alloc(12);
         head.writeUInt32LE(id, 0); head.writeFloatLE(L.w, 4); head.writeFloatLE(L.h, 8);
         const layerWords = this.native ? nativeFrameWords(L.words) : L.words;
@@ -464,6 +490,10 @@ class RenderClient extends EventEmitter {
     frame(r) {
         if (!this.ready || !this.placement) return false;
         this._ensureRes(r);
+        if (this.native) {
+            this.frameImages.clear();
+            if (r.images) r.images.forEach((id) => this.frameImages.add(id));
+        }
         this.waiting = true;
         const frameWords = r.words();
         return this._write(msg(M.FRAME, words(this.native ? nativeFrameWords(frameWords) : frameWords)));

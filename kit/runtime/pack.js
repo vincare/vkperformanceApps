@@ -38,19 +38,25 @@ function openPack(file) {
     // index: { files: { name: [offset, length] }, split: { name: true } }; offsets from the data start
     const index = JSON.parse(zlib.inflateRawSync(ibuf).toString('utf8'));
     const base = 12 + ilen, parts = cache();
+    function bytes(name) {
+        const e = index.files[name];
+        if (!e) return null;
+        const b = Buffer.alloc(e[1]);
+        if (fs.readSync(fd, b, 0, e[1], base + e[0]) !== e[1]) return null;
+        try { return zlib.inflateRawSync(b); } catch (err) { return null; }
+    }
     function part(name) {
         const hit = parts.get(name);
         if (hit !== undefined) return hit;
-        const e = index.files[name];
-        if (!e) return parts.set(name, {});
-        const b = Buffer.alloc(e[1]);
-        fs.readSync(fd, b, 0, e[1], base + e[0]);
+        const b = bytes(name);
+        if (!b) return parts.set(name, {});
         let v;
-        try { v = JSON.parse(zlib.inflateRawSync(b).toString('utf8')); } catch (err) { v = {}; }
+        try { v = JSON.parse(b.toString('utf8')); } catch (err) { v = {}; }
         return parts.set(name, v);
     }
     return {
         packed: true,
+        bytes,
         has: (rel) => !!(index.files[rel] || index.split[rel]),
         json(rel) {
             if (!index.split[rel]) return part(rel);
@@ -78,6 +84,9 @@ function openFolder(dir) {
     };
     return {
         packed: false,
+        bytes(rel) {
+            try { return fs.readFileSync(path.join(dir, rel)); } catch (err) { return null; }
+        },
         has: (rel) => fs.existsSync(path.join(dir, rel)),
         json,
         get: (rel, key) => json(rel)[String(key)],

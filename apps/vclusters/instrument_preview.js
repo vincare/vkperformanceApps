@@ -7,6 +7,7 @@ const { contours } = require('./waze_mask');
 const previews = require('./previews');
 const text = require('./hud_text');
 const { THEMES, color } = require('./hud_themes');
+const bmwBadges = require('./bmw_badges');
 
 const artwork = new Map();
 const textSheets = new Map();
@@ -96,6 +97,8 @@ function draw(cv, hud, x, y, width, height, speed, side, sport, map, category, o
     }
     if (sport) {
         drawSport(cv, hud, layout.widgets, px, py, scale, side, category, speed, options);
+        const badge = options && options.badge !== undefined ? options.badge : hud.setting(bmwBadges.KEY);
+        bmwBadges.drawPreview(cv, badge, px, py, scale);
         if (map === 'left' || map === 'oemLeft') {
             const trace = leftMapOutline.map(([x, y]) => [px + x * scale, py + y * scale]);
             cv.polyline(trace, 1, '#8190a326'); // 38/255 = 14.9% opacity

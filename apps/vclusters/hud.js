@@ -278,6 +278,7 @@ const Car = require('./kit/car');
 const Waze = require('./waze');
 const Screen = require('./screen');
 const badges = require('./badges');
+const bmwBadges = require('./bmw_badges');
 const Runs = require('./runs');
 const tz = require('./tz');
 const holidays = require('./holidays');
@@ -697,6 +698,10 @@ class HudApp {
                 this.widgets.forEach((x) => {
                     if (x.w.type === 'text' || x.w.type === 'atext') x.lastPaint = 0;
                 });
+            }
+            else if (key === bmwBadges.KEY) {
+                const photo = this.widgets.get('m340_photo');
+                if (photo) this._guard('BMW badge', () => this._clusterBadge(photo));
             }
             else if (LIVE_KEYS.indexOf(key) >= 0) this.widgets.forEach((x) => { x.last = null; });
             else if (this.sideMenus && this.sideMenus[key]) {
@@ -3138,6 +3143,21 @@ class HudApp {
         return name === 'm340' || name === 'm340_bmw' ? panelArt.expandedPanels(pixels, w.w, w.h) : pixels;
     }
 
+    _clusterBadge(photo) {
+        const id = bmwBadges.entry(this.setting(bmwBadges.KEY)).id;
+        if (id === photo.badgeId) return;
+        photo.badgeId = id;
+        const pixels = bmwBadges.patch(id) || photo.defaultBadge;
+        photo.badgePixels = pixels;
+        bmwBadges.put(photo.normalBackdrop, photo.w, pixels);
+        if (photo.bmwBackdrop) bmwBadges.put(photo.bmwBackdrop, photo.w, pixels);
+        if (photo.mapBackdrops) photo.mapBackdrops.forEach(base => bmwBadges.put(base, photo.w, pixels));
+        if (photo.px) {
+            const { x, y, w, h } = bmwBadges.ZONE;
+            this._blit(photo, [{ x: x - photo.w.x, y: y - photo.w.y, w, h }], pixels);
+        }
+    }
+
     _sideBackdrop(x, rect = this.mapShown ? this.mapHostRect : null) {
         const oem = this.setting('oemLeftWindow');
         if (oem && !x.bmwBackdrop) {
@@ -3146,6 +3166,7 @@ class HudApp {
             const halfRow = Math.floor(w.w / 2) * 4, stride = w.w * 4;
             x.bmwBackdrop = Buffer.from(x.normalBackdrop);
             for (let y = 0; y < w.h; y++) bmw.copy(x.bmwBackdrop, y * stride, y * stride, y * stride + halfRow);
+            if (x.badgePixels) bmwBadges.put(x.bmwBackdrop, w, x.badgePixels);
         }
         const base = oem ? x.bmwBackdrop : x.normalBackdrop;
         if (!rect) return base;
@@ -3501,6 +3522,10 @@ class HudApp {
             x.base = w.tint ? pixels : null;   // the untinted copy: x.px is _blitDiff's last-sent frame
             if (w.bmwAsset) {
                 x.normalBackdrop = pixels;
+                if (w.id === 'm340_photo') {
+                    x.defaultBadge = bmwBadges.crop(pixels, w);
+                    this._clusterBadge(x);
+                }
                 this._blitDiff(x, this._sideBackdrop(x));
             }
             else this._blit(x, null, w.tint ? this._tintArtwork(w, pixels) : pixels);
